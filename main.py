@@ -27,8 +27,9 @@ async def main() -> None:
     args = ap.parse_args()
 
     task = args.task.read_text(encoding="utf-8").strip()
-    trace = Trace(root=args.traces)
     model = build(args.provider, args.model)
+    trace = Trace(root=args.traces, provider=args.provider, model=model.name,
+                  task_id=args.task.parent.name)
     result = await run_session(task, args.workspace, model, trace)
     print(json.dumps(result, indent=2))
 

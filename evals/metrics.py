@@ -1,0 +1,146 @@
+"""Derived metrics and human views, extracted from traces and nothing else.
+
+Every number the dashboard prints must be reconstructible from the trace
+corpus alone. That constraint is not tidiness: at M10 the evolution loop gets
+the traces and no other context, so a metric that depends on some in-memory
+value the runner happened to be holding is a metric M10 cannot use.
+"""
+from __future__ import annotations
+
+from statistics import mean
+
+from core.replay import canonical
+from core.trace import Session
+
+# Metrics whose events do not exist yet. Listed rather than reported as 0.0,
+# because a metric that reads zero because nothing emits it is a lie that
+# will survive three milestones before anyone notices.
+PENDING = {
+    "cache_hit": "M4 (model_response.cache_read)",
+    "post_compact_regress": "M5 (compaction)",
+    "policy_ask_rate": "M3 (policy_decision)",
+    "error_recovery_rate": "M2 (needs structured tool errors)",
+}
+
+
+def session_metrics(s: Session) -> dict:
+    resp = s.of("model_response")
+    calls = s.of("tool_call_end")
+    end = (s.of("session_end") or [{}])[0]
+    verdict = s.of("verdict")
+
+    seen: set[str] = set()
+    repeats = 0
+    for e in calls:
+        h = e.get("output_sha")
+        if h in seen:
+            repeats += 1
+        seen.add(h)
+
+    errors = sum(1 for e in calls if e.get("exit_code") not in (0, None))
+    n = max(len(calls), 1)
+
+    return {
+        "turns": len(resp),
+        "tool_calls": len(calls),
+        "tokens": sum(e.get("input_tokens", 0) + e.get("output_tokens", 0)
+                      for e in resp),
+        "tool_error_rate": round(errors / n, 3),
+        "redundant_read": round(repeats / n, 3),
+        "latency_ms/turn": round(mean([e.get("latency_ms", 0) for e in resp] or [0])),
+        "stop_reason": end.get("stop_reason"),
+        "passed": verdict[0].get("passed") if verdict else None,
+    }
+
+
+def _preview(s: Session, value, limit: int = 5) -> list[str]:
+    body = s.text(value).rstrip()
+    if not body:
+        return []
+    lines = body.splitlines()
+    head = lines[:limit]
+    if len(lines) > limit:
+        head.append(f"... {len(lines) - limit} more lines")
+    return head
+
+
+def show(s: Session, turn: int | None = None, full: bool = False) -> str:
+    """A session as a transcript. The view you actually use at 2am."""
+    h = s.header
+    start = (s.of("session_start") or [{}])[0]
+    end = (s.of("session_end") or [{}])[0]
+    m = session_metrics(s)
+
+    out = [
+        f"session  {s.id}   harness {h.get('harness','?')} · "
+        f"{h.get('model', start.get('model','?'))} · {m['turns']} turns · "
+        f"{m['tokens']} tok",
+        f"task     {s.text(start.get('task','')).splitlines()[0][:76]}",
+    ]
+
+    ends = {e["id"]: e for e in s.of("tool_call_end")}
+    ws = start.get("workspace", "")
+    for resp in s.of("model_response"):
+        t = resp["turn"]
+        if turn is not None and t != turn:
+            continue
+        out.append("")
+        out.append(f"- turn {t} ".ljust(58, "-") +
+                   f" {resp.get('latency_ms',0)}ms · "
+                   f"{resp.get('input_tokens',0)}->{resp.get('output_tokens',0)} tok")
+        text = s.text(resp.get("text", "")).strip()
+        if text:
+            for line in text.splitlines()[:(None if full else 3)]:
+                out.append(f"  {line}")
+        for c in resp.get("tool_calls", []):
+            args = canonical(c["name"], c["args"], ws).split(" ", 1)[1]
+            out.append(f"  -> {c['name']}  "
+                       f"{args if full else args[:100]}")
+            e = ends.get(c["id"])
+            if not e:
+                continue
+            flags = [f"exit={e.get('exit_code')}", f"{e.get('output_chars',0)} chars",
+                     f"{e.get('ms',0)}ms"]
+            if e.get("truncated"):
+                flags.append("TRUNCATED")
+            out.append(f"     {' · '.join(flags)}")
+            for line in _preview(s, e.get("output", ""), 200 if full else 5):
+                out.append(f"     {line}")
+
+    if turn is None:
+        out += ["", "- end ".ljust(58, "-"),
+                f"  stop_reason  {end.get('stop_reason')}" +
+                (f"        verdict  {'PASS' if m['passed'] else 'FAIL'}"
+                 if m["passed"] is not None else "")]
+    return "\n".join(out)
+
+
+def diff(a: Session, b: Session) -> str:
+    """Where two sessions of the same task parted ways.
+
+    The tool you reach for when the Gym goes 4/5: line up the canonical tool
+    calls and walk forward until they stop matching.
+    """
+    def calls(s: Session) -> list[tuple[int, str]]:
+        ws = (s.of("session_start") or [{}])[0].get("workspace", "")
+        return [(e["turn"], canonical(e["tool"], e.get("args"), ws))
+                for e in s.of("tool_call_start")]
+
+    ca, cb = calls(a), calls(b)
+    out = [f"a  {a.id}   {len(ca)} calls",
+           f"b  {b.id}   {len(cb)} calls", ""]
+    for i in range(max(len(ca), len(cb))):
+        x = ca[i] if i < len(ca) else None
+        y = cb[i] if i < len(cb) else None
+        if x == y:
+            continue
+        out.append(f"first divergence at call {i + 1}:")
+        out.append(f"  a  turn {x[0]}  {x[1][:110]}" if x else "  a  (ended)")
+        out.append(f"  b  turn {y[0]}  {y[1][:110]}" if y else "  b  (ended)")
+        for j in range(i + 1, min(i + 4, max(len(ca), len(cb)))):
+            xa = ca[j][1][:80] if j < len(ca) else "(ended)"
+            yb = cb[j][1][:80] if j < len(cb) else "(ended)"
+            out += [f"  +{j - i}  a  {xa}", f"      b  {yb}"]
+        return "\n".join(out)
+    out.append("identical tool calls")
+    return "\n".join(out)

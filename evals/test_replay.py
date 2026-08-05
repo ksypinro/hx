@@ -1,0 +1,115 @@
+"""Replay tests. Six assertions, and three of them are negative controls.
+
+The positive tests prove replay works. The negative ones prove it is capable
+of failing -- which is the only thing that makes the positive ones mean
+anything.
+"""
+import asyncio
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core import loop                                        # noqa: E402
+from core.replay import replay                               # noqa: E402
+from core.trace import Trace                                 # noqa: E402
+from evals.fake_model import FakeModel, call, says           # noqa: E402
+
+FIX = ROOT / "evals" / "fixtures"
+G1 = FIX / "g1_session.jsonl"
+
+
+def _record_synthetic(turns: int, root: Path) -> Path:
+    """A recording of arbitrary length, made with the fake model.
+
+    The DoD asks for a 50-turn replay. G1 solves in six, and paying a model
+    to ramble for fifty is a waste -- what the requirement actually tests is
+    the writer, the reader, the blob store and the indexing at length. A
+    scripted session exercises all four, for free and deterministically.
+    """
+    script = [says("", call(f"t{i}", "run_bash", cmd=f"echo step {i}"))
+              for i in range(turns - 1)]
+    script.append(says("Done."))
+    trace = Trace(root=root, provider="fake", model="fake/scripted")
+    asyncio.run(loop.run_session("count to fifty", root,
+                                 FakeModel(script), trace, max_turns=turns))
+    return trace.path
+
+
+def test_fifty_turn_session_replays_identically():
+    with tempfile.TemporaryDirectory() as td:
+        path = _record_synthetic(50, Path(td))
+        res = asyncio.run(replay(path))
+    assert res.ok, res.report()
+    assert res.turns == 50, res.report()
+    assert res.calls == 49, res.report()
+
+
+def test_recorded_g1_session_replays_identically():
+    res = asyncio.run(replay(G1))
+    assert res.ok, res.report()
+    assert res.calls >= 3, res.report()
+
+
+def test_replay_catches_an_edited_system_prompt():
+    """The cheap half of the check: changing SYSTEM must be caught even
+    though it changes no tool call on this recording."""
+    original = loop.SYSTEM
+    loop.SYSTEM = original + "\nAlways be concise."
+    try:
+        res = asyncio.run(replay(G1))
+    finally:
+        loop.SYSTEM = original
+    assert not res.ok, "an edited system prompt went unnoticed"
+    assert res.divergences[0].kind == "prefix", res.report()
+
+
+def test_replay_catches_a_reworded_tool_description():
+    """Same half of the check, via the other half of the prefix. The tool
+    description is prompt text the model reads on every call."""
+    from core import tools
+    original = tools.SPECS[0]
+    tools.SPECS[0] = type(original)(
+        name=original.name, description=original.description + " Be careful.",
+        parameters=original.parameters)
+    try:
+        res = asyncio.run(replay(G1))
+    finally:
+        tools.SPECS[0] = original
+    assert not res.ok, "a reworded tool description went unnoticed"
+    assert res.divergences[0].kind == "prefix", res.report()
+
+
+def test_replay_catches_changed_dispatch():
+    """The expensive half. Sabotage assembly so the loop is handed a
+    different context and asks for something the recording never contained."""
+    original = loop.assemble
+
+    def amnesia(state):
+        system, history = original(state)
+        return system, history[:1]        # forget everything after the task
+    loop.assemble = amnesia
+    try:
+        res = asyncio.run(replay(G1))
+    finally:
+        loop.assemble = original
+    assert not res.ok, "dropping the whole history changed nothing?"
+
+
+def test_replay_touches_no_files():
+    """Hermetic: no trace written, no blob written, no tool executed."""
+    def snap():
+        return {p: p.stat().st_mtime for p in (ROOT / "traces").rglob("*")
+                if p.is_file()}
+    before = snap()
+    asyncio.run(replay(G1))
+    assert before == snap(), "replay wrote to traces/"
+
+
+if __name__ == "__main__":
+    for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
+        fn()
+        print(f"  ok  {fn.__name__}")
+    print("replay: PASS")

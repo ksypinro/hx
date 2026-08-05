@@ -23,9 +23,44 @@ sys.path.insert(0, str(ROOT))
 from core import config                    # noqa: E402
 from core.loop import run_session          # noqa: E402
 from core.model import build               # noqa: E402
-from core.trace import Trace, read         # noqa: E402
+from core.replay import replay             # noqa: E402
+from core.trace import (Trace, append_event, harness_sha,  # noqa: E402
+                        read)
+from evals.metrics import session_metrics  # noqa: E402
 
 SNAP = ROOT / "evals" / "snapshots"
+FIXTURES = ROOT / "evals" / "fixtures"
+
+
+def replay_gate() -> dict:
+    """Exact, free, and first.
+
+    A harness that no longer reproduces its own recorded behaviour has no
+    business spending money on the Gym -- so this runs before it, and a
+    failure stops the run.
+    """
+    paths = sorted(FIXTURES.glob("*.jsonl"))
+    if not paths:
+        raise SystemExit(
+            "no fixtures in evals/fixtures/ -- record one:\n"
+            "  ./hx run --task gym/g1_single/task.txt --workspace /tmp/ws\n"
+            "  python evals/make_fixture.py <session-id>")
+
+    results = [asyncio.run(replay(p)) for p in paths]
+    bad = [r for r in results if not r.ok]
+    turns = sum(r.turns for r in results)
+    calls = sum(r.calls for r in results)
+    print(f"replay      {len(paths)} fixtures · {turns} turns · "
+          f"{calls} tool calls   {'OK' if not bad else 'DIVERGED'}")
+    for r in bad:
+        print("\n" + r.report() + "\n")
+    if bad:
+        raise SystemExit(
+            "Replay diverged, so the Gym was not run.\n"
+            "Either you changed behaviour (fix it, or re-record the fixture on\n"
+            "purpose and say so in the commit), or the fixture is stale --\n"
+            f"compare its harness sha against {harness_sha()}.")
+    return {"fixtures": len(paths), "turns": turns, "calls": calls}
 
 
 def discover() -> list[Path]:
@@ -59,19 +94,27 @@ def check_verifier(task_dir: Path) -> str:
     return "ok"
 
 
-async def run_once(task_dir: Path, model) -> dict:
+async def run_once(task_dir: Path, model, provider: str = "?") -> dict:
     with tempfile.TemporaryDirectory() as td:
         ws = Path(td) / "ws"
         shutil.copytree(task_dir / "workspace", ws)   # agent never sees test.sh
         task = (task_dir / "task.txt").read_text(encoding="utf-8").strip()
-        trace = Trace(root=str(ROOT / "traces"))
+        trace = Trace(root=str(ROOT / "traces"), provider=provider,
+                      model=model.name, task_id=task_dir.name)
         res = await run_session(task, ws, model, trace)
         res["passed"] = grade(task_dir, ws)
-        res["events"] = len(read(trace.path))
+        # The verdict goes into the trace itself. A session that does not
+        # record its own outcome cannot be mined at M10 without joining two
+        # datasets, and the join is exactly what goes stale.
+        append_event(trace.path, "verdict", task=task_dir.name,
+                     passed=res["passed"])
+        s = read(trace.path)
+        res["events"] = len(s.events)
+        res["metrics"] = session_metrics(s)
         return res
 
 
-async def collect(seeds: int, model) -> dict:
+async def collect(seeds: int, model, provider: str = "?") -> dict:
     gym, runs = {}, []
     for task_dir in discover():
         status = check_verifier(task_dir)
@@ -80,7 +123,7 @@ async def collect(seeds: int, model) -> dict:
             raise SystemExit(f"Fix {task_dir.name}'s grader before evaluating.")
         results = []
         for s in range(seeds):
-            r = await run_once(task_dir, model)
+            r = await run_once(task_dir, model, provider)
             print(f"  seed {s}   {'PASS' if r['passed'] else 'FAIL'}"
                   f"   turns={r['turns']}  stop={r['stop_reason']}")
             results.append(r)
@@ -94,6 +137,14 @@ async def collect(seeds: int, model) -> dict:
         "tokens/solved": round(mean(r["input_tokens"] + r["output_tokens"]
                                     for r in solved)),
         "trace_events": round(mean(r["events"] for r in solved)),
+        # New at M1, and every one of them comes out of the traces rather
+        # than out of anything the runner was holding in memory.
+        "tool_error_rate": round(mean(r["metrics"]["tool_error_rate"]
+                                      for r in solved), 3),
+        "redundant_read": round(mean(r["metrics"]["redundant_read"]
+                                     for r in solved), 3),
+        "latency_ms/turn": round(mean(r["metrics"]["latency_ms/turn"]
+                                      for r in solved)),
     }
     return {"gym": gym, "probes": probes}
 
@@ -148,10 +199,14 @@ def main() -> None:
     if args.compare and (SNAP / f"{args.compare}.json").exists():
         prev = json.loads((SNAP / f"{args.compare}.json").read_text())
 
+    gate = replay_gate()
     model = build(args.provider, args.model)
-    cur = asyncio.run(collect(args.seeds, model))
+    cur = asyncio.run(collect(args.seeds, model, args.provider))
+    cur["probes"]["replay_ok"] = 1.0
     # Record what produced these numbers -- a snapshot without the model id
     # is not comparable to anything.
+    cur["replay"] = gate
+    cur["harness"] = harness_sha()
     cur["milestone"] = args.milestone
     cur["provider"] = args.provider
     cur["model"] = model.name

@@ -65,6 +65,27 @@ class ToolStep:
 Step = UserStep | AssistantStep | ToolStep
 
 
+def call_json(c: ToolCall) -> dict:
+    return {"id": c.id, "name": c.name, "args": c.args, "raw_args": c.raw_args}
+
+
+def step_json(step: Step) -> dict:
+    """Canonical, provider-independent form of one history step.
+
+    Replay hashes these, so nothing that varies between two identical runs
+    may appear here: no timestamps, no object identities, no absolute paths.
+    The provider-specific rendering stays in the adapters, which is what lets
+    a trace recorded against one provider replay against another.
+    """
+    if isinstance(step, UserStep):
+        return {"role": "user", "text": step.text}
+    if isinstance(step, AssistantStep):
+        return {"role": "assistant", "text": step.turn.text,
+                "calls": [call_json(c) for c in step.turn.tool_calls]}
+    return {"role": "tool", "id": step.call_id, "name": step.name,
+            "output": step.output}
+
+
 @runtime_checkable
 class ModelClient(Protocol):
     """What the loop requires of a model. Implement this, and you are done.

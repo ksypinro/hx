@@ -9,10 +9,16 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from .protocol import ToolSpec
+from .protocol import ToolCall, ToolSpec
 
 TIMEOUT_S = 60
 MAX_OUTPUT = 4000
+
+# M0 built this phrase inline inside _truncate. Naming it makes truncation
+# detectable by something other than the model reading it, which is what
+# tool_call_end.truncated needs. Sniffing output for a marker is as fragile
+# as it looks; M2 returns a structured result and this goes away.
+TRUNCATION_MARK = "chars truncated"
 
 # Declared in neutral terms; each provider adapter renders this into its own
 # dialect. The description is read by the model on every single call, so it is
@@ -47,13 +53,20 @@ def _truncate(text: str) -> str:
         return text
     half = MAX_OUTPUT // 2
     dropped = len(text) - MAX_OUTPUT
-    return f"{text[:half]}\n\n... [{dropped} chars truncated] ...\n\n{text[-half:]}"
+    return (f"{text[:half]}\n\n... [{dropped} {TRUNCATION_MARK}] ...\n\n"
+            f"{text[-half:]}")
 
 
-async def run(name: str, args: dict, cwd: Path) -> str:
-    if name != "run_bash":
-        return f"Error: unknown tool {name!r}. The only tool is run_bash."
-    cmd = args.get("cmd")
+async def run(call: ToolCall, cwd: Path) -> str:
+    """Execute one tool call.
+
+    Takes the whole ToolCall rather than (name, args): M3's policy gate
+    matches on the parsed call, so giving it the call object now means the
+    gate slots in without changing this signature a second time.
+    """
+    if call.name != "run_bash":
+        return f"Error: unknown tool {call.name!r}. The only tool is run_bash."
+    cmd = (call.args or {}).get("cmd")
     if not cmd:
         return "Error: run_bash needs a non-empty 'cmd' string."
 
