@@ -1,0 +1,16 @@
+{
+  "gym": {
+    "g1_single": {
+      "passed": 5,
+      "seeds": 5
+    }
+  },
+  "probes": {
+    "turns/solved": 11.8,
+    "tokens/solved": 12530,
+    "trace_events": 49
+  },
+  "milestone": "M0-gpt4omini",
+  "provider": "openrouter",
+  "model": "openai/gpt-4o-mini"
+}

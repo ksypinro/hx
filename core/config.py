@@ -1,0 +1,54 @@
+"""Everything the harness reads from the environment, in one place.
+
+Secrets and model choice live in .env -- never in code, never in git. The
+provider and model id are configuration rather than constants because
+swapping them is the cheapest experiment in the pilot, and from M10 it is
+something the harness may want to vary on its own.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+PROVIDER = os.getenv("HX_PROVIDER", "openrouter").strip().lower()
+MODEL = os.getenv("HX_MODEL", "anthropic/claude-sonnet-4.5")
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL",
+                                "https://openrouter.ai/api/v1")
+APP_TITLE = os.getenv("HX_APP_TITLE", "hx-harness-pilot")
+APP_URL = os.getenv("HX_APP_URL", "https://github.com/local/hx")
+
+_KEY_VAR = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
+_KEY_URL = {
+    "openrouter": "https://openrouter.ai/keys",
+    "openai": "https://platform.openai.com/api-keys",
+    "anthropic": "https://console.anthropic.com/settings/keys",
+}
+
+
+def require_key(provider: str) -> str:
+    """Fail with the fix, not just the fault."""
+    var = _KEY_VAR.get(provider)
+    if var is None:
+        raise SystemExit(
+            f"HX_PROVIDER={provider!r} is not one of: "
+            + ", ".join(sorted(_KEY_VAR))
+        )
+    key = os.getenv(var, "")
+    if not key:
+        raise SystemExit(
+            f"{var} is not set (HX_PROVIDER={provider}).\n"
+            "  1. cp .env.example .env\n"
+            f"  2. paste a key from {_KEY_URL[provider]} into it\n"
+            f"  (looked for {ROOT / '.env'})\n"
+            "Note: evals/test_smoke.py runs without any key."
+        )
+    return key

@@ -1,0 +1,7 @@
+calc.py contains a function running_total(nums) that should return a list whose
+element i is the cumulative sum of nums[0] through nums[i]. For example,
+running_total([1, 2, 3]) must return [1, 3, 6].
+
+It currently returns the wrong values. Find the bug and fix calc.py.
+
+Verify your fix before you finish. Do not create or modify any test files.

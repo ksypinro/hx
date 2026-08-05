@@ -1,0 +1,16 @@
+{
+  "gym": {
+    "g1_single": {
+      "passed": 5,
+      "seeds": 5
+    }
+  },
+  "probes": {
+    "turns/solved": 6,
+    "tokens/solved": 9002,
+    "trace_events": 24
+  },
+  "milestone": "M0",
+  "provider": "openrouter",
+  "model": "anthropic/claude-sonnet-4.5"
+}
