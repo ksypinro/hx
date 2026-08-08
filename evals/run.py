@@ -121,14 +121,37 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
         print(f"verifier   {task_dir.name:<14} {status}")
         if status != "ok":
             raise SystemExit(f"Fix {task_dir.name}'s grader before evaluating.")
-        results = []
+        results, errors = [], []
         for s in range(seeds):
-            r = await run_once(task_dir, model, provider)
+            try:
+                r = await run_once(task_dir, model, provider)
+            except Exception as exc:
+                # An infrastructure failure is not a task failure, and it must
+                # not discard the seeds that already succeeded. Losing four
+                # good runs to one dropped socket makes the dashboard -- the
+                # deliverable of every milestone -- unusable on a flaky link.
+                # Retries with a real error taxonomy are M4's job; isolating
+                # the blast radius is this runner's.
+                errors.append(f"{type(exc).__name__}: {str(exc)[:60]}")
+                print(f"  seed {s}   ERROR  {errors[-1]}")
+                continue
             print(f"  seed {s}   {'PASS' if r['passed'] else 'FAIL'}"
                   f"   turns={r['turns']}  stop={r['stop_reason']}")
             results.append(r)
+
+        if not results:
+            raise SystemExit(
+                f"every seed on {task_dir.name} errored before finishing:\n  "
+                + "\n  ".join(errors))
+        # passed/completed, with errors counted separately -- folding an
+        # error into the denominator would report a network blip as a
+        # capability regression.
         gym[task_dir.name] = {"passed": sum(r["passed"] for r in results),
-                              "seeds": seeds}
+                              "seeds": len(results), "requested": seeds,
+                              "errors": errors}
+        if errors:
+            print(f"  {len(errors)} of {seeds} seeds errored; scoring the "
+                  f"{len(results)} that completed")
         runs += results
 
     solved = [r for r in runs if r["passed"]] or runs
@@ -143,6 +166,8 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
                                       for r in solved), 3),
         "redundant_read": round(mean(r["metrics"]["redundant_read"]
                                      for r in solved), 3),
+        "repeat_reads": round(mean(r["metrics"]["repeat_reads"]
+                                   for r in solved), 3),
         "latency_ms/turn": round(mean(r["metrics"]["latency_ms/turn"]
                                       for r in solved)),
     }
@@ -169,12 +194,21 @@ def delta(cur, old, pct=False) -> str:
 
 def render(cur: dict, prev: dict | None, milestone: str) -> str:
     out = [row("GYM", prev["milestone"] if prev else "--", milestone + " (now)", "delta"), ""]
+    notes = []
     for name, c in cur["gym"].items():
         o = (prev or {}).get("gym", {}).get(name)
-        out.append(row(name,
+        # A row scored over fewer seeds than were asked for is not the same
+        # claim as a clean 5/5, so it never renders as one.
+        mark = " *" if c.get("errors") else ""
+        if mark:
+            notes.append(f"* {name}: {len(c['errors'])} of "
+                         f"{c.get('requested', c['seeds'])} seeds errored "
+                         f"({c['errors'][0]})")
+        out.append(row(name + mark,
                        f"{o['passed']}/{o['seeds']}" if o else "--",
                        f"{c['passed']}/{c['seeds']}",
                        delta(c["passed"], o["passed"] if o else None)))
+    out += notes
     out += ["", row("PROBES", "", "", "")]
     for k, c in cur["probes"].items():
         o = (prev or {}).get("probes", {}).get(k)

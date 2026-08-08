@@ -56,12 +56,29 @@ def cmd_show(args) -> int:
 
 
 def cmd_stats(args) -> int:
+    named = bool(args.session)
     paths = [resolve(s) for s in args.session] or sorted(TRACES.glob("*.jsonl"))
     if not paths:
         raise SystemExit("no traces to summarise.")
-    rows = [(p.stem, session_metrics(read(p))) for p in paths]
+
+    rows, skipped = [], []
+    for p in paths:
+        try:
+            rows.append((p.stem, session_metrics(read(p))))
+        except ValueError as e:
+            # Scanning a corpus must survive one unreadable member -- a
+            # pre-M1 trace in the directory should not blind you to the
+            # forty that are fine. Naming a trace explicitly still fails
+            # loudly, because then the unreadable one IS the question.
+            if named:
+                raise SystemExit(str(e))
+            skipped.append((p.stem, str(e).rsplit("-- ", 1)[-1]))
+    if not rows:
+        raise SystemExit(f"no readable traces ({len(skipped)} skipped).")
+
     keys = ["turns", "tool_calls", "tokens", "tool_error_rate",
-            "redundant_read", "latency_ms/turn", "stop_reason", "passed"]
+            "redundant_read", "repeat_reads", "latency_ms/turn",
+            "stop_reason", "passed"]
     print("session".ljust(22) + "".join(k.rjust(17) for k in keys))
     for name, m in rows:
         print(name.ljust(22) + "".join(str(m[k]).rjust(17) for k in keys))
@@ -70,6 +87,9 @@ def cmd_stats(args) -> int:
         print("mean".ljust(22) + "".join(
             str(round(sum(m[k] for _, m in rows) / len(rows), 3)).rjust(17)
             for k in num))
+    if skipped:
+        print(f"\nskipped {len(skipped)} unreadable trace(s): "
+              f"{skipped[0][0]} ... ({skipped[0][1]})")
     print("\npending (the event that feeds it does not exist yet):")
     for k, when in PENDING.items():
         print(f"  {k:<22} {when}")

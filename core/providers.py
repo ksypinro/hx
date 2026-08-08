@@ -11,6 +11,9 @@ from .protocol import (AssistantStep, Step, ToolCall, ToolSpec, ToolStep,
                        Turn, Usage, UserStep)
 
 
+REQUEST_TIMEOUT_S = 120
+
+
 def _parse(raw: str) -> dict | None:
     try:
         return json.loads(raw or "{}")
@@ -29,7 +32,12 @@ class OpenAIChatClient:
             raise SystemExit("This provider needs the SDK: pip install openai")
         self.name = model
         self.max_tokens = max_tokens
+        # An explicit timeout, because the SDK default is 600s and a socket
+        # that died while the laptop slept should not hold a Gym run hostage
+        # for ten minutes before failing. This is a ceiling, not a retry
+        # policy -- the error taxonomy and backoff arrive at M4.
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url,
+                                  timeout=REQUEST_TIMEOUT_S,
                                   default_headers=headers or {})
 
     @staticmethod
@@ -95,7 +103,8 @@ class AnthropicMessagesClient:
             raise SystemExit("This provider needs the SDK: pip install anthropic")
         self.name = model
         self.max_tokens = max_tokens
-        self.client = AsyncAnthropic(api_key=api_key)
+        self.client = AsyncAnthropic(api_key=api_key,
+                                     timeout=REQUEST_TIMEOUT_S)
 
     @staticmethod
     def _tools(specs) -> list[dict]:

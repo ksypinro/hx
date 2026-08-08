@@ -7,6 +7,7 @@ value the runner happened to be holding is a metric M10 cannot use.
 """
 from __future__ import annotations
 
+import json
 from statistics import mean
 
 from core.replay import canonical
@@ -29,6 +30,18 @@ def session_metrics(s: Session) -> dict:
     end = (s.of("session_end") or [{}])[0]
     verdict = s.of("verdict")
 
+    # Two different questions, and M1 shipped only the first one -- which
+    # measured 0.0 on a run where the agent demonstrably re-read the same
+    # file five times out of five.
+    #
+    #   redundant_read  the same OUTPUT BYTES arrived twice. This is the
+    #                   token-waste number: context the model already had.
+    #   repeat_reads    the same COMMAND ran twice. This is the re-inspection
+    #                   number, and it stays high through a read-modify-read
+    #                   cycle because the file changed in between.
+    #
+    # G1's shape is cat -> edit -> cat, so the first is 0 and the second is
+    # not. Reporting only the first made a real inefficiency invisible.
     seen: set[str] = set()
     repeats = 0
     for e in calls:
@@ -36,6 +49,10 @@ def session_metrics(s: Session) -> dict:
         if h in seen:
             repeats += 1
         seen.add(h)
+
+    starts = s.of("tool_call_start")
+    cmds = [json.dumps(e.get("args"), sort_keys=True) for e in starts]
+    repeat_cmds = len(cmds) - len(set(cmds))
 
     errors = sum(1 for e in calls if e.get("exit_code") not in (0, None))
     n = max(len(calls), 1)
@@ -47,6 +64,7 @@ def session_metrics(s: Session) -> dict:
                       for e in resp),
         "tool_error_rate": round(errors / n, 3),
         "redundant_read": round(repeats / n, 3),
+        "repeat_reads": round(repeat_cmds / max(len(starts), 1), 3),
         "latency_ms/turn": round(mean([e.get("latency_ms", 0) for e in resp] or [0])),
         "stop_reason": end.get("stop_reason"),
         "passed": verdict[0].get("passed") if verdict else None,

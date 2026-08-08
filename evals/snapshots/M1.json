@@ -1,0 +1,28 @@
+{
+  "gym": {
+    "g1_single": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": []
+    }
+  },
+  "probes": {
+    "turns/solved": 6.4,
+    "tokens/solved": 10002,
+    "trace_events": 27,
+    "tool_error_rate": 0.067,
+    "redundant_read": 0.0,
+    "latency_ms/turn": 3866,
+    "replay_ok": 1.0
+  },
+  "replay": {
+    "fixtures": 1,
+    "turns": 7,
+    "calls": 6
+  },
+  "harness": "10ca52f-dirty",
+  "milestone": "M1",
+  "provider": "openrouter",
+  "model": "anthropic/claude-sonnet-4.5"
+}
