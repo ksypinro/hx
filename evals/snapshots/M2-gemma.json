@@ -1,0 +1,41 @@
+{
+  "gym": {
+    "g1_single": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": []
+    },
+    "g2_cross_file": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": []
+    }
+  },
+  "probes": {
+    "g1_single.turns": 6,
+    "g1_single.tokens": 10205,
+    "g1_single.tool_calls": 5,
+    "g1_single.tool_error_rate": 0.0,
+    "g1_single.repeat_reads": 0.2,
+    "g1_single.latency_ms": 2881,
+    "g2_cross_file.turns": 10.6,
+    "g2_cross_file.tokens": 21141,
+    "g2_cross_file.tool_calls": 9.6,
+    "g2_cross_file.tool_error_rate": 0.0,
+    "g2_cross_file.repeat_reads": 0.104,
+    "g2_cross_file.latency_ms": 2825,
+    "replay_ok": 1.0
+  },
+  "replay": {
+    "fixtures": 2,
+    "turns": 19,
+    "calls": 17
+  },
+  "harness": "036547e",
+  "milestone": "M2-gemma",
+  "provider": "openrouter",
+  "model": "google/gemma-4-31b-it",
+  "probes_note": "recomputed from this run's own traces after a bug left by_task unpopulated; same code, same run, same metric definitions -- metrics.py guarantees every number is reconstructible from the trace corpus alone"
+}

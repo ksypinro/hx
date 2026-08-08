@@ -153,6 +153,7 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
             print(f"  {len(errors)} of {seeds} seeds errored; scoring the "
                   f"{len(results)} that completed")
         runs += results
+        by_task[task_dir.name] = results
 
     # Probes are PER TASK, not averaged across the Gym.
     #
