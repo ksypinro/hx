@@ -80,6 +80,44 @@ evals/
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
 
+## Definition of done for M2
+
+- [x] `G1` still passes 5/5 — the tool layer was swapped underneath it
+- [x] `G2` passes 5/5, with a grader that resists the compensating-constant
+      cheat (it pins `apply_tax` and `apply_coupon`, not just `line_total`)
+- [ ] enriched errors give ≥2× the naive recovery rate — **not met, and not
+      measurable as specified**; see below
+- [ ] `tokens/solved` on G1 fell — **not met**: 10,002 → 20,621 (+106%) on
+      Sonnet. ~⅔ is the fixed cost of six tool schemas (~1,250 tok/turn
+      against one tool's ~300). Prompt caching is M4
+- [x] fixtures re-recorded deliberately, M1's archived not deleted
+- [x] schema linter passes; `_exit_code` and the truncation sniff deleted
+
+M2 result (Sonnet 4.5): `G1 5/5`, `G2 5/5`, replay green.
+Cross-model (gemma-4-31b): `G1 5/5` at 10,205 tok, `G2 5/5` at 21,141 tok —
+roughly half Sonnet's cost, 0.0 tool-error rate on both.
+
+### Why the recovery gate is not measurable as written
+
+Measured on gemma-4-31b, "recovered within N turns" fails at every fixed N,
+for opposite reasons:
+
+| budget | naive | enriched | ratio | what binds |
+|---|---|---|---|---|
+| 2 turns | 0.90 | 0.90 | 1.0× | ceiling — max available ratio is 1.11× |
+| 1 turn | 0.25 | 0.35 | 1.4× | floor — 10/20 scenarios need two actions |
+
+A structured tool layer makes almost everything recoverable eventually:
+`Error: no match found` still says *which tool* failed, and the model can
+re-read and retry. What a good error actually buys is a **shorter** recovery,
+and rate cannot see that. The curriculum's 2× figure appears to assume an
+unstructured layer where a terse error is a dead end.
+
+The fix is to the experiment, not the messages: measure paired
+turns-to-recovery over scenarios both arms solved. `test_error_recovery.py`
+is instrumented for it (`--turns`, per-scenario call counts) but the run is
+outstanding — the OpenRouter key hit its total spend limit.
+
 ## Definition of done for M1
 
 - [x] a 50-turn session replays byte-identical
