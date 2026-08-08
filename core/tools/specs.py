@@ -17,13 +17,10 @@ READ_FILE = ToolSpec(
     name="read_file",
     description=(
         "Read a window of a text file, with absolute line numbers in a "
-        "left-hand gutter. Prefer this over `bash cat`: it does not flood the "
-        "context with a whole file, and the line numbers give you something "
-        "to refer to.\n"
-        "\n"
-        "Large files come back one window at a time. When output is "
-        "truncated the tool tells you the exact call to make next, with the "
-        "offset already worked out."
+        "gutter. Use instead of `bash cat`: it does not flood the context, "
+        "and the numbers give you something to refer to. Long files come "
+        "back a window at a time; the truncation notice names the exact "
+        "next call."
     ),
     parameters={
         "type": "object",
@@ -54,18 +51,13 @@ READ_FILE = ToolSpec(
 EDIT_FILE = ToolSpec(
     name="edit_file",
     description=(
-        "Replace an exact span of text in a file you have already read in "
-        "this session. Prefer this over rewriting a whole file: it is cheaper "
-        "and it cannot damage the parts you did not mean to touch.\n"
-        "\n"
-        "old_text must match the file byte for byte, including indentation, "
-        "and must appear exactly once. If it appears more than once the call "
-        "is rejected rather than guessing -- add surrounding lines until the "
-        "span is unique, or pass replace_all.\n"
-        "\n"
-        "The most common mistake is copying the line-number gutter out of "
-        "read_file output. Those columns are display only; old_text must be "
-        "the file's own bytes."
+        "Replace an exact span in a file you have already read this "
+        "session. Use instead of rewriting a whole file: cheaper, and it "
+        "cannot damage what you did not mean to touch.\n"
+        "old_text must match byte for byte and appear exactly once; if it "
+        "appears more than once the call is rejected rather than guessing. "
+        "Common mistake: copying the line-number gutter from read_file. "
+        "Those columns are display only."
     ),
     parameters={
         "type": "object",
@@ -104,12 +96,10 @@ EDIT_FILE = ToolSpec(
 WRITE_FILE = ToolSpec(
     name="write_file",
     description=(
-        "Create a new file, or overwrite one completely. Use this only for "
-        "files that do not exist yet, or when you genuinely intend to replace "
-        "the entire contents.\n"
-        "\n"
-        "To change part of an existing file use edit_file instead: it is "
-        "cheaper and it cannot silently discard code you had not read."
+        "Create a new file, or replace one entirely. Use only for files "
+        "that do not exist yet, or when you truly mean to discard the whole "
+        "contents. To change part of an existing file use edit_file, which "
+        "cannot silently drop code you had not read."
     ),
     parameters={
         "type": "object",
@@ -130,13 +120,11 @@ WRITE_FILE = ToolSpec(
 GREP = ToolSpec(
     name="grep",
     description=(
-        "Search file contents for a regular expression and return matching "
-        "lines as path:line: text. This is how you find code you cannot "
-        "already name -- start here when a bug's cause is somewhere other "
-        "than where the symptom appears.\n"
-        "\n"
-        "Search for a short distinctive substring rather than a whole line; "
-        "long patterns miss because of whitespace you cannot see."
+        "Search file contents for a regular expression; returns matching "
+        "lines as path:line: text. Start here when a bug's cause is "
+        "somewhere other than its symptom. Search a short distinctive "
+        "substring, not a whole line -- long patterns miss on whitespace "
+        "you cannot see."
     ),
     parameters={
         "type": "object",
@@ -174,10 +162,9 @@ GREP = ToolSpec(
 LIST_DIR = ToolSpec(
     name="list_dir",
     description=(
-        "List the entries of a directory, marking which are directories and "
-        "giving the size of each file. Use it to orient yourself in an "
-        "unfamiliar repository, and whenever a path you expected turns out "
-        "not to exist."
+        "List a directory: entry names, which are directories, and file "
+        "sizes. Use it to orient yourself in an unfamiliar repository, and "
+        "whenever a path you expected does not exist."
     ),
     parameters={
         "type": "object",
@@ -197,16 +184,12 @@ LIST_DIR = ToolSpec(
 BASH = ToolSpec(
     name="bash",
     description=(
-        "Run a bash command in the workspace and return its combined output, "
-        "prefixed with the exit code. This is the escape hatch: use it for "
-        "running tests, for git, and for anything the other tools do not "
-        "cover.\n"
-        "\n"
-        "Do NOT use it to read files (use read_file, which gives line numbers "
-        "and does not flood the context), to edit files (use edit_file, which "
-        "cannot corrupt the parts you did not mean to touch), or to search "
-        "(use grep). Reaching for bash to do those is the most common way to "
-        "waste a turn."
+        "Run a bash command in the workspace; returns combined output "
+        "prefixed with the exit code. The escape hatch: tests, git, and "
+        "anything the other tools do not cover.\n"
+        "Do NOT use it to read (read_file), edit (edit_file), search "
+        "(grep), or list files (list_dir). Reaching for bash to do those "
+        "is the most common way to waste a turn."
     ),
     parameters={
         "type": "object",
