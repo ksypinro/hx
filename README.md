@@ -82,13 +82,17 @@ traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 
 ## Definition of done for M1
 
-- [ ] a 50-turn session replays byte-identical
-- [ ] a real recorded G1 session replays byte-identical, with no key
-- [ ] replay is proved capable of failing (3 negative controls)
-- [ ] the dashboard shows a green `replay` row *before* the Gym, and refuses
+- [x] a 50-turn session replays byte-identical
+- [x] a real recorded G1 session replays byte-identical, with no key
+- [x] replay is proved capable of failing (3 negative controls: edited system
+      prompt, reworded tool description, sabotaged assembly)
+- [x] the dashboard shows a green `replay` row *before* the Gym, and refuses
       to run the Gym when it is red
-- [ ] schema versioned, blobs deduped, secrets redacted at write time
-- [ ] `hx trace show|stats|diff` works; `M1.json` committed with G1 still 5/5
+- [x] schema versioned, blobs deduped, secrets redacted at write time
+- [x] `hx trace show|stats|diff` works; `M1.json` committed with G1 still 5/5
+
+M1 result: `G1 5/5`, `replay OK`, `tokens/solved 9002 → 10002 (+11%)`.
+The Gym row is `=` — that is the point of the milestone.
 
 ## Definition of done for M0
 
