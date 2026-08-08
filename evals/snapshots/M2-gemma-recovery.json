@@ -1,0 +1,51 @@
+{
+  "naive": {
+    "read_typo_path": true,
+    "edit_typo_path": false,
+    "grep_missing_dir": true,
+    "edit_wrong_indent": true,
+    "edit_gutter_copied": true,
+    "edit_paraphrased": false,
+    "edit_stale_assumption": true,
+    "edit_ambiguous_value": true,
+    "edit_ambiguous_all": true,
+    "edit_ambiguous_import": true,
+    "edit_before_read": true,
+    "edit_before_read_flat": true,
+    "read_past_eof": true,
+    "read_past_eof_small": true,
+    "grep_unbalanced_paren": true,
+    "grep_bad_quantifier": true,
+    "read_a_directory": true,
+    "grep_wrong_case": true,
+    "path_outside_workspace": true,
+    "bash_nonzero_exit": true
+  },
+  "enriched": {
+    "read_typo_path": true,
+    "edit_typo_path": true,
+    "grep_missing_dir": true,
+    "edit_wrong_indent": true,
+    "edit_gutter_copied": true,
+    "edit_paraphrased": false,
+    "edit_stale_assumption": true,
+    "edit_ambiguous_value": true,
+    "edit_ambiguous_all": true,
+    "edit_ambiguous_import": true,
+    "edit_before_read": true,
+    "edit_before_read_flat": true,
+    "read_past_eof": true,
+    "read_past_eof_small": true,
+    "grep_unbalanced_paren": true,
+    "grep_bad_quantifier": true,
+    "read_a_directory": true,
+    "grep_wrong_case": true,
+    "path_outside_workspace": false,
+    "bash_nonzero_exit": true
+  },
+  "recovery_rate": {
+    "naive": 0.9,
+    "enriched": 0.9
+  },
+  "model": "google/gemma-4-31b-it"
+}

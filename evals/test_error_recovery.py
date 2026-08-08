@@ -344,17 +344,21 @@ def report(naive: dict, rich: dict) -> str:
 
 
 def main() -> None:
+    global RECOVERY_TURNS
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", choices=["naive", "enriched"], default=None)
     ap.add_argument("--only", default=None, help="run one scenario by name")
+    ap.add_argument("--turns", type=int, default=RECOVERY_TURNS,
+                    help="recovery turns allowed after the forced failure")
     ap.add_argument("--provider", default=config.PROVIDER)
     ap.add_argument("--model", default=config.MODEL)
     ap.add_argument("--out", default=None, help="write results JSON here")
     args = ap.parse_args()
 
+    RECOVERY_TURNS = args.turns
     model = build(args.provider, args.model)
     print(f"error_recovery   {len(SCENARIOS)} scenarios x "
-          f"{1 if args.arm else 2} arm(s)   model={model.name}\n")
+          f"{1 if args.arm else 2} arm(s)   {RECOVERY_TURNS} recovery turn(s)   model={model.name}\n")
 
     naive = asyncio.run(arm("naive", model, args.only)) if args.arm != "enriched" else {}
     rich = asyncio.run(arm("enriched", model, args.only)) if args.arm != "naive" else {}
