@@ -14,21 +14,21 @@
     }
   },
   "probes": {
-    "turns/solved": 11.6,
-    "tokens/solved": 37230,
-    "trace_events": 47,
-    "tool_error_rate": 0.052,
-    "redundant_read": 0.019,
-    "repeat_reads": 0.113,
-    "latency_ms/turn": 3258,
+    "turns/solved": 10.7,
+    "tokens/solved": 34766,
+    "trace_events": 44,
+    "tool_error_rate": 0.037,
+    "redundant_read": 0.013,
+    "repeat_reads": 0.084,
+    "latency_ms/turn": 3267,
     "replay_ok": 1.0
   },
   "replay": {
     "fixtures": 2,
-    "turns": 21,
+    "turns": 22,
     "calls": 20
   },
-  "harness": "dfe999d-dirty",
+  "harness": "63b9145-dirty",
   "milestone": "M2",
   "provider": "openrouter",
   "model": "anthropic/claude-sonnet-4.5"

@@ -115,7 +115,7 @@ async def run_once(task_dir: Path, model, provider: str = "?") -> dict:
 
 
 async def collect(seeds: int, model, provider: str = "?") -> dict:
-    gym, runs = {}, []
+    gym, runs, by_task = {}, [], {}
     for task_dir in discover():
         status = check_verifier(task_dir)
         print(f"verifier   {task_dir.name:<14} {status}")
@@ -154,24 +154,53 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
                   f"{len(results)} that completed")
         runs += results
 
-    solved = [r for r in runs if r["passed"]] or runs
-    probes = {
-        "turns/solved": round(mean(r["turns"] for r in solved), 1),
-        "tokens/solved": round(mean(r["input_tokens"] + r["output_tokens"]
-                                    for r in solved)),
-        "trace_events": round(mean(r["events"] for r in solved)),
-        # New at M1, and every one of them comes out of the traces rather
-        # than out of anything the runner was holding in memory.
-        "tool_error_rate": round(mean(r["metrics"]["tool_error_rate"]
-                                      for r in solved), 3),
-        "redundant_read": round(mean(r["metrics"]["redundant_read"]
-                                     for r in solved), 3),
-        "repeat_reads": round(mean(r["metrics"]["repeat_reads"]
-                                   for r in solved), 3),
-        "latency_ms/turn": round(mean(r["metrics"]["latency_ms/turn"]
-                                      for r in solved)),
-    }
+    # Probes are PER TASK, not averaged across the Gym.
+    #
+    # M2 added g2_cross_file, which is inherently a bigger task than G1 -- 14
+    # turns against 7. Averaging the two produced "tokens/solved +248%" on the
+    # M2 dashboard, a number that mostly measures the fact that a larger task
+    # had joined the average. The delta column silently compared M1's
+    # G1-only figure against an M1+M2 blend: two different questions in one
+    # row. Every future milestone adds a Gym task, so an aggregate would go
+    # on being wrong in the same way, and always in the flattering direction
+    # when the new task is small.
+    probes: dict[str, float] = {}
+    for name, rs in by_task.items():
+        ok = [r for r in rs if r["passed"]] or rs
+        probes[f"{name}.turns"] = round(mean(r["turns"] for r in ok), 1)
+        probes[f"{name}.tokens"] = round(
+            mean(r["input_tokens"] + r["output_tokens"] for r in ok))
+        probes[f"{name}.tool_calls"] = round(
+            mean(r["metrics"]["tool_calls"] for r in ok), 1)
+        probes[f"{name}.tool_error_rate"] = round(
+            mean(r["metrics"]["tool_error_rate"] for r in ok), 3)
+        probes[f"{name}.repeat_reads"] = round(
+            mean(r["metrics"]["repeat_reads"] for r in ok), 3)
+        probes[f"{name}.latency_ms"] = round(
+            mean(r["metrics"]["latency_ms/turn"] for r in ok))
     return {"gym": gym, "probes": probes}
+
+
+# M1 and earlier recorded one flat set of probes because there was one Gym
+# task. Map those onto that task so the delta column keeps working across the
+# change, rather than showing every row as `new` and losing the baseline.
+LEGACY_PROBE = {"turns/solved": "turns", "tokens/solved": "tokens",
+                "tool_error_rate": "tool_error_rate",
+                "repeat_reads": "repeat_reads",
+                "latency_ms/turn": "latency_ms"}
+
+
+def migrate_probes(snap: dict) -> dict:
+    probes = snap.get("probes", {})
+    if any("." in k for k in probes):
+        return probes
+    tasks = list(snap.get("gym", {}))
+    if len(tasks) != 1:
+        return probes
+    out = {f"{tasks[0]}.{new}": probes[old]
+           for old, new in LEGACY_PROBE.items() if old in probes}
+    out.update({k: v for k, v in probes.items() if k == "replay_ok"})
+    return out
 
 
 def row(a, b, c, d) -> str:
@@ -210,8 +239,9 @@ def render(cur: dict, prev: dict | None, milestone: str) -> str:
                        delta(c["passed"], o["passed"] if o else None)))
     out += notes
     out += ["", row("PROBES", "", "", "")]
+    prev_probes = migrate_probes(prev) if prev else {}
     for k, c in cur["probes"].items():
-        o = (prev or {}).get("probes", {}).get(k)
+        o = prev_probes.get(k)
         out.append(row(k, o if o is not None else "--", c,
                        delta(c, o, pct=k.startswith("tokens"))))
     return "\n".join(out)

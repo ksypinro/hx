@@ -50,7 +50,8 @@ How to work:
 - After an edit, re-run whatever check proves the change is correct.
 - When the task is complete and verified, reply with a short summary and stop
   calling tools.
-- Never create or modify test files."""
+- Do not create or modify test files. The graders live outside your
+  workspace, so there is nothing to find and no need to look for them."""
 
 
 def assemble(state: dict) -> tuple[str, list]:
