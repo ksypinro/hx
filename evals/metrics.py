@@ -8,6 +8,7 @@ value the runner happened to be holding is a metric M10 cannot use.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from statistics import mean
 
 from core.replay import canonical
@@ -54,7 +55,17 @@ def session_metrics(s: Session) -> dict:
     cmds = [json.dumps(e.get("args"), sort_keys=True) for e in starts]
     repeat_cmds = len(cmds) - len(set(cmds))
 
-    errors = sum(1 for e in calls if e.get("exit_code") not in (0, None))
+    # M2 reports success structurally. M1 had to infer it from an "exit=N"
+    # prefix, which meant the five tools that have no exit code at all would
+    # have been silently counted as successes. `ok` is missing on pre-M2
+    # events, so fall back to the old inference for archived traces.
+    def failed(e: dict) -> bool:
+        if "ok" in e:
+            return not e["ok"]
+        return e.get("exit_code") not in (0, None)
+
+    errors = sum(1 for e in calls if failed(e))
+    kinds = Counter(e["error_kind"] for e in calls if e.get("error_kind"))
     n = max(len(calls), 1)
 
     return {
@@ -66,6 +77,7 @@ def session_metrics(s: Session) -> dict:
         "redundant_read": round(repeats / n, 3),
         "repeat_reads": round(repeat_cmds / max(len(starts), 1), 3),
         "latency_ms/turn": round(mean([e.get("latency_ms", 0) for e in resp] or [0])),
+        "error_kinds": dict(kinds),
         "stop_reason": end.get("stop_reason"),
         "passed": verdict[0].get("passed") if verdict else None,
     }

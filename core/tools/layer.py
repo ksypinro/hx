@@ -1,0 +1,408 @@
+"""The tool layer: one instance per session, because it has state.
+
+`read_at` records the hash of every file at the moment it was read, which is
+what lets edit_file refuse a blind overwrite. That state's lifetime is exactly
+one session -- a read from a session that ended an hour ago must not authorise
+an edit now -- so the layer is constructed per session and its `run` method is
+handed to the loop as the tool_runner.
+
+The seam M1 cut for replay turns out to be exactly the seam a stateful tool
+layer needs, which is the usual reward for cutting a seam in the right place.
+"""
+from __future__ import annotations
+
+import asyncio
+import difflib
+import hashlib
+import re
+from pathlib import Path
+
+from ..protocol import ToolCall
+from .result import ToolResult
+from .specs import SPECS
+
+TIMEOUT_S = 60
+MAX_OUTPUT = 4000
+DEFAULT_LIMIT = 200
+MAX_LINE = 500          # a minified bundle must not eat the whole window
+MAX_HITS = 60
+IGNORED_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".pytest_cache"}
+
+# M0 built this phrase inline. Naming it made truncation detectable by
+# something other than the model reading it -- which M1 needed and M2 no
+# longer does, because bash reports `truncated` structurally. It stays only
+# because the string itself is still what the model sees.
+TRUNCATION_MARK = "chars truncated"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _truncate(text: str) -> str:
+    """Head + tail, never head alone: a traceback's useful half is at the end."""
+    if len(text) <= MAX_OUTPUT:
+        return text
+    half = MAX_OUTPUT // 2
+    dropped = len(text) - MAX_OUTPUT
+    return (f"{text[:half]}\n\n... [{dropped} {TRUNCATION_MARK}] ...\n\n"
+            f"{text[-half:]}")
+
+
+class ToolLayer:
+    def __init__(self, root: Path, errors: str = "enriched"):
+        self.root = Path(root).resolve()
+        self.errors = errors            # "enriched" | "naive"
+        self.read_at: dict[Path, str] = {}
+
+    # ---------- dispatch --------------------------------------------------
+
+    async def run(self, call: ToolCall, cwd: Path | None = None) -> ToolResult:
+        fn = {
+            "read_file": self.read_file,
+            "edit_file": self.edit_file,
+            "write_file": self.write_file,
+            "grep": self.grep,
+            "list_dir": self.list_dir,
+            "bash": self.bash,
+        }.get(call.name)
+        if fn is None:
+            names = ", ".join(s.name for s in SPECS)
+            return self._fail(
+                "unknown_tool",
+                f"Error: unknown tool {call.name!r}.",
+                f"Error: there is no tool called {call.name!r}. "
+                f"The available tools are: {names}.")
+        try:
+            return await fn(**(call.args or {}))
+        except TypeError as exc:
+            # A missing or misspelled argument. Name the signature rather than
+            # echoing Python's message, which talks about `self`.
+            spec = next(s for s in SPECS if s.name == call.name)
+            required = ", ".join(spec.parameters.get("required", []))
+            optional = ", ".join(k for k in spec.parameters["properties"]
+                                 if k not in spec.parameters.get("required", []))
+            return self._fail(
+                "bad_args",
+                f"Error: bad arguments: {exc}",
+                f"Error: {call.name} was called with the wrong arguments "
+                f"({exc}). Required: {required or '(none)'}. "
+                f"Optional: {optional or '(none)'}.")
+
+    # ---------- shared helpers -------------------------------------------
+
+    def _rel(self, p: Path) -> str:
+        try:
+            return str(p.resolve().relative_to(self.root)) or "."
+        except ValueError:
+            return str(p)
+
+    def _resolve(self, path: str) -> tuple[Path, ToolResult | None]:
+        """Scope a path to the workspace.
+
+        This is an ACI guard, not a sandbox. It stops accidents and produces a
+        good error; it does not stop a symlink, and `bash` walks around it
+        entirely. Real isolation is M3.
+        """
+        p = (self.root / str(path)).resolve()
+        if p != self.root and self.root not in p.parents:
+            return p, self._fail(
+                "outside_root",
+                "Error: path outside the workspace.",
+                f"Error: {path!r} resolves to {p}, which is outside the task "
+                f"workspace ({self.root}). Everything you need is inside the "
+                'workspace; use a relative path such as "store/pricing.py", '
+                'or call list_dir(path=".") to see what is available.')
+        return p, None
+
+    def _fail(self, kind: str, naive: str, enriched: str) -> ToolResult:
+        """Build a failure in whichever style this layer was constructed with.
+
+        The style is per-instance rather than a module global, so the recovery
+        experiment can hold two layers side by side in one process without
+        them interfering.
+        """
+        return ToolResult(output=enriched if self.errors == "enriched" else naive,
+                          ok=False, error_kind=kind)
+
+    def _not_found(self, p: Path, hint: str = "") -> ToolResult:
+        """The curriculum's own example, generalised.
+
+        The expensive part is not the message, it is the directory listing
+        that makes the message specific. That listing costs one syscall and
+        saves a turn.
+        """
+        parent = p.parent if p.parent.exists() else self.root
+        names = sorted(q.name for q in parent.iterdir()) if parent.is_dir() else []
+        close = difflib.get_close_matches(p.name, names, n=3, cutoff=0.4)
+        rel_dir = self._rel(parent)
+
+        msg = f"Error: '{self._rel(p)}' not found."
+        if close:
+            msg += " Nearest matches in " + rel_dir + ": " + \
+                   ", ".join(repr(c) for c in close) + "."
+        elif names:
+            msg += f" {rel_dir} has {len(names)} entries, none similar."
+        msg += f' Use list_dir(path="{rel_dir}") to inspect.'
+        if hint:
+            msg += f" ({hint}.)"
+        return self._fail("not_found", "Error: file not found.", msg)
+
+    def _no_match(self, p: Path, needle: str, hay: str) -> ToolResult:
+        """Zero matches is almost always whitespace, and almost always fixable
+        once you show the model the line it nearly matched."""
+        lines = hay.splitlines()
+        first = next((l for l in needle.splitlines() if l.strip()), needle)
+        close = difflib.get_close_matches(first.strip(),
+                                          [l.strip() for l in lines],
+                                          n=1, cutoff=0.6)
+        msg = f"Error: old_text was not found in {self._rel(p)}."
+        if close:
+            i = next(k for k, l in enumerate(lines) if l.strip() == close[0])
+            msg += (f"\nThe closest line in the file is line {i + 1}:\n"
+                    f"{i + 1:>6}| {lines[i]}\n"
+                    "Indentation and whitespace must match exactly. Copy the "
+                    "text from read_file output WITHOUT the line-number gutter.")
+        else:
+            msg += (" Nothing in the file resembles it -- re-read the file; it "
+                    "may not say what you think it says.")
+        return self._fail("no_match", "Error: no match found.", msg)
+
+    def _ambiguous(self, p: Path, needle: str, hay: str, n: int) -> ToolResult:
+        """Ambiguity is an error, not a coin flip. Guessing here produces an
+        edit that looks successful and is wrong somewhere the agent never
+        looked -- the worst failure mode a tool layer can have."""
+        first = next((l for l in needle.splitlines() if l.strip()), needle)
+        at = [str(i) for i, l in enumerate(hay.splitlines(), 1)
+              if first.strip() in l]
+        more = "..." if len(at) > 6 else ""
+        # n counts substring occurrences; `at` counts the lines they fall on,
+        # and one line can hold several. Saying "7 places ... lines 4, 6, 9"
+        # and listing six numbers reads like an off-by-one in the tool.
+        where = (f"on lines {', '.join(at[:6])}{more}" if at
+                 else "across several lines")
+        return self._fail(
+            "ambiguous",
+            f"Error: {n} matches found.",
+            f"Error: old_text occurs {n} times in {self._rel(p)} ({where}). "
+            "Editing one of them would be a guess. Add the surrounding lines "
+            "until the span is unique, or pass replace_all=true if you really "
+            "do mean all of them.")
+
+    def _ignored(self, p: Path) -> bool:
+        return any(part in IGNORED_DIRS for part in p.parts)
+
+    # ---------- the tools -------------------------------------------------
+
+    async def read_file(self, path: str, offset: int = 0,
+                        limit: int = DEFAULT_LIMIT) -> ToolResult:
+        p, bad = self._resolve(path)
+        if bad:
+            return bad
+        if p.is_dir():
+            return self._fail(
+                "is_dir",
+                "Error: is a directory.",
+                f"Error: {self._rel(p)} is a directory, not a file. "
+                f'Use list_dir(path="{self._rel(p)}") to see what is in it.')
+        if not p.exists():
+            return self._not_found(p)
+
+        text = p.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        if lines and offset >= len(lines):
+            return self._fail(
+                "bad_offset",
+                "Error: offset out of range.",
+                f"Error: offset={offset} but {self._rel(p)} has {len(lines)} "
+                f"lines, so the last valid offset is {len(lines) - 1}. "
+                "Omit offset to read from the top.")
+
+        window = [l if len(l) <= MAX_LINE else l[:MAX_LINE] + "  ...[long line cut]"
+                  for l in lines[offset:offset + limit]]
+        # Absolute numbering: the window knows where it sits in the file, so an
+        # edit reasoned from lines 200-400 is reasoned about the right lines.
+        body = "\n".join(f"{i:>6}| {t}"
+                         for i, t in enumerate(window, offset + 1))
+
+        shown_to = offset + len(window)
+        truncated = shown_to < len(lines)
+        if truncated:
+            # Name the next call with the arithmetic already done. A notice
+            # that leaves the model to compute the offset is a notice that
+            # will sometimes be computed wrong.
+            body += (f"\n\n[showing lines {offset + 1}-{shown_to} of "
+                     f'{len(lines)}. Continue with read_file(path='
+                     f'"{self._rel(p)}", offset={shown_to}).]')
+        elif not lines:
+            body = "[the file is empty]"
+
+        self.read_at[p] = _sha(text)      # the read-before-edit precondition
+        return ToolResult(output=body, truncated=truncated)
+
+    async def edit_file(self, path: str, old_text: str, new_text: str,
+                        replace_all: bool = False) -> ToolResult:
+        p, bad = self._resolve(path)
+        if bad:
+            return bad
+        if not p.exists():
+            # Deliberately not "create it for them". A typo'd path that
+            # silently becomes a new file is a bug the agent cannot see.
+            return self._not_found(p, hint="write_file creates new files")
+
+        text = p.read_text(encoding="utf-8", errors="replace")
+
+        if p not in self.read_at:
+            return self._fail(
+                "unread",
+                "Error: file not read.",
+                f"Error: you have not read {self._rel(p)} in this session, so "
+                "an edit here would be based on an assumption about its "
+                f'contents. Call read_file(path="{self._rel(p)}") first, then '
+                "edit.")
+
+        if self.read_at[p] != _sha(text):
+            return self._fail(
+                "stale",
+                "Error: file changed.",
+                f"Error: {self._rel(p)} has changed since you read it -- "
+                "another command or an earlier edit modified it, so the text "
+                "you are matching against may no longer be there. Re-read it "
+                f'with read_file(path="{self._rel(p)}") and base the edit on '
+                "what it says now.")
+
+        n = text.count(old_text)
+        if n == 0:
+            return self._no_match(p, old_text, text)
+        if n > 1 and not replace_all:
+            return self._ambiguous(p, old_text, text, n)
+
+        updated = text.replace(old_text, new_text, -1 if replace_all else 1)
+        p.write_text(updated, encoding="utf-8")
+        # The edit counts as a fresh read. Without this a second edit to the
+        # same file is rejected as stale by the agent's own previous edit --
+        # a precondition that correct behaviour can trip is a trap, not a rule.
+        self.read_at[p] = _sha(updated)
+
+        before = text[:text.index(old_text)]
+        line = before.count("\n") + 1
+        return ToolResult(
+            output=(f"Edited {self._rel(p)}: {n if replace_all else 1} "
+                    f"replacement(s), first at line {line}."),
+            changed=True)
+
+    async def write_file(self, path: str, content: str) -> ToolResult:
+        p, bad = self._resolve(path)
+        if bad:
+            return bad
+        existed = p.exists()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        self.read_at[p] = _sha(content)
+        n = len(content.splitlines())
+        return ToolResult(
+            output=f"{'Overwrote' if existed else 'Created'} {self._rel(p)} "
+                   f"({n} lines).",
+            changed=True)
+
+    async def grep(self, pattern: str, path: str = ".", glob: str = "*",
+                   ignore_case: bool = False) -> ToolResult:
+        root, bad = self._resolve(path)
+        if bad:
+            return bad
+        if not root.exists():
+            return self._not_found(root)
+        try:
+            rx = re.compile(pattern, re.I if ignore_case else 0)
+        except re.error as exc:
+            return self._fail(
+                "bad_pattern",
+                f"Error: bad pattern: {exc}",
+                f"Error: {pattern!r} is not a valid regular expression "
+                f"({exc}). If you meant it literally, escape the "
+                f"metacharacters: grep(pattern={re.escape(pattern)!r}).")
+
+        files = [f for f in sorted(root.rglob(glob))
+                 if f.is_file() and not self._ignored(f)]
+        hits, scanned = [], 0
+        for f in files:
+            scanned += 1
+            try:
+                body = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for i, line in enumerate(body.splitlines(), 1):
+                if rx.search(line):
+                    hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
+
+        if not hits:
+            return self._fail(
+                "no_match",
+                "Error: no matches.",
+                f"No matches for {pattern!r} in {scanned} file(s) under "
+                f"{self._rel(root)} matching glob {glob!r}.\n"
+                "Things that usually explain this: the glob excluded the file "
+                '(try glob="*"), the case differs (try ignore_case=true), or '
+                "the symbol is spelled differently than you expect (search a "
+                "shorter distinctive substring).")
+
+        capped = len(hits) > MAX_HITS
+        body = "\n".join(hits[:MAX_HITS])
+        if capped:
+            body += (f"\n\n[{len(hits)} matches, showing the first {MAX_HITS}. "
+                     "Narrow with a longer pattern, a tighter glob, or a "
+                     "subdirectory path.]")
+        return ToolResult(output=body, truncated=capped)
+
+    async def list_dir(self, path: str = ".") -> ToolResult:
+        p, bad = self._resolve(path)
+        if bad:
+            return bad
+        if not p.exists():
+            return self._not_found(p)
+        if p.is_file():
+            return self._fail(
+                "is_dir",
+                "Error: not a directory.",
+                f"Error: {self._rel(p)} is a file, not a directory. "
+                f'Use read_file(path="{self._rel(p)}") to see its contents.')
+        rows = []
+        for q in sorted(p.iterdir(), key=lambda x: (x.is_file(), x.name)):
+            if q.name in IGNORED_DIRS:
+                continue
+            rows.append(f"{'dir ':>6}  {q.name}/" if q.is_dir()
+                        else f"{q.stat().st_size:>6}  {q.name}")
+        return ToolResult(output="\n".join(rows) or "[empty directory]")
+
+    async def bash(self, cmd: str) -> ToolResult:
+        if not cmd:
+            return self._fail(
+                "bad_args", "Error: empty command.",
+                'Error: bash needs a non-empty cmd, e.g. bash(cmd="ls -la").')
+        proc = await asyncio.create_subprocess_shell(
+            cmd, cwd=str(self.root),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_S)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return self._fail(
+                "nonzero_exit",
+                f"Error: timed out after {TIMEOUT_S}s.",
+                f"Error: the command exceeded {TIMEOUT_S}s and was killed. If "
+                "it was waiting for input, add a flag to make it "
+                "non-interactive; if it is genuinely long, run a smaller part "
+                "of it.")
+
+        body = out.decode("utf-8", errors="replace").rstrip()
+        text = _truncate(f"exit={proc.returncode}\n{body or '(no output)'}")
+        # A shell command can modify anything and the layer cannot know
+        # whether it did. An honest over-estimate beats a confident False;
+        # M6's no-progress detector will need something sharper.
+        return ToolResult(output=text, ok=proc.returncode == 0,
+                          error_kind=None if proc.returncode == 0 else "nonzero_exit",
+                          exit_code=proc.returncode,
+                          truncated=TRUNCATION_MARK in text,
+                          changed=True)

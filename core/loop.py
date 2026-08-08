@@ -18,12 +18,13 @@ from typing import Awaitable, Callable
 from . import tools
 from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
                        UserStep, call_json, step_json)
+from .tools import ToolResult
 from .trace import digest
 
-# The seam replay needs. The default is the real thing, so main.py and
-# evals/run.py are unchanged; replay passes a stub, and M3 will pass a
-# policy-wrapped runner.
-ToolRunner = Callable[[ToolCall, Path], Awaitable[str]]
+# The seam replay needs. Replay passes a stub; M3 will pass a policy-wrapped
+# runner that can return error_kind="denied" without this signature changing
+# again -- which was the reason for handing the whole ToolCall across it.
+ToolRunner = Callable[[ToolCall, Path], Awaitable[ToolResult]]
 
 # NB: no import of .model or .providers here -- only the protocol. The loop
 # cannot name a provider, which is the point, and it keeps this module free of
@@ -34,11 +35,18 @@ MAX_TURNS = 25
 
 SYSTEM = """You are a coding agent working inside a task workspace.
 
-You have exactly one tool: run_bash. Use it to inspect the workspace, edit
-files, and verify your work. The working directory is the workspace root.
+Your tools are read_file, edit_file, write_file, grep, list_dir, and bash.
+The working directory is the workspace root.
 
-Rules:
-- Read a file before you change it.
+How to work:
+- Find code with grep before reading. A bug's cause is often in a different
+  file from its symptom.
+- Read with read_file, not `bash cat`: it gives line numbers and does not
+  flood your context with a whole file.
+- Change code with edit_file, not by rewriting the file. You must read a file
+  before you may edit it.
+- Use bash for running tests and commands -- not for reading, editing, or
+  searching.
 - After an edit, re-run whatever check proves the change is correct.
 - When the task is complete and verified, reply with a short summary and stop
   calling tools.
@@ -55,22 +63,20 @@ def assemble(state: dict) -> tuple[str, list]:
     return SYSTEM, state["history"]
 
 
-def _exit_code(output: str) -> int | None:
-    """M0's run_bash prefixes 'exit=N'. Parsing it back out is a wart -- M2
-    returns a structured result and this disappears. It earns one milestone
-    because tool_error_rate is the metric that justifies M2 in the first
-    place."""
-    head = output.split("\n", 1)[0]
-    return int(head[5:]) if head.startswith("exit=") and head[5:].isdigit() else None
-
-
 async def run_session(task: str, workspace: Path, model: ModelClient,
-                      trace, *, tool_runner: ToolRunner = tools.run,
+                      trace, *, tool_runner: ToolRunner | None = None,
                       max_turns: int = MAX_TURNS) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
     # spuriously invalidate every fixture you own.
+    #
+    # A fresh ToolLayer per session unless one is supplied. Its
+    # read-before-edit state must not outlive the session: a read from a
+    # session that ended an hour ago cannot be allowed to authorise an edit
+    # now.
+    if tool_runner is None:
+        tool_runner = tools.ToolLayer(workspace).run
     state = {"history": [UserStep(task)]}
     trace.emit("session_start", task=task, workspace=str(workspace),
                model=model.name, max_turns=max_turns)
@@ -128,21 +134,25 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                 # The adapter could not parse the arguments. Hand the failure
                 # back as tool output so the model can retry, rather than
                 # killing the turn.
-                output = ("Error: arguments were not valid JSON. Re-issue the "
-                          f"call with a valid JSON object. Got: {call.raw_args[:200]}")
+                result = ToolResult(
+                    output=("Error: arguments were not valid JSON. Re-issue "
+                            "the call with a valid JSON object. Got: "
+                            f"{call.raw_args[:200]}"),
+                    ok=False, error_kind="bad_args")
             else:
-                output = await tool_runner(call, workspace)
+                result = await tool_runner(call, workspace)
             trace.emit("tool_call_end", turn=turn, id=call.id,
-                       output_chars=len(output), output=output,
+                       output_chars=len(result.output), output=result.output,
+                       ok=result.ok, error_kind=result.error_kind,
+                       exit_code=result.exit_code,
                        # Records that the MODEL saw a shortened result. The
                        # trace itself is never lossy -- the full text goes to
                        # a blob. Conflating those two is how you lose the
                        # ability to explain what the agent reacted to.
-                       truncated=tools.TRUNCATION_MARK in output,
-                       exit_code=_exit_code(output),
-                       output_sha=digest(output),
+                       truncated=result.truncated, changed=result.changed,
+                       output_sha=digest(result.output),
                        ms=round((time.perf_counter() - t1) * 1000))
-            state["history"].append(ToolStep(call.id, call.name, output))
+            state["history"].append(ToolStep(call.id, call.name, result.output))
 
     trace.emit("session_end", stop_reason=stop_reason, turns=turn,
                input_tokens=tok_in, output_tokens=tok_out)

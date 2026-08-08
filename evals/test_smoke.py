@@ -8,6 +8,8 @@
      bracketed by session_start / session_end.
   5. One double can drive many sessions (M1: so can one real client).
   6. M1's trace layer: headers, schema rejection, blob dedup, redaction.
+  7. M2's tool layer: the linter, read-before-edit and the path that
+     satisfies it, staleness, truncation, and the error taxonomy.
 """
 import asyncio
 import sys
@@ -20,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from core.loop import MAX_TURNS, run_session                    # noqa: E402
 from core.protocol import AssistantStep, ModelClient, ToolStep, UserStep  # noqa: E402
 from core.providers import AnthropicMessagesClient, OpenAIChatClient      # noqa: E402
+from core.tools import SPECS, ToolLayer, lint                  # noqa: E402
 from core.trace import SCHEMA, Trace, read                      # noqa: E402
 from evals.fake_model import FakeModel, call, says              # noqa: E402
 
@@ -33,10 +36,10 @@ def test_fake_satisfies_the_protocol():
 def test_adapters_render_the_same_history_differently():
     history = [
         UserStep("fix it"),
-        AssistantStep(says("", call("c1", "run_bash", cmd="ls"),
-                           call("c2", "run_bash", cmd="pwd"))),
-        ToolStep("c1", "run_bash", "exit=0\na.py"),
-        ToolStep("c2", "run_bash", "exit=0\n/ws"),
+        AssistantStep(says("", call("c1", "bash", cmd="ls"),
+                           call("c2", "bash", cmd="pwd"))),
+        ToolStep("c1", "bash", "exit=0\na.py"),
+        ToolStep("c2", "bash", "exit=0\n/ws"),
     ]
 
     # OpenAI dialect: one `tool` message per result.
@@ -54,7 +57,7 @@ def test_adapters_render_the_same_history_differently():
 
 
 def test_max_turns_stops_a_runaway_loop():
-    forever = [says("", call("t1", "run_bash", cmd="echo tick"))]
+    forever = [says("", call("t1", "bash", cmd="echo tick"))]
     with tempfile.TemporaryDirectory() as td:
         res = asyncio.run(run_session(
             "loop forever", Path(td), FakeModel(forever), Trace(root=td)))
@@ -64,7 +67,7 @@ def test_max_turns_stops_a_runaway_loop():
 
 def test_end_turn_and_trace_written():
     script = [
-        says("", call("t1", "run_bash", cmd="echo hello")),
+        says("", call("t1", "bash", cmd="echo hello")),
         says("Done -- printed hello."),
     ]
     with tempfile.TemporaryDirectory() as td:
@@ -131,8 +134,8 @@ def test_one_double_serves_many_sessions():
     session 1 left off -- one turn, no work, and a seed that looks green for
     the wrong reason. Both sessions here must play the script from the top."""
     script = [
-        says("", call("t1", "run_bash", cmd="echo one")),
-        says("", call("t2", "run_bash", cmd="echo two")),
+        says("", call("t1", "bash", cmd="echo one")),
+        says("", call("t2", "bash", cmd="echo two")),
         says("Done."),
     ]
     model = FakeModel(script)
@@ -141,6 +144,127 @@ def test_one_double_serves_many_sessions():
                 for _ in range(2)]
     assert [r["turns"] for r in runs] == [3, 3], runs
     assert all(r["stop_reason"] == "end_turn" for r in runs), runs
+
+
+def test_tool_specs_pass_the_linter():
+    """specs.py is prompt text, and prompt text decays invisibly because
+    nothing breaks when it does. This is the thing that breaks."""
+    problems = lint(SPECS)
+    assert not problems, "\n".join(problems)
+    assert len(SPECS) == 6, [s.name for s in SPECS]
+
+
+def test_read_before_edit_and_the_path_that_satisfies_it():
+    """A precondition that correct behaviour can trip is a trap, not a rule.
+
+    Three claims: an unread file is rejected, reading then editing works, and
+    a SECOND edit still works -- because the first one refreshed the stored
+    hash rather than invalidating it against itself.
+    """
+    async def go(ws: Path):
+        layer = ToolLayer(ws)
+        (ws / "a.py").write_text("x = 1\ny = 2\n")
+
+        blind = await layer.run(call("c", "edit_file", path="a.py",
+                                     old_text="x = 1", new_text="x = 9"))
+        assert not blind.ok and blind.error_kind == "unread", blind
+
+        await layer.run(call("c", "read_file", path="a.py"))
+        first = await layer.run(call("c", "edit_file", path="a.py",
+                                     old_text="x = 1", new_text="x = 9"))
+        assert first.ok and first.changed, first
+
+        second = await layer.run(call("c", "edit_file", path="a.py",
+                                      old_text="y = 2", new_text="y = 8"))
+        assert second.ok, f"own edit invalidated the read: {second.output}"
+        assert (ws / "a.py").read_text() == "x = 9\ny = 8\n"
+
+    with tempfile.TemporaryDirectory() as td:
+        asyncio.run(go(Path(td)))
+
+
+def test_stale_read_is_rejected():
+    """The other half of the invariant: something else changed the file."""
+    async def go(ws: Path):
+        layer = ToolLayer(ws)
+        (ws / "a.py").write_text("x = 1\n")
+        await layer.run(call("c", "read_file", path="a.py"))
+        (ws / "a.py").write_text("x = 1\nz = 3\n")     # changed behind our back
+        r = await layer.run(call("c", "edit_file", path="a.py",
+                                 old_text="x = 1", new_text="x = 9"))
+        assert not r.ok and r.error_kind == "stale", r
+
+    with tempfile.TemporaryDirectory() as td:
+        asyncio.run(go(Path(td)))
+
+
+def test_read_file_numbers_survive_truncation():
+    """Absolute line numbers, and a notice naming the next call. A window
+    labelled 1-200 when it is really 200-400 produces confident wrong edits."""
+    async def go(ws: Path):
+        (ws / "big.py").write_text("\n".join(f"line{i}" for i in range(1, 501)))
+        layer = ToolLayer(ws)
+        r = await layer.run(call("c", "read_file", path="big.py",
+                                 offset=200, limit=50))
+        assert r.truncated, r
+        assert "   201| line201" in r.output, r.output[:200]
+        assert "offset=250" in r.output, "the notice must name the next call"
+
+        past = await layer.run(call("c", "read_file", path="big.py", offset=900))
+        assert not past.ok and past.error_kind == "bad_offset", past
+        assert "500 lines" in past.output
+
+    with tempfile.TemporaryDirectory() as td:
+        asyncio.run(go(Path(td)))
+
+
+def test_every_enriched_error_names_a_next_action():
+    """The discipline from the walkthrough: if the message ends and the model
+    still has to invent something, it is not finished. nonzero_exit is the
+    deliberate exception -- the command's own stderr already says it better."""
+    async def go(ws: Path):
+        (ws / "a.py").write_text("x = 1\n")
+        (ws / "sub").mkdir()
+        layer = ToolLayer(ws)
+        cases = [
+            call("c", "read_file", path="nope.py"),
+            call("c", "read_file", path="sub"),
+            call("c", "edit_file", path="a.py", old_text="q", new_text="r"),
+            call("c", "grep", pattern="def ("),
+            call("c", "grep", pattern="zzzz"),
+            call("c", "read_file", path="../../etc/hosts"),
+            call("c", "nosuchtool"),
+        ]
+        for c in cases:
+            r = await layer.run(c)
+            assert not r.ok, f"{c.name} unexpectedly succeeded"
+            assert r.error_kind, c.name
+            named = any(t in r.output for t in
+                        ("read_file(", "list_dir(", "grep(", "write_file(",
+                         "edit_file(", "ignore_case", "replace_all",
+                         "available tools"))
+            assert named, f"{r.error_kind} names no next action: {r.output}"
+
+    with tempfile.TemporaryDirectory() as td:
+        asyncio.run(go(Path(td)))
+
+
+def test_naive_and_enriched_differ_only_in_text():
+    """Both arms of the experiment must agree on the taxonomy, or the
+    per-kind breakdown compares different things."""
+    async def go(ws: Path):
+        (ws / "a.py").write_text("x = 1\n")
+        out = {}
+        for style in ("naive", "enriched"):
+            layer = ToolLayer(ws, errors=style)
+            r = await layer.run(call("c", "read_file", path="nope.py"))
+            out[style] = r
+        assert out["naive"].error_kind == out["enriched"].error_kind
+        assert not out["naive"].ok and not out["enriched"].ok
+        assert len(out["enriched"].output) > len(out["naive"].output) * 3
+
+    with tempfile.TemporaryDirectory() as td:
+        asyncio.run(go(Path(td)))
 
 
 if __name__ == "__main__":

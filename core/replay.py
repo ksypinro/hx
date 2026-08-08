@@ -27,6 +27,7 @@ from pathlib import Path
 
 from .loop import MAX_TURNS, run_session
 from .protocol import AssistantStep, ToolCall, Turn, Usage
+from .tools import ToolResult
 from .trace import MemoryTrace, Session, read
 
 WS = "<ws>"
@@ -116,22 +117,39 @@ class StubTools:
                        for e in session.of("tool_call_start")]
         self.output = {e["id"]: session.text(e.get("output", ""))
                        for e in session.of("tool_call_end")}
+        self.ends = {e["id"]: e for e in session.of("tool_call_end")}
         self.i = 0
         self.divergences: list[Divergence] = []
 
-    async def __call__(self, call: ToolCall, cwd: Path) -> str:
+    def _result(self, cid: str, output: str | None = None) -> ToolResult:
+        """Rebuild the recorded ToolResult.
+
+        Every field was recorded, so a replayed result is indistinguishable
+        from a live one as far as the loop can tell. That is the whole basis
+        of replay: only the two non-deterministic ends are swapped out, and
+        this is one of them.
+        """
+        e = self.ends.get(cid, {})
+        return ToolResult(
+            output=self.output.get(cid, "") if output is None else output,
+            ok=e.get("ok", True), error_kind=e.get("error_kind"),
+            exit_code=e.get("exit_code"), truncated=e.get("truncated", False),
+            changed=e.get("changed", False))
+
+    async def __call__(self, call: ToolCall, cwd: Path) -> ToolResult:
         got = canonical(call.name, call.args, self.ws)
         if self.i >= len(self.expect):
             self.divergences.append(Divergence(
                 -1, "extra_call", "(recording ended)", got))
-            return "REPLAY: no recorded output for this call"
+            return ToolResult(output="REPLAY: no recorded output for this call",
+                              ok=False, error_kind="replay_overrun")
         turn, cid, want = self.expect[self.i]
         self.i += 1
         if got != want:
             self.divergences.append(Divergence(turn, "tool_call", want, got))
-        # Return the recorded output even on a mismatch: one divergence
-        # should not cascade into a hundred meaningless ones.
-        return self.output.get(cid, "")
+        # Return the recorded result even on a mismatch: one divergence should
+        # not cascade into a hundred meaningless ones.
+        return self._result(cid)
 
 
 @dataclass
