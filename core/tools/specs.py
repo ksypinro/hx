@@ -162,9 +162,10 @@ GREP = ToolSpec(
 LIST_DIR = ToolSpec(
     name="list_dir",
     description=(
-        "List a directory: entry names, which are directories, and file "
-        "sizes. Use it to orient yourself in an unfamiliar repository, and "
-        "whenever a path you expected does not exist."
+        "List a directory, or find files by name anywhere under it with "
+        "glob. Use it to orient yourself, whenever a path you expected does "
+        "not exist, and to locate files -- use this rather than `bash find`. "
+        "grep searches inside files; this searches for them."
     ),
     parameters={
         "type": "object",
@@ -174,6 +175,13 @@ LIST_DIR = ToolSpec(
                 "description": (
                     'Workspace-relative directory, e.g. "store". Defaults to '
                     "the workspace root."
+                ),
+            },
+            "glob": {
+                "type": "string",
+                "description": (
+                    "Match filenames recursively instead of listing one "
+                    'level, e.g. "test_*.py" to find test files anywhere.'
                 ),
             },
         },

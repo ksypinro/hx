@@ -91,6 +91,12 @@ class ToolLayer:
 
     # ---------- shared helpers -------------------------------------------
 
+    def _where(self, p: Path) -> str:
+        """Human phrasing for a location. _rel returns "." for the root, and
+        "under .." reads like a typo."""
+        r = self._rel(p)
+        return "the workspace root" if r == "." else r
+
     def _rel(self, p: Path) -> str:
         try:
             return str(p.resolve().relative_to(self.root)) or "."
@@ -340,7 +346,7 @@ class ToolLayer:
                 "no_match",
                 "Error: no matches.",
                 f"No matches for {pattern!r} in {scanned} file(s) under "
-                f"{self._rel(root)} matching glob {glob!r}.\n"
+                f"{self._where(root)} matching glob {glob!r}.\n"
                 "Things that usually explain this: the glob excluded the file "
                 '(try glob="*"), the case differs (try ignore_case=true), or '
                 "the symbol is spelled differently than you expect (search a "
@@ -354,7 +360,7 @@ class ToolLayer:
                      "subdirectory path.]")
         return ToolResult(output=body, truncated=capped)
 
-    async def list_dir(self, path: str = ".") -> ToolResult:
+    async def list_dir(self, path: str = ".", glob: str | None = None) -> ToolResult:
         p, bad = self._resolve(path)
         if bad:
             return bad
@@ -366,6 +372,35 @@ class ToolLayer:
                 "Error: not a directory.",
                 f"Error: {self._rel(p)} is a file, not a directory. "
                 f'Use read_file(path="{self._rel(p)}") to see its contents.')
+
+        # `glob` searches by NAME, recursively. Added after the first M2 Gym
+        # run showed 16 of 45 bash calls were `find` -- the agent looking for
+        # files it could not name a content pattern for. grep cannot answer
+        # "does a test file exist anywhere", because grep needs something to
+        # match INSIDE a file. That was a hole in the tool set, not
+        # misbehaviour by the model, and it is why bash stayed the most-used
+        # tool after a milestone spent trying to displace it.
+        if glob:
+            hits = [q for q in sorted(p.rglob(glob))
+                    if not self._ignored(q)]
+            if not hits:
+                return self._fail(
+                    "no_match",
+                    "Error: no files matched.",
+                    f"No files matching {glob!r} under {self._where(p)}. "
+                    'Patterns are shell globs over the name, e.g. "*.py" or '
+                    '"test_*.py"; use "**/*.py" only if you need to be '
+                    "explicit about depth. If you are looking for text inside "
+                    "files rather than a filename, use grep.")
+            rows = [f"{'dir ':>6}  {self._rel(q)}/" if q.is_dir()
+                    else f"{q.stat().st_size:>6}  {self._rel(q)}" for q in hits]
+            capped = len(rows) > MAX_HITS
+            body = "\n".join(rows[:MAX_HITS])
+            if capped:
+                body += (f"\n\n[{len(rows)} matches, showing {MAX_HITS}. "
+                         "Narrow the glob or give a subdirectory path.]")
+            return ToolResult(output=body, truncated=capped)
+
         rows = []
         for q in sorted(p.iterdir(), key=lambda x: (x.is_file(), x.name)):
             if q.name in IGNORED_DIRS:
