@@ -227,6 +227,13 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
             mean(r["metrics"]["repeat_reads"] for r in ok), 3)
         probes[f"{name}.latency_ms"] = round(
             mean(r["metrics"]["latency_ms/turn"] for r in ok))
+        pol = [r["metrics"]["policy_deny_rate"] for r in ok
+               if r["metrics"]["policy_deny_rate"] is not None]
+        if pol:
+            probes[f"{name}.policy_deny_rate"] = round(mean(pol), 3)
+            probes[f"{name}.policy_ask_rate"] = round(mean(
+                r["metrics"]["policy_ask_rate"] for r in ok
+                if r["metrics"]["policy_ask_rate"] is not None), 3)
     return {"gym": gym, "probes": probes}
 
 
@@ -256,7 +263,10 @@ def row(a, b, c, d) -> str:
     # Widths hold the longest thing each column carries: a milestone name plus
     # " (now)". Too narrow and the columns run together silently -- the header
     # reads "M0M0-gpt4omini (now)" and the table stops being a table.
-    return (str(a).ljust(24) + str(b).rjust(14)
+    # 32, because per-task probe names are "g2_cross_file.policy_deny_rate".
+    # M0 widened this once for milestone names; probe names outgrew it again,
+    # and an overflowing label silently eats the column beside it.
+    return (str(a).ljust(32) + str(b).rjust(14)
             + str(c).rjust(20) + str(d).rjust(9))
 
 

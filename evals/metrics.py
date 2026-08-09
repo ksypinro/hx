@@ -20,7 +20,6 @@ from core.trace import Session
 PENDING = {
     "cache_hit": "M4 (model_response.cache_read)",
     "post_compact_regress": "M5 (compaction)",
-    "policy_ask_rate": "M3 (policy_decision)",
     "error_recovery_rate": "M2 (needs structured tool errors)",
 }
 
@@ -51,6 +50,15 @@ def session_metrics(s: Session) -> dict:
             repeats += 1
         seen.add(h)
 
+    # M3: the gate's own numbers, out of PENDING and onto the dashboard.
+    # policy_ask_rate is the approval-fatigue metric curriculum 1.7 warns
+    # about -- "a harness that asks 200 times a session trains the user to
+    # click yes" is a claim about a number, and this is the number.
+    pol = s.of("policy_decision")
+    npol = max(len(pol), 1)
+    ask = sum(1 for e in pol if e.get("outcome") == "ask")
+    deny = sum(1 for e in pol if e.get("outcome") == "deny")
+
     starts = s.of("tool_call_start")
     cmds = [json.dumps(e.get("args"), sort_keys=True) for e in starts]
     repeat_cmds = len(cmds) - len(set(cmds))
@@ -78,6 +86,9 @@ def session_metrics(s: Session) -> dict:
         "repeat_reads": round(repeat_cmds / max(len(starts), 1), 3),
         "latency_ms/turn": round(mean([e.get("latency_ms", 0) for e in resp] or [0])),
         "error_kinds": dict(kinds),
+        "policy_decisions": len(pol),
+        "policy_ask_rate": round(ask / npol, 3) if pol else None,
+        "policy_deny_rate": round(deny / npol, 3) if pol else None,
         "stop_reason": end.get("stop_reason"),
         "passed": verdict[0].get("passed") if verdict else None,
     }

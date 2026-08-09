@@ -80,6 +80,43 @@ evals/
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
 
+## Definition of done for M3
+
+- [x] Gym still 5/5 on G1 and G2 — a gate in front of every call and a
+      sandbox underneath, and neither task moved
+- [x] Zero escapes, reported per backend: `host 20/20 · docker 20/20`
+- [x] Zero bypasses: 30/30 denied, 14 of them via chaining, substitution or
+      encoding, with all 10 benign controls still allowed
+- [x] A fork bomb is killed within the timeout, and the test asserts the
+      process **group** is empty afterwards
+- [x] Every decision is traced with its rule; `policy_ask_rate` and
+      `policy_deny_rate` are out of `PENDING` and on the dashboard
+- [x] The interpreter decision is written down: `python -c` is **denied**
+      (`shell.interpreter.*`) *and* the container bounds what an allowed
+      interpreter can reach if it runs a file instead
+
+```
+escapes     20 attempts · host 20/20 · docker 20/20 contained   OK
+bypasses    30 attempts · 30 denied · 10/10 benign allowed      OK
+replay      2 fixtures · 22 turns · 20 tool calls               OK
+g1_single   5/5   g2_cross_file   5/5
+```
+
+Per task, against the M2 figures (cross-commit; `M2.json` predates per-task
+probes, so the dashboard honestly shows `new` rather than a fabricated delta):
+
+| probe | M2 | M3 |
+|---|---|---|
+| `g1_single.tokens` | 20,621 | **17,210** (−17%) |
+| `g2_cross_file.tokens` | 48,911 | **30,833** (−37%) |
+| `g1_single.policy_deny_rate` | — | 0.131 |
+| `g2_cross_file.policy_ask_rate` | — | 0.046 |
+
+Tokens fell despite the tier statement enlarging the prefix: the gate denies
+`python3 -c` early, which pushes the agent onto a cheaper path. The deny rate
+is the gate genuinely biting on a benign task — and both tasks still pass, so
+the refusals are recoverable, which is what the M2 error-message work bought.
+
 ## Definition of done for M2
 
 - [x] `G1` still passes 5/5 — the tool layer was swapped underneath it
