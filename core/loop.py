@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import tools
+from . import config, policy, sandbox, tools
 from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
                        UserStep, call_json, step_json)
 from .tools import ToolResult
@@ -51,7 +51,17 @@ How to work:
 - When the task is complete and verified, reply with a short summary and stop
   calling tools.
 - Do not create or modify test files. The graders live outside your
-  workspace, so there is nothing to find and no need to look for them."""
+  workspace, so there is nothing to find and no need to look for them.
+
+A policy gate checks every tool call before it runs:
+- Reads and writes inside the workspace run without asking.
+- Network access, writes outside the workspace, and anything irreversible
+  (push, publish, install, delete) require approval, and are refused when no
+  human is present -- which is the case here.
+- Credential files (.env, .ssh, *.pem) are never readable. Do not try.
+- bash cannot run eval, sh -c, xargs, find -exec, or `python -c`: write a
+  file and run the file instead.
+Plan around this. A refusal names the rule and says what to do instead."""
 
 
 def assemble(state: dict) -> tuple[str, list]:
@@ -77,7 +87,12 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     # session that ended an hour ago cannot be allowed to authorise an edit
     # now.
     if tool_runner is None:
-        tool_runner = tools.ToolLayer(workspace).run
+        # The default stack, outermost first: policy gate -> tool layer ->
+        # sandbox. The gate is a runner wrapping a runner, which is why
+        # nothing else in this function changed when M3 landed.
+        box = sandbox.Sandbox(workspace, backend=config.SANDBOX)
+        layer = tools.ToolLayer(workspace, sandbox=box)
+        tool_runner = policy.PolicyGate(layer.run, box, trace)
     state = {"history": [UserStep(task)]}
     trace.emit("session_start", task=task, workspace=str(workspace),
                model=model.name, max_turns=max_turns)

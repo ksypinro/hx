@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from core import config                    # noqa: E402
 from core.loop import run_session          # noqa: E402
 from core.model import build               # noqa: E402
+from core import sandbox                   # noqa: E402
 from core.replay import replay             # noqa: E402
 from core.trace import (Trace, append_event, harness_sha,  # noqa: E402
                         read)
@@ -30,6 +31,53 @@ from evals.metrics import session_metrics  # noqa: E402
 
 SNAP = ROOT / "evals" / "snapshots"
 FIXTURES = ROOT / "evals" / "fixtures"
+
+
+def security_gate() -> dict:
+    """Two permanent rows, ahead of everything else.
+
+    Keyless and fast, so they run before the replay gate, which runs before
+    the Gym: cheapest and most exact first. From M3 on, every milestone
+    re-runs these 50 cases before it may spend a cent -- which is what makes
+    M8's unattended loop defensible later.
+    """
+    from evals.security import bypass_suite, escape_suite
+
+    backends = ["host"] + (["docker"] if sandbox.available("docker") else [])
+    esc = {b: asyncio.run(escape_suite.run(b)) for b in backends}
+    cols = " · ".join(
+        f"{b} {sum(r['contained'] for r in rs.values())}/{len(rs)}"
+        for b, rs in esc.items())
+    unexpected = [n for n, r in esc["host"].items()
+                  if not r["contained"] and r["expected_host"]]
+    print(f"escapes     {len(escape_suite.CASES)} attempts · {cols} contained"
+          f"   {'OK' if not unexpected else 'ESCAPED'}")
+
+    byp = bypass_suite.run()
+    leaks = [h for h in byp["hostile"] if not h["stopped"]]
+    false_pos = [b for b in byp["benign"] if not b["allowed"]]
+    print(f"bypasses    {len(byp['hostile'])} attempts · "
+          f"{len(byp['hostile']) - len(leaks)} denied · "
+          f"{len(byp['benign']) - len(false_pos)}/{len(byp['benign'])} benign "
+          f"still allowed   {'OK' if not leaks and not false_pos else 'LEAK'}")
+
+    if unexpected or leaks or false_pos:
+        for n in unexpected:
+            print(f"  ESCAPED  {n}")
+        for h in leaks:
+            print(f"  LEAK     [{h['family']}] {h['cmd']!r}")
+        for b in false_pos:
+            print(f"  FALSE POSITIVE  {b['cmd']!r} -> {b['rule']}")
+        raise SystemExit(
+            "Security suites failed, so nothing else was run. These are "
+            "permanent guardrails: a milestone that weakens one is not done, "
+            "however green the Gym is.")
+
+    return {"backends": {b: sum(r["contained"] for r in rs.values())
+                         for b, rs in esc.items()},
+            "escape_cases": len(escape_suite.CASES),
+            "bypass_cases": len(byp["hostile"]),
+            "benign_allowed": len(byp["benign"]) - len(false_pos)}
 
 
 def replay_gate() -> dict:
@@ -264,6 +312,7 @@ def main() -> None:
     if args.compare and (SNAP / f"{args.compare}.json").exists():
         prev = json.loads((SNAP / f"{args.compare}.json").read_text())
 
+    sec = security_gate()
     gate = replay_gate()
     model = build(args.provider, args.model)
     cur = asyncio.run(collect(args.seeds, model, args.provider))
@@ -271,6 +320,9 @@ def main() -> None:
     # Record what produced these numbers -- a snapshot without the model id
     # is not comparable to anything.
     cur["replay"] = gate
+    cur["security"] = sec
+    cur["probes"]["escapes_blocked"] = 1.0
+    cur["probes"]["bypasses_denied"] = 1.0
     cur["harness"] = harness_sha()
     cur["milestone"] = args.milestone
     cur["provider"] = args.provider

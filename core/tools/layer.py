@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 from ..protocol import ToolCall
+from ..sandbox import Sandbox
 from .result import ToolResult
 from .specs import SPECS
 
@@ -50,10 +51,17 @@ def _truncate(text: str) -> str:
 
 
 class ToolLayer:
-    def __init__(self, root: Path, errors: str = "enriched"):
+    def __init__(self, root: Path, errors: str = "enriched",
+                 sandbox: Sandbox | None = None):
         self.root = Path(root).resolve()
         self.errors = errors            # "enriched" | "naive"
         self.read_at: dict[Path, str] = {}
+        # M2 shipped _resolve with a comment saying it was "an ACI guard, not
+        # a sandbox -- it does not stop a symlink". Half that debt is paid
+        # here: the sandbox resolves before it checks. The other half cannot
+        # be paid by path handling at all, because bash hands a string to a
+        # shell; that is the policy gate's job, and the container's.
+        self.sandbox = sandbox or Sandbox(self.root)
 
     # ---------- dispatch --------------------------------------------------
 
@@ -103,23 +111,20 @@ class ToolLayer:
         except ValueError:
             return str(p)
 
-    def _resolve(self, path: str) -> tuple[Path, ToolResult | None]:
-        """Scope a path to the workspace.
+    def _resolve(self, path: str, *, write: bool = False
+                 ) -> tuple[Path, ToolResult | None]:
+        """Scope a path via the sandbox: resolve first, then check.
 
-        This is an ACI guard, not a sandbox. It stops accidents and produces a
-        good error; it does not stop a symlink, and `bash` walks around it
-        entirely. Real isolation is M3.
+        Read scope and write scope are separate sets, so callers say which
+        they need rather than the resolver guessing.
         """
-        p = (self.root / str(path)).resolve()
-        if p != self.root and self.root not in p.parents:
-            return p, self._fail(
-                "outside_root",
-                "Error: path outside the workspace.",
-                f"Error: {path!r} resolves to {p}, which is outside the task "
-                f"workspace ({self.root}). Everything you need is inside the "
-                'workspace; use a relative path such as "store/pricing.py", '
-                'or call list_dir(path=".") to see what is available.')
-        return p, None
+        p, refusal = self.sandbox.resolve(path, write=write)
+        if refusal is None:
+            return p, None
+        kind = "credential" if "denied pattern" in refusal or "credentials" \
+            in refusal else "outside_root"
+        return p, self._fail(kind, f"Error: path refused ({kind}).",
+                             f"Error: {refusal}")
 
     def _fail(self, kind: str, naive: str, enriched: str) -> ToolResult:
         """Build a failure in whichever style this layer was constructed with.
@@ -248,7 +253,7 @@ class ToolLayer:
 
     async def edit_file(self, path: str, old_text: str, new_text: str,
                         replace_all: bool = False) -> ToolResult:
-        p, bad = self._resolve(path)
+        p, bad = self._resolve(path, write=True)
         if bad:
             return bad
         if not p.exists():
@@ -298,7 +303,7 @@ class ToolLayer:
             changed=True)
 
     async def write_file(self, path: str, content: str) -> ToolResult:
-        p, bad = self._resolve(path)
+        p, bad = self._resolve(path, write=True)
         if bad:
             return bad
         existed = p.exists()
@@ -414,30 +419,25 @@ class ToolLayer:
             return self._fail(
                 "bad_args", "Error: empty command.",
                 'Error: bash needs a non-empty cmd, e.g. bash(cmd="ls -la").')
-        proc = await asyncio.create_subprocess_shell(
-            cmd, cwd=str(self.root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT)
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_S)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+        # Through the sandbox: process group, rlimits, and a kill that
+        # takes the whole tree rather than just /bin/sh.
+        done = await self.sandbox.run(cmd)
+        if done.killed:
             return self._fail(
                 "nonzero_exit",
-                f"Error: timed out after {TIMEOUT_S}s.",
-                f"Error: the command exceeded {TIMEOUT_S}s and was killed. If "
-                "it was waiting for input, add a flag to make it "
-                "non-interactive; if it is genuinely long, run a smaller part "
-                "of it.")
-
+                f"Error: timed out after {self.sandbox.limits.wall_s}s.",
+                f"Error: {done.reason}. If the command was waiting for input, "
+                "add a flag to make it non-interactive; if it is genuinely "
+                "long, run a smaller part of it.")
+        out = done.output.encode()
+        proc_returncode = done.exit_code
         body = out.decode("utf-8", errors="replace").rstrip()
-        text = _truncate(f"exit={proc.returncode}\n{body or '(no output)'}")
+        text = _truncate(f"exit={proc_returncode}\n{body or '(no output)'}")
         # A shell command can modify anything and the layer cannot know
         # whether it did. An honest over-estimate beats a confident False;
         # M6's no-progress detector will need something sharper.
-        return ToolResult(output=text, ok=proc.returncode == 0,
-                          error_kind=None if proc.returncode == 0 else "nonzero_exit",
-                          exit_code=proc.returncode,
+        return ToolResult(output=text, ok=proc_returncode == 0,
+                          error_kind=None if proc_returncode == 0 else "nonzero_exit",
+                          exit_code=proc_returncode,
                           truncated=TRUNCATION_MARK in text,
                           changed=True)

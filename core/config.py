@@ -52,3 +52,11 @@ def require_key(provider: str) -> str:
             "Note: evals/test_smoke.py runs without any key."
         )
     return key
+
+# Which sandbox backend the default tool stack uses. `host` is the default
+# because Docker is not everywhere and a hard dependency would stop the smoke
+# test running offline; `docker` is the only backend with real network
+# isolation and a pids limit that holds. The security suites run BOTH and
+# report per backend, because a row that says 20/20 without naming the
+# backend is a number that gets quoted without its caveat.
+SANDBOX = os.getenv("HX_SANDBOX", "host").strip().lower()

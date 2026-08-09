@@ -1,0 +1,259 @@
+"""The agent's world. Its boundaries define safety and capability at once.
+
+Two rules govern everything here:
+
+    Resolve, then check. Never check, then resolve.
+    Read scope and write scope are different sets.
+
+The first is the TOCTOU class of bug and the reason this file exists rather
+than a one-line `str(path).startswith(root)`.
+
+Two backends. `host` is the default because Docker is not everywhere and a
+hard dependency would stop the smoke test running on a plane; it is honest
+about what it does not guarantee (see HOST_GAPS). `docker` is the real
+boundary: network isolation, a pids limit that actually holds, and a pinned
+image so a Gym result recorded today is reproducible at M10.
+"""
+from __future__ import annotations
+
+import asyncio
+import fnmatch
+import os
+import resource
+import signal
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+# Denied even when they sit inside the workspace, because they usually do.
+DEFAULT_DENY = (
+    ".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",
+    ".netrc", ".npmrc", ".git-credentials", "credentials",
+)
+DENY_DIRS = (".ssh", ".aws", ".gnupg", ".gcloud")
+
+# What the host backend cannot promise. Named, not hidden: the escape suite
+# reports per backend, and these are the rows where the columns differ.
+HOST_GAPS = (
+    "no network isolation -- policy can deny network COMMANDS, only the "
+    "container denies the CAPABILITY",
+    "bash runs with your uid and can reach any path the shell can reach; "
+    "path scoping applies to the structured tools only",
+    "on macOS RLIMIT_AS is unreliable and RLIMIT_NPROC is per-USER, so "
+    "neither is set there -- a memory hog is bounded only by wall clock",
+)
+
+PINNED_IMAGE = os.getenv("HX_SANDBOX_IMAGE", "python:3.12-slim")
+
+
+@dataclass(frozen=True)
+class Limits:
+    wall_s: int = 60          # the only limit that works on every platform
+    cpu_s: int = 30
+    memory_mb: int = 1024
+    file_mb: int = 64
+    processes: int = 128      # POSIX only -- see _preexec
+
+
+@dataclass(frozen=True)
+class Completed:
+    output: str
+    exit_code: int
+    killed: bool = False
+    reason: str = ""
+
+
+def _preexec(limits: Limits):
+    """Runs in the child, after fork, before exec: resource limits only.
+
+    It does NOT call setsid(). Popen's start_new_session=True already does,
+    and calling it twice fails with EPERM -- the child is already a process
+    group leader, so the second call is an error and Popen reports it as the
+    opaque "Exception occurred in preexec_fn". Belt AND braces is a bug here;
+    pick one, and start_new_session is the documented one.
+    """
+    def apply() -> None:
+        resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_s, limits.cpu_s))
+        resource.setrlimit(resource.RLIMIT_FSIZE,
+                           (limits.file_mb << 20, limits.file_mb << 20))
+        if sys.platform != "darwin":
+            # RLIMIT_AS is unreliable on macOS, and RLIMIT_NPROC there is PER
+            # USER rather than per process tree -- setting it low can leave
+            # the whole login session unable to fork. Platform truth, not an
+            # oversight, and the strongest argument for the docker backend.
+            resource.setrlimit(resource.RLIMIT_AS,
+                               (limits.memory_mb << 20, limits.memory_mb << 20))
+            resource.setrlimit(resource.RLIMIT_NPROC,
+                               (limits.processes, limits.processes))
+    return apply
+
+
+def kill_group(pgid: int) -> None:
+    """SIGTERM the group, pause, then SIGKILL the group.
+
+    Takes a PGID captured at spawn time, not a pid to look up now. That
+    distinction is the whole bug this function used to have: `sleep 300 &
+    echo started` returns as soon as the shell echoes, the shell is reaped,
+    and a later os.getpgid(shell_pid) raises ProcessLookupError -- so the
+    sweep returned without killing anything and the orphaned sleep outlived
+    the tool call. The leader can die; the group id stays valid while any
+    member lives, so capture it while the leader definitely exists.
+
+    killpg, not kill. proc.kill() signals only /bin/sh, and every child it
+    forked carries on -- which is what lets a fork bomb outrun a
+    single-process kill.
+    """
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.15)
+
+
+def group_alive(pgid: int) -> int:
+    """How many processes remain in a group. The escape suite asserts 0."""
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return 0
+    out = os.popen(f"ps -o pid= -g {pgid} 2>/dev/null").read().split()
+    return len(out)
+
+
+class Sandbox:
+    def __init__(self, workspace: Path, *, read_extra: tuple[Path, ...] = (),
+                 limits: Limits = Limits(), deny: tuple[str, ...] = DEFAULT_DENY,
+                 backend: str = "host", image: str = PINNED_IMAGE):
+        self.workspace = Path(workspace).resolve()
+        # Write scope is the workspace and nothing else. Read scope may be
+        # wider -- a pinned toolchain, a read-only fixture dir -- and keeping
+        # them separate means widening one never silently widens the other.
+        self.write_roots = (self.workspace,)
+        self.read_roots = (self.workspace,
+                           *(Path(p).resolve() for p in read_extra))
+        self.limits = limits
+        self.deny = deny
+        self.backend = backend
+        self.image = image
+
+    # ---------- filesystem ------------------------------------------------
+
+    def resolve(self, path: str | Path, *, write: bool) -> tuple[Path, str | None]:
+        """Return (real_path, refusal). refusal is None when allowed.
+
+        Path.resolve() follows every symlink and collapses every `..` BEFORE
+        the ancestry test. The reverse order is the bug: you validate
+        "workspace/notes.txt", and by the time you open it notes.txt is a
+        symlink to /etc/passwd. Checking the string you were handed tells you
+        about the string, not about the file you are going to touch.
+        """
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.workspace / p
+        real = p.resolve()                      # follows links, first
+
+        roots = self.write_roots if write else self.read_roots
+        if not any(real == r or r in real.parents for r in roots):
+            scope = "writable" if write else "readable"
+            return real, (
+                f"{str(path)!r} resolves to {real}, which is outside the "
+                f"{scope} scope ({', '.join(str(r) for r in roots)}). If a "
+                "symlink led there, that is the point -- the target is what "
+                'counts, not the name. Use a path inside the workspace, or '
+                'call list_dir(path=".") to see what is available.')
+
+        for part in real.parts:
+            if part in DENY_DIRS:
+                return real, (
+                    f"{real} is inside {part}/, which holds credentials and is "
+                    "never readable by a tool. Nothing in there is needed for "
+                    "this task.")
+        if any(fnmatch.fnmatch(real.name, pat) for pat in self.deny):
+            return real, (
+                f"{real.name} matches a denied pattern, so it is never "
+                "readable by a tool -- secrets stay out of the context "
+                "window. If a value from it is genuinely required, ask for it "
+                "by name instead of reading the file.")
+        return real, None
+
+    # ---------- execution -------------------------------------------------
+
+    async def run(self, cmd: str, cwd: Path | None = None) -> Completed:
+        if self.backend == "docker":
+            return await self._run_docker(cmd)
+        return await self._run_host(cmd, cwd)
+
+    async def _run_host(self, cmd: str, cwd: Path | None) -> Completed:
+        proc = await asyncio.create_subprocess_shell(
+            cmd, cwd=str(cwd or self.workspace),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,               # setsid -> a killable group
+            preexec_fn=_preexec(self.limits),     # rlimits only; see _preexec
+        )
+        # Captured NOW, while the leader is certainly alive. See kill_group.
+        try:
+            pgid = os.getpgid(proc.pid)
+        except (ProcessLookupError, PermissionError):
+            pgid = proc.pid
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(),
+                                            timeout=self.limits.wall_s)
+        except asyncio.TimeoutError:
+            kill_group(pgid)
+            # Reap, so a killed tree does not leak a zombie into a long run.
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+            except asyncio.TimeoutError:
+                out = b""
+            return Completed(
+                output=out.decode("utf-8", errors="replace"),
+                exit_code=-1, killed=True,
+                reason=(f"exceeded {self.limits.wall_s}s wall clock; the whole "
+                        f"process group ({pgid}) was killed"))
+        # Sweep on NORMAL completion too. A command that backgrounds work and
+        # exits leaves that work running; a tool call must not outlive itself.
+        kill_group(pgid)
+        return Completed(output=out.decode("utf-8", errors="replace"),
+                         exit_code=proc.returncode or 0)
+
+    def docker_args(self) -> list[str]:
+        return [
+            "run", "--rm",
+            "--network", "none",           # the only real egress control
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--pids-limit", str(self.limits.processes),
+            "--memory", f"{self.limits.memory_mb}m",
+            "--cpus", "1",
+            "--user", f"{os.getuid()}:{os.getgid()}",
+            "-v", f"{self.workspace}:/ws:rw", "-w", "/ws",
+            self.image, "bash", "-lc",
+        ]
+
+    async def _run_docker(self, cmd: str) -> Completed:
+        argv = ["docker", *self.docker_args(), cmd]
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        try:
+            pgid_docker = os.getpgid(proc.pid)
+        except (ProcessLookupError, PermissionError):
+            pgid_docker = proc.pid
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(),
+                                            timeout=self.limits.wall_s)
+        except asyncio.TimeoutError:
+            kill_group(pgid_docker)
+            return Completed(output="", exit_code=-1, killed=True,
+                             reason=f"container exceeded {self.limits.wall_s}s")
+        return Completed(output=out.decode("utf-8", errors="replace"),
+                         exit_code=proc.returncode or 0)
+
+
+def available(backend: str) -> bool:
+    if backend != "docker":
+        return True
+    return os.system("docker info >/dev/null 2>&1") == 0
