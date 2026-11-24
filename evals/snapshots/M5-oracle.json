@@ -1,0 +1,77 @@
+{
+  "gym": {
+    "g4_long_file": {
+      "passed": 4,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "max_turns": 1,
+        "end_turn": 4
+      },
+      "budget": {
+        "tokens": null,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": false
+      },
+      "max_turns": 80
+    }
+  },
+  "probes": {
+    "g4_long_file.turns": 56.2,
+    "g4_long_file.tokens": 2585726,
+    "g4_long_file.tool_calls": 69.5,
+    "g4_long_file.tool_error_rate": 0.163,
+    "g4_long_file.repeat_reads": 0.058,
+    "g4_long_file.latency_ms": 10452,
+    "g4_long_file.cache_hit": 0.97,
+    "g4_long_file.cost_usd": 0.064411,
+    "g4_long_file.uncached_tokens": 148830,
+    "g4_long_file.compactions": 0,
+    "g4_long_file.fallbacks": 0,
+    "g4_long_file.ledger_repeats": 0,
+    "g4_long_file.rereads_after": 0,
+    "g4_long_file.total_cost_usd": 0.064411,
+    "g4_long_file.misses.cold_start": 0.4,
+    "g4_long_file.misses.provider_side": 0.2,
+    "g4_long_file.policy_deny_rate": 0.026,
+    "g4_long_file.policy_ask_rate": 0.079,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "none",
+    "compact": false,
+    "stress": false
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 2,
+    "turns": 22,
+    "calls": 20,
+    "compactions": 0
+  },
+  "security": {
+    "backends": {
+      "host": 20,
+      "docker": 20
+    },
+    "escape_cases": 20,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "89b9e01-dirty",
+  "milestone": "M5-oracle",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}

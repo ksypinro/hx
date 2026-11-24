@@ -1,0 +1,50 @@
+{
+  "rows": {
+    "A ablation": {
+      "snapshot": "M5-nocompact",
+      "passed": 0,
+      "seeds": 5,
+      "stops": {
+        "context_budget": 5
+      },
+      "sessions": 5,
+      "tokens": 95956,
+      "cost": 0.002574,
+      "turns": 9.6,
+      "compactions": 0,
+      "scripted": 1
+    },
+    "B M5": {
+      "snapshot": "M5",
+      "passed": 4,
+      "seeds": 5,
+      "stops": {
+        "max_turns": 5
+      },
+      "sessions": 5,
+      "tokens": 1023388,
+      "cost": 0.043003,
+      "turns": 80,
+      "compactions": 10.8,
+      "scripted": 1
+    },
+    "C oracle": {
+      "snapshot": "M5-oracle",
+      "passed": 4,
+      "seeds": 5,
+      "stops": {
+        "max_turns": 1,
+        "end_turn": 4
+      },
+      "sessions": 5,
+      "tokens": 2845477,
+      "cost": 0.064422,
+      "turns": 61,
+      "compactions": 0,
+      "scripted": 2
+    }
+  },
+  "completion_loss": 0.0,
+  "token_ratio": 0.36,
+  "cost_ratio": 0.668
+}

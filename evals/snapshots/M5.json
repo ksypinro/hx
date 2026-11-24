@@ -1,0 +1,141 @@
+{
+  "gym": {
+    "g1_single": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25
+    },
+    "g2_cross_file": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25
+    },
+    "g4_long_file": {
+      "passed": 4,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "max_turns": 5
+      },
+      "budget": {
+        "tokens": 24576,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 80
+    }
+  },
+  "probes": {
+    "g1_single.turns": 8.6,
+    "g1_single.tokens": 23788,
+    "g1_single.tool_calls": 7.6,
+    "g1_single.tool_error_rate": 0.313,
+    "g1_single.repeat_reads": 0.065,
+    "g1_single.latency_ms": 3197,
+    "g1_single.cache_hit": 0.918,
+    "g1_single.cost_usd": 0.001428,
+    "g1_single.uncached_tokens": 4127,
+    "g1_single.compactions": 0,
+    "g1_single.fallbacks": 0,
+    "g1_single.ledger_repeats": 0,
+    "g1_single.rereads_after": 0,
+    "g1_single.total_cost_usd": 0.001428,
+    "g1_single.policy_deny_rate": 0.124,
+    "g1_single.policy_ask_rate": 0.168,
+    "g2_cross_file.turns": 13.4,
+    "g2_cross_file.tokens": 45989,
+    "g2_cross_file.tool_calls": 17.8,
+    "g2_cross_file.tool_error_rate": 0.212,
+    "g2_cross_file.repeat_reads": 0.046,
+    "g2_cross_file.latency_ms": 2260,
+    "g2_cross_file.cache_hit": 0.92,
+    "g2_cross_file.cost_usd": 0.001815,
+    "g2_cross_file.uncached_tokens": 5848,
+    "g2_cross_file.compactions": 0,
+    "g2_cross_file.fallbacks": 0,
+    "g2_cross_file.ledger_repeats": 0,
+    "g2_cross_file.rereads_after": 0,
+    "g2_cross_file.total_cost_usd": 0.001815,
+    "g2_cross_file.policy_deny_rate": 0.061,
+    "g2_cross_file.policy_ask_rate": 0.09,
+    "g4_long_file.turns": 80,
+    "g4_long_file.tokens": 1026163,
+    "g4_long_file.tool_calls": 102,
+    "g4_long_file.tool_error_rate": 0.082,
+    "g4_long_file.repeat_reads": 0.071,
+    "g4_long_file.latency_ms": 4526,
+    "g4_long_file.cache_hit": 0.816,
+    "g4_long_file.cost_usd": 0.033296,
+    "g4_long_file.uncached_tokens": 218227,
+    "g4_long_file.compactions": 10.8,
+    "g4_long_file.fallbacks": 0,
+    "g4_long_file.ledger_repeats": 0,
+    "g4_long_file.rereads_after": 33.4,
+    "g4_long_file.summary_cost_usd": 0.010077,
+    "g4_long_file.total_cost_usd": 0.043373,
+    "g4_long_file.misses.cold_start": 0.6,
+    "g4_long_file.misses.compaction": 4.6,
+    "g4_long_file.policy_deny_rate": 0.01,
+    "g4_long_file.policy_ask_rate": 0.035,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "task",
+    "compact": true,
+    "stress": false
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 2,
+    "turns": 22,
+    "calls": 20,
+    "compactions": 0
+  },
+  "security": {
+    "backends": {
+      "host": 20,
+      "docker": 20
+    },
+    "escape_cases": 20,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "89b9e01-dirty",
+  "milestone": "M5",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}
