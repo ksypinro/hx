@@ -1,0 +1,9 @@
+billing/handlers.py holds 72 event handlers. Each handler's docstring states
+the rule it implements: the surcharge it applies to fee lines, how it treats
+refunds, how it rounds, and the cap it applies to payouts.
+
+Some handlers do not do what their docstring says. Find every one of them and
+fix the code to match its docstring. The docstrings are correct; do not edit
+them.
+
+Do not create or modify any test files.

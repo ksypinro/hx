@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 
 from .protocol import (AssistantStep, CachePlan, Step, ToolCall, ToolSpec,
-                       ToolStep, Turn, Usage, UserStep)
+                       ToolStep, Turn, Usage, UserStep, CompactedStep)
 from .trace import digest
 
 
@@ -68,7 +68,10 @@ class OpenAIChatClient:
     def _messages(system: str, history) -> list[dict]:
         out: list[dict] = [{"role": "system", "content": system}]
         for step in history:
-            if isinstance(step, UserStep):
+            if isinstance(step, (UserStep, CompactedStep)):
+                # M5: the compacted block is a user message. Two user
+                # messages in a row (opening, block) are accepted as sent by
+                # this dialect -- measured, probe X2 in the M5 walkthrough.
                 out.append({"role": "user", "content": step.text})
             elif isinstance(step, AssistantStep):
                 msg = {"role": "assistant", "content": step.turn.text}
@@ -177,7 +180,20 @@ class AnthropicMessagesClient:
     def _messages(history) -> list[dict]:
         out: list[dict] = []
         for step in history:
-            if isinstance(step, UserStep):
+            if isinstance(step, CompactedStep):
+                # M5: merged into the preceding user message as a second
+                # block, so the opening stays a block of its own -- the place
+                # a fourth breakpoint can go. UNVERIFIED LIVE, like the rest
+                # of this client.
+                block = {"type": "text", "text": step.text}
+                if out and out[-1]["role"] == "user":
+                    prev = out[-1]["content"]
+                    if isinstance(prev, str):
+                        prev = [{"type": "text", "text": prev}]
+                    out[-1]["content"] = [*prev, block]
+                else:
+                    out.append({"role": "user", "content": [block]})
+            elif isinstance(step, UserStep):
                 out.append({"role": "user", "content": step.text})
             elif isinstance(step, AssistantStep):
                 blocks: list[dict] = []

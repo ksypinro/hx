@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import mean
 
@@ -21,7 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core import config                    # noqa: E402
-from core.loop import run_session          # noqa: E402
+from core.compact import Budget            # noqa: E402
+from core.loop import MAX_TURNS, run_session  # noqa: E402
 from core.model import build               # noqa: E402
 from core import sandbox                   # noqa: E402
 from core.replay import replay             # noqa: E402
@@ -122,8 +125,10 @@ def replay_gate() -> dict:
     bad = [r for r in results if not r.ok]
     turns = sum(r.turns for r in results)
     calls = sum(r.calls for r in results)
+    comps = sum(len(read(p).of("compaction")) for p in paths)
     print(f"replay      {len(paths)} fixtures · {turns} turns · "
-          f"{calls} tool calls   {'OK' if not bad else 'DIVERGED'}")
+          f"{calls} tool calls · {comps} compactions (block_sha verified)"
+          f"   {'OK' if not bad else 'DIVERGED'}")
     for r in bad:
         print("\n" + r.report() + "\n")
     if bad:
@@ -132,11 +137,49 @@ def replay_gate() -> dict:
             "Either you changed behaviour (fix it, or re-record the fixture on\n"
             "purpose and say so in the commit), or the fixture is stale --\n"
             f"compare its harness sha against {harness_sha()}.")
-    return {"fixtures": len(paths), "turns": turns, "calls": calls}
+    return {"fixtures": len(paths), "turns": turns, "calls": calls,
+            "compactions": comps}
 
 
-def discover() -> list[Path]:
-    return sorted(p for p in (ROOT / "gym").iterdir() if (p / "task.txt").exists())
+def discover(only: list[str] | None = None) -> list[Path]:
+    found = sorted(p for p in (ROOT / "gym").iterdir() if (p / "task.txt").exists())
+    if only:
+        missing = set(only) - {p.name for p in found}
+        if missing:
+            raise SystemExit(f"no such task(s): {', '.join(sorted(missing))}")
+        found = [p for p in found if p.name in only]
+    return found
+
+
+@dataclass(frozen=True)
+class Arm:
+    """How this run configures the budget, for every task. One variable per
+    arm: the snapshot records it, so two snapshots that differ in it are
+    visibly different experiments."""
+    budget: str = "task"        # "task" (task.json or the default) | "none" | an int
+    compact: bool = True
+    stress: bool = False
+
+    def for_task(self, task_dir: Path) -> tuple[Budget, int]:
+        cfg = task_config(task_dir)
+        max_turns = cfg.get("max_turns", MAX_TURNS)
+        if self.stress:
+            st = cfg.get("stress")
+            if not st:
+                raise SystemExit(f"{task_dir.name} has no stress budget in task.json")
+            return Budget(**st, enabled=self.compact), max_turns
+        if self.budget == "none":
+            return Budget(tokens=None, enabled=False), max_turns
+        tokens = (int(self.budget) if self.budget != "task"
+                  else cfg.get("budget", config.CONTEXT_BUDGET))
+        return Budget(tokens=tokens, enabled=self.compact), max_turns
+
+
+def task_config(task_dir: Path) -> dict:
+    """Per-task configuration (M5): budget, max_turns, a stress budget.
+    Optional -- a task without task.json runs on the defaults."""
+    p = task_dir / "task.json"
+    return json.loads(p.read_text()) if p.exists() else {}
 
 
 def grade(task_dir: Path, ws: Path) -> bool:
@@ -166,14 +209,18 @@ def check_verifier(task_dir: Path) -> str:
     return "ok"
 
 
-async def run_once(task_dir: Path, model, provider: str = "?") -> dict:
+async def run_once(task_dir: Path, model, provider: str = "?",
+                   arm: Arm = Arm()) -> dict:
     with tempfile.TemporaryDirectory() as td:
         ws = Path(td) / "ws"
         shutil.copytree(task_dir / "workspace", ws)   # agent never sees test.sh
         task = (task_dir / "task.txt").read_text(encoding="utf-8").strip()
         trace = Trace(root=str(ROOT / "traces"), provider=provider,
                       model=model.name, task_id=task_dir.name)
-        res = await run_session(task, ws, model, trace)
+        budget, max_turns = arm.for_task(task_dir)
+        res = await run_session(task, ws, model, trace, budget=budget,
+                                max_turns=max_turns)
+        res.pop("history", None)
         res["passed"] = grade(task_dir, ws)
         # The verdict goes into the trace itself. A session that does not
         # record its own outcome cannot be mined at M10 without joining two
@@ -186,9 +233,10 @@ async def run_once(task_dir: Path, model, provider: str = "?") -> dict:
         return res
 
 
-async def collect(seeds: int, model, provider: str = "?") -> dict:
+async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
+                  only: list[str] | None = None) -> dict:
     gym, runs, by_task = {}, [], {}
-    for task_dir in discover():
+    for task_dir in discover(only):
         status = check_verifier(task_dir)
         print(f"verifier   {task_dir.name:<14} {status}")
         if status != "ok":
@@ -196,7 +244,7 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
         results, errors = [], []
         for s in range(seeds):
             try:
-                r = await run_once(task_dir, model, provider)
+                r = await run_once(task_dir, model, provider, arm)
             except Exception as exc:
                 # An infrastructure failure is not a task failure, and it must
                 # not discard the seeds that already succeeded. Losing four
@@ -208,7 +256,8 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
                 print(f"  seed {s}   ERROR  {errors[-1]}")
                 continue
             print(f"  seed {s}   {'PASS' if r['passed'] else 'FAIL'}"
-                  f"   turns={r['turns']}  stop={r['stop_reason']}")
+                  f"   turns={r['turns']}  stop={r['stop_reason']}"
+                  + (f"  compactions={r['compactions']}" if r['compactions'] else ""))
             results.append(r)
 
         if not results:
@@ -218,9 +267,21 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
         # passed/completed, with errors counted separately -- folding an
         # error into the denominator would report a network blip as a
         # capability regression.
+        budget, max_turns = arm.for_task(task_dir)
         gym[task_dir.name] = {"passed": sum(r["passed"] for r in results),
                               "seeds": len(results), "requested": seeds,
-                              "errors": errors}
+                              "errors": errors,
+                              "stops": dict(Counter(r["stop_reason"] for r in results)),
+                              "budget": budget.to_json(), "max_turns": max_turns}
+        if arm.stress:
+            # A stress seed that never compacted tested nothing -- counting it
+            # as a pass is M2's 0/0 bug again. More than three is thrash: the
+            # run measures the harness fighting its own budget.
+            bad = [r["compactions"] for r in results if not 1 <= r["compactions"] <= 3]
+            gym[task_dir.name]["stress_valid"] = not bad
+            if bad:
+                print(f"  INVALID stress run: compactions per seed "
+                      f"{[r['compactions'] for r in results]} (each must be 1-3)")
         if errors:
             print(f"  {len(errors)} of {seeds} seeds errored; scoring the "
                   f"{len(results)} that completed")
@@ -257,6 +318,23 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
             vals = [r["metrics"][key] for r in ok if r["metrics"][key] is not None]
             if vals:
                 probes[f"{name}.{name_}"] = round(mean(vals), nd) if nd else round(mean(vals))
+        # M5. Over ALL seeds, not only passing ones: how often compaction
+        # fires and fails is a property of the run, not of its successes.
+        for key in ("compactions", "fallbacks", "ledger_repeats", "rereads_after"):
+            probes[f"{name}.{key}"] = round(mean(r["metrics"][key] for r in rs), 2)
+        sc = [r["metrics"]["summary_cost_usd"] for r in ok
+              if r["metrics"]["summary_cost_usd"] is not None]
+        if sc and any(sc):
+            probes[f"{name}.summary_cost_usd"] = round(mean(sc), 6)
+        tc = [r["metrics"]["cost_usd"] + (r["metrics"]["summary_cost_usd"] or 0)
+              for r in ok if r["metrics"]["cost_usd"] is not None]
+        if tc:
+            probes[f"{name}.total_cost_usd"] = round(mean(tc), 6)
+        miss = Counter()
+        for r in rs:
+            miss.update(r["metrics"]["cache_misses"])
+        for why, n in sorted(miss.items()):
+            probes[f"{name}.misses.{why}"] = round(n / len(rs), 2)
         pol = [r["metrics"]["policy_deny_rate"] for r in ok
                if r["metrics"]["policy_deny_rate"] is not None]
         if pol:
@@ -318,6 +396,10 @@ def render(cur: dict, prev: dict | None, milestone: str) -> str:
         # A row scored over fewer seeds than were asked for is not the same
         # claim as a clean 5/5, so it never renders as one.
         mark = " *" if c.get("errors") else ""
+        if c.get("stress_valid") is False:
+            mark += " INVALID"
+            notes.append(f"INVALID {name}: a stress seed compacted 0 or more "
+                         "than 3 times -- the run tested nothing, or thrashed")
         if mark:
             notes.append(f"* {name}: {len(c['errors'])} of "
                          f"{c.get('requested', c['seeds'])} seeds errored "
@@ -345,7 +427,21 @@ def main() -> None:
     ap.add_argument("--model", default=config.MODEL,
                     help="model id; defaults to HX_MODEL in .env")
     ap.add_argument("--compare", default=None, help="snapshot name to diff against")
+    # M5: the arms. Each changes one variable and is recorded in the snapshot.
+    ap.add_argument("--budget", default="task",
+                    help="'task' (task.json / HX_CONTEXT_BUDGET), 'none' "
+                         "(unbounded: the oracle arm), or a token count")
+    ap.add_argument("--compact", default="on", choices=["on", "off"],
+                    help="off = the ablation arm: the budget still binds, "
+                         "and a session that outgrows it stops on context_budget")
+    ap.add_argument("--stress", action="store_true",
+                    help="use each task's stress budget from task.json; every "
+                         "seed must compact 1-3 times or the run is invalid")
+    ap.add_argument("--tasks", default=None,
+                    help="comma-separated task names (default: every task)")
     args = ap.parse_args()
+    arm = Arm(budget=args.budget, compact=args.compact == "on", stress=args.stress)
+    only = args.tasks.split(",") if args.tasks else None
 
     SNAP.mkdir(parents=True, exist_ok=True)
     prev = None
@@ -363,7 +459,8 @@ def main() -> None:
         prefix_gate()
         gate = replay_gate()
     model = build(args.provider, args.model)
-    cur = asyncio.run(collect(args.seeds, model, args.provider))
+    cur = asyncio.run(collect(args.seeds, model, args.provider, arm, only))
+    cur["arm"] = asdict(arm)
     runs_all = cur.pop("_runs")          # per-seed detail stays out of the snapshot
     cur["probes"]["replay_ok"] = 1.0
     # Record what produced these numbers -- a snapshot without the model id

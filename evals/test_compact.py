@@ -1,0 +1,487 @@
+"""M5: compaction, tested for free. No key, no network, deterministic.
+
+What the walkthrough's section 18 lists, in order:
+
+  1. the opening is byte-identical after one compaction and after three
+  2. the cut property, over 200 random histories
+  3. projection, not current size, triggers
+  4. after a compaction the next request fits under low water
+  5. each summary failure falls back to the eviction digest, and says why
+  6. ContextExceeded on every call: one emergency compaction, one retry
+  7. the ledger's cap, eviction order and resolution marking
+  8. FakeModel continues its script across a compaction (the infinite loop)
+  9. compaction off + a budget stops with context_budget
+
+plus the clamp, the harness facts, and the replay of a compacted session
+with both of section 13's negative controls.
+"""
+import asyncio
+import json
+import random
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core import compact as C                                  # noqa: E402
+from core.compact import (Budget, Facts, Ledger, Summarizer,   # noqa: E402
+                          choose_cut, compact, turn_spans)
+from core.context import ContextConfig, Env, assemble          # noqa: E402
+from core.loop import SYSTEM, run_session                      # noqa: E402
+from core.model import ContextExceeded                         # noqa: E402
+from core.protocol import (AssistantStep, CompactedStep, ToolStep,  # noqa: E402
+                           Turn, Usage, UserStep, turn_index)
+from core.replay import replay                                 # noqa: E402
+from core.tools import SPECS, ToolResult                       # noqa: E402
+from core.trace import MemoryTrace, Trace, read                # noqa: E402
+from evals.fake_model import FakeModel, SizedFake, call, says  # noqa: E402
+
+ENV = Env(date="2026-11-24", platform="darwin", sandbox="host")
+
+
+# ---------- helpers ---------------------------------------------------------
+
+def reads(n: int, chars: int = 6000) -> list[Turn]:
+    """n turns, each reading a distinct window, then a final answer."""
+    return ([says("", call(f"r{i}", "read_file", path="big.py", offset=i * 200))
+             for i in range(n)] + [says("Done.")])
+
+
+def sized_tools(chars: int = 6000, sizes: dict | None = None):
+    """A tool runner that returns numbered lines, `chars` long, per call."""
+    async def run(c, ws):
+        n = (sizes or {}).get(c.id, chars)
+        off = (c.args or {}).get("offset", 0) or 0
+        lines, total, i = [], 0, off
+        while total < n:
+            i += 1
+            line = f"{i:>6}| x = {i}  # " + "y" * 40
+            lines.append(line)
+            total += len(line) + 1
+        return ToolResult(output="\n".join(lines))
+    return run
+
+
+def session(model, budget, tools=None, max_turns=40, summarize=None, trace=None):
+    trace = trace or MemoryTrace()
+    res = asyncio.run(run_session(
+        "audit big.py", Path("/nonexistent"), model, trace,
+        tool_runner=tools or sized_tools(), max_turns=max_turns, env=ENV,
+        project_memory="", budget=budget, summarize=summarize))
+    return res, trace
+
+
+def events(trace, kind):
+    return [e for e in trace.events if e["type"] == kind]
+
+
+class Recording:
+    """Wraps a model and keeps every (system, history) it was sent, so a test
+    can look at the requests rather than at the loop's internals."""
+
+    def __init__(self, inner):
+        self.inner, self.name, self.sent = inner, inner.name, []
+
+    async def complete(self, system, history, tools, *, cache=None):
+        self.sent.append((system, list(history)))
+        return await self.inner.complete(system, history, tools, cache=cache)
+
+
+def agent_requests(rec: Recording):
+    ask = C.SUMMARY_ASK[:20]
+    return [(s, h) for s, h in rec.sent
+            if not (isinstance(h[-1], UserStep) and h[-1].text.startswith(ask))]
+
+
+SMALL = Budget(tokens=12_000, high=0.80, low=0.45)    # H 9,600 / L 5,400
+
+
+# ---------- 1. the protected opening ----------------------------------------
+
+def test_opening_is_byte_identical_after_one_and_three_compactions():
+    rec = Recording(SizedFake(reads(24)))
+    res, tr = session(rec, SMALL)
+    comps = events(tr, "compaction")
+    assert len(comps) >= 3, f"wanted >= 3 compactions, got {len(comps)}"
+    reqs = agent_requests(rec)
+    first_sys, first_hist = reqs[0]
+    for s, h in reqs:
+        assert s == first_sys
+        assert h[0] == first_hist[0], "the opening message was rewritten"
+        assert h[0].text.startswith("<environment>")
+    # And it is the SAME object in the loop's state -- never even rebuilt.
+    assert isinstance(res["history"][1], CompactedStep)
+    assert res["stop_reason"] == "end_turn"
+
+
+# ---------- 2. the cut property ---------------------------------------------
+
+def random_history(rng: random.Random):
+    h = [UserStep("the task")]
+    if rng.random() < 0.3:
+        h.append(CompactedStep("<compacted-context>old</compacted-context>",
+                               turns=rng.randint(1, 9)))
+    cid = 0
+    for _ in range(rng.randint(1, 12)):
+        k = rng.choice([0, 1, 1, 1, 2, 3])
+        calls = []
+        for _ in range(k):
+            cid += 1
+            calls.append(call(f"c{cid}", "read_file", path=f"f{cid}.py"))
+        h.append(AssistantStep(says(rng.choice(["", "thinking"]), *calls)))
+        for c in calls:
+            h.append(ToolStep(c.id, c.name, "z" * rng.randint(0, 9000)))
+    return h
+
+
+def test_cut_property_over_200_random_histories():
+    rng = random.Random(5)
+    cfg = ContextConfig(system=SYSTEM)
+
+    async def summ(*a, keep):
+        return C.Summary(SizedFake.SUMMARY, ok=True)
+
+    for case in range(200):
+        h = random_history(rng)
+        state = {"history": h}
+        view = assemble(state, ENV, cfg)
+        budget = Budget(tokens=rng.randint(4_000, 40_000))
+        try:
+            new, ev = asyncio.run(compact(
+                h, view, turn=99, trigger="projected", budget=budget,
+                ledger=Ledger(), facts=Facts(), summarize=summ, tools=SPECS, n=1))
+        except C.NothingToCompact:
+            # Legitimate only when the cut would drop no turn at all: every
+            # turn already fits, so only the old block would be replaced.
+            _, cut = C.plan_cut(h, view, budget, SPECS)
+            assert not any(isinstance(s, AssistantStep) for s in h[1:cut]), case
+            continue
+        kept = new[2:]
+        assert new[0] is h[0], case
+        assert isinstance(new[1], CompactedStep), case
+        assert kept and isinstance(kept[0], AssistantStep), case
+        ids = {c.id for s in kept if isinstance(s, AssistantStep)
+               for c in s.turn.tool_calls}
+        for s in kept:
+            if isinstance(s, ToolStep):
+                assert s.call_id in ids, f"case {case}: orphaned result {s.call_id}"
+        # Every call in the kept suffix has its result too.
+        results = {s.call_id for s in kept if isinstance(s, ToolStep)}
+        assert ids == results, case
+        assert len(turn_spans(kept)) >= 1
+        # No turn is lost from the count.
+        assert turn_index(new) == turn_index(h), case
+
+
+# ---------- 3. projection triggers, not current size ------------------------
+
+def test_projection_not_current_size_triggers():
+    """A pending 40,000-char result compacts BEFORE the call that would carry
+    it -- while the last reported size was still under the high-water mark."""
+    budget = Budget(tokens=65_536)       # H 52,428 / L 29,491; clamp at 49k chars
+    sizes = {"r10": 40_000}              # read in turn 11
+    model = SizedFake(reads(13))
+    res, tr = session(model, budget, tools=sized_tools(12_000, sizes))
+    comp = events(tr, "compaction")
+    assert comp, "the big result never triggered a compaction"
+    t = comp[0]["turn"]
+    assert t == 12, f"compacted at turn {t}; the big result arrived in turn 11"
+    before = [e for e in events(tr, "model_response") if e["turn"] == t - 1][0]
+    assert before["input_tokens"] < budget.high_water, "it was already over"
+    assert comp[0]["projected"] > budget.high_water
+    assert comp[0]["trigger"] == "projected"
+
+
+# ---------- 4. the cut reaches low water ------------------------------------
+
+def test_next_request_fits_under_low_water_after_compaction():
+    res, tr = session(SizedFake(reads(24)), SMALL)
+    resp = {e["turn"]: e for e in events(tr, "model_response")}
+    for c in events(tr, "compaction"):
+        assert c["after_tokens"] <= SMALL.low_water, c
+        # The SizedFake measures what it was sent with the same estimator;
+        # the summary is the only thing not in the estimate's reserve.
+        assert resp[c["turn"]]["input_tokens"] <= SMALL.low_water, (c, resp[c["turn"]])
+        assert resp[c["turn"]]["since_compaction"] == 0
+
+
+# ---------- 5. every summary failure falls back -----------------------------
+
+def _history_with_turns(n=6, chars=6000):
+    h = [UserStep("audit big.py")]
+    for i in range(n):
+        c = call(f"r{i}", "read_file", path="big.py", offset=i * 200)
+        h += [AssistantStep(says("", c)), ToolStep(c.id, c.name, "q" * chars)]
+    return h
+
+
+def test_each_summary_failure_falls_back_to_eviction():
+    bad = {
+        "empty": Turn(text="   ", finish_reason="stop"),
+        "truncated": Turn(text="## State\nhalf", finish_reason="length"),
+        "tool_call": Turn(text="", tool_calls=(call("x", "bash", cmd="ls"),),
+                          finish_reason="tool_calls"),
+        "missing_sections": Turn(text="## State\nfine\n## Facts\nnone",
+                                 finish_reason="stop"),
+    }
+    for reason, turn in bad.items():
+        h = _history_with_turns()
+        view = assemble({"history": h}, ENV, ContextConfig(system=SYSTEM))
+        model = SizedFake([says("unused")], summary=turn)
+        new, ev = asyncio.run(compact(
+            h, view, turn=7, trigger="projected", budget=SMALL, ledger=Ledger(),
+            facts=Facts(), summarize=Summarizer(model), tools=SPECS, n=1))
+        assert ev["strategy"] == "eviction", reason
+        assert ev["fallback_reason"] == reason, (reason, ev["fallback_reason"])
+        assert "summary unavailable" in new[1].text
+        assert 'read_file {"offset": 0, "path": "big.py"}' in new[1].text
+    # ...and a good one is installed.
+    h = _history_with_turns()
+    view = assemble({"history": h}, ENV, ContextConfig(system=SYSTEM))
+    new, ev = asyncio.run(compact(
+        h, view, turn=7, trigger="projected", budget=SMALL, ledger=Ledger(),
+        facts=Facts(), summarize=Summarizer(SizedFake([says("x")])), tools=SPECS, n=1))
+    assert ev["strategy"] == "summary" and ev["fallback_reason"] is None
+    assert "## Next step" in new[1].text
+
+
+def test_summary_is_sent_as_a_continuation():
+    """Same system, same history, plus exactly one message -- or it reads
+    nothing from cache."""
+    rec = Recording(SizedFake(reads(24)))
+    session(rec, SMALL)
+    asks = [i for i, (s, h) in enumerate(rec.sent)
+            if isinstance(h[-1], UserStep) and h[-1].text.startswith("Context compaction")]
+    assert asks
+    for i in asks:
+        s_prev, h_prev = rec.sent[i - 1]
+        s, h = rec.sent[i]
+        assert s == s_prev
+        # The previous agent request, plus its reply and tool results, plus the ask.
+        assert h[:len(h_prev)] == h_prev and len(h) > len(h_prev)
+
+
+# ---------- 6. the emergency path is one-shot -------------------------------
+
+class Overflowing:
+    """Succeeds for `ok` turns, then raises ContextExceeded on every call."""
+    name = "fake/overflow"
+
+    def __init__(self, ok: int):
+        self.inner, self.ok, self.raised = SizedFake(reads(30)), ok, 0
+
+    async def complete(self, system, history, tools, *, cache=None):
+        if turn_index(history) >= self.ok:
+            self.raised += 1
+            raise ContextExceeded("context_length", RuntimeError("too long"), [])
+        return await self.inner.complete(system, history, tools, cache=cache)
+
+
+def test_context_exceeded_compacts_once_and_retries_once():
+    model = Overflowing(ok=4)
+    tr = MemoryTrace()
+    try:
+        session(model, Budget(tokens=None), trace=tr)
+        raise AssertionError("the error never surfaced")
+    except ContextExceeded:
+        pass
+    comps = events(tr, "compaction")
+    assert len(comps) == 1, comps
+    assert comps[0]["trigger"] == "context_length"
+    assert comps[0]["strategy"] == "eviction"
+    assert comps[0]["fallback_reason"] == "emergency"
+    assert model.raised == 2, f"{model.raised} calls raised; want original + one retry"
+
+
+# ---------- 7. the ledger ----------------------------------------------------
+
+def test_ledger_cap_eviction_order_and_resolution():
+    L = Ledger()
+    fail = ToolResult(output="exit=1\nTraceback...\nAssertionError: 3 != 4",
+                      ok=False, error_kind="nonzero_exit", exit_code=1)
+    ok = ToolResult(output="exit=0\nok", exit_code=0)
+    t = call("a", "bash", cmd="python check.py")
+    L.observe(1, t, fail)
+    assert L.entries[0].why == "exit=1 ... AssertionError: 3 != 4"
+    L.observe(2, t, ok)
+    assert L.entries[0].resolved == 2
+    assert "[resolved turn 2]" in L.render()
+    for i in range(12):
+        L.observe(3 + i, call(f"e{i}", "edit_file", path="h.py", old_text=f"x{i}",
+                              new_text="y"),
+                  ToolResult(output="Error: no match.", ok=False, error_kind="no_match"))
+    # 13 entries -> one eviction, and the resolved one goes first.
+    assert len(L.entries) == Ledger.CAP and L.evicted == 1
+    assert all(e.call != Ledger.key(t) for e in L.entries)
+    # With nothing resolved left, the oldest goes.
+    L.observe(20, call("z", "grep", pattern="q"),
+              ToolResult(output="Error: no matches.", ok=False, error_kind="no_match"))
+    assert L.evicted == 2 and '"x0"' not in L.render()
+    assert "2 older entries dropped" in L.render()
+
+
+def test_harness_facts_record_coverage_changes_and_commands():
+    F = Facts()
+    out = "\n".join(f"{i:>6}| line" for i in range(201, 401))
+    F.observe(1, call("a", "read_file", path="h.py", offset=200), ToolResult(output=out))
+    out = "\n".join(f"{i:>6}| line" for i in range(1, 201))
+    F.observe(2, call("b", "read_file", path="h.py"), ToolResult(output=out))
+    F.observe(3, call("c", "edit_file", path="h.py", old_text="a", new_text="b"),
+              ToolResult(output="ok", changed=True))
+    F.observe(4, call("d", "bash", cmd="python t.py"), ToolResult(output="x", exit_code=1))
+    r = F.render()
+    assert "read: h.py lines 1-400" in r
+    assert "changed: h.py (turns 3)" in r
+    assert "ran (turn 4): python t.py  exit=1" in r
+
+
+# ---------- 8. the script does not rewind -----------------------------------
+
+def test_fake_model_continues_its_script_across_a_compaction():
+    """Before turn_index, a compaction made FakeModel count fewer assistant
+    steps, rewind its script, and loop forever."""
+    script = reads(20)
+    seen = []
+    base = sized_tools()
+
+    async def tools(c, ws):
+        seen.append(c.id)
+        return await base(c, ws)
+    res, tr = session(SizedFake(script), SMALL, tools=tools, max_turns=60)
+    assert events(tr, "compaction"), "nothing compacted -- the test proves nothing"
+    assert res["stop_reason"] == "end_turn", res["stop_reason"]
+    assert res["turns"] == len(script)
+    assert seen == [f"r{i}" for i in range(20)], "the script rewound"
+
+
+# ---------- 9. the ceiling ----------------------------------------------------
+
+def test_compaction_off_stops_on_context_budget():
+    off = Budget(tokens=12_000, enabled=False)
+    res, tr = session(SizedFake(reads(24)), off)
+    assert res["stop_reason"] == "context_budget"
+    assert not events(tr, "compaction")
+    last = events(tr, "model_response")[-1]["input_tokens"]
+    assert last <= off.tokens, "a request over the budget was sent"
+
+
+def test_unbounded_budget_never_compacts():
+    res, tr = session(SizedFake(reads(24)), Budget(tokens=None))
+    assert res["stop_reason"] == "end_turn" and not events(tr, "compaction")
+
+
+# ---------- the clamp ---------------------------------------------------------
+
+def test_one_oversized_result_is_clamped_for_the_model_but_not_the_trace():
+    budget = Budget(tokens=12_000)                    # quarter = 9,000 chars
+    seen = []
+
+    class Peek(SizedFake):
+        async def complete(self, system, history, tools, *, cache=None):
+            seen.append(history[-1])
+            return await super().complete(system, history, tools, cache=cache)
+
+    res, tr = session(Peek(reads(2)), budget, tools=sized_tools(30_000))
+    end = events(tr, "tool_call_end")[0]
+    assert end["truncated"] is True
+    assert end["output_chars"] >= 30_000, "the trace lost the full output"
+    shown = seen[1]
+    assert isinstance(shown, ToolStep) and len(shown.output) < 10_000
+    assert "chars truncated" in shown.output
+
+
+# ---------- replay across a compaction ---------------------------------------
+
+def _record(root: Path, budget=SMALL) -> Path:
+    trace = Trace(root=root, provider="fake", model="fake/sized")
+    fail_once = {"r3"}
+
+    async def tools(c, ws):
+        r = await sized_tools()(c, ws)
+        if c.id in fail_once:
+            return ToolResult(output="Error: no match.\nnearest lines: ...",
+                              ok=False, error_kind="no_match")
+        return r
+    asyncio.run(run_session("audit big.py", root, SizedFake(reads(16)), trace,
+                            tool_runner=tools, max_turns=40, budget=budget))
+    return trace.path
+
+
+def test_compacted_session_replays_identically():
+    with tempfile.TemporaryDirectory() as td:
+        path = _record(Path(td))
+        s = read(path)
+        assert len(s.of("compaction")) >= 2
+        res = asyncio.run(replay(path))
+        assert res.ok, res.report()
+
+
+def test_replay_catches_a_changed_budget():
+    """Negative control (a): a different budget moves the compactions."""
+    with tempfile.TemporaryDirectory() as td:
+        path = _record(Path(td))
+        lines = path.read_text().splitlines()
+        out = []
+        for line in lines:
+            e = json.loads(line)
+            if e.get("type") == "session_start":
+                e["budget"]["tokens"] = 16_000
+            out.append(json.dumps(e))
+        path.write_text("\n".join(out) + "\n")
+        res = asyncio.run(replay(path))
+    assert not res.ok, "a changed budget went unnoticed"
+    assert any(d.kind == "compaction" for d in res.divergences), res.report()
+
+
+def test_replay_catches_a_blanked_ledger():
+    """Negative control (b): no tool call changes, but the block does."""
+    with tempfile.TemporaryDirectory() as td:
+        path = _record(Path(td))
+        real = Ledger.render
+        Ledger.render = lambda self: ""
+        try:
+            res = asyncio.run(replay(path))
+        finally:
+            Ledger.render = real
+    assert not res.ok, "a blanked ledger went unnoticed"
+    kinds = {d.kind for d in res.divergences}
+    assert kinds == {"compaction"}, res.report()
+    assert "block_sha" in res.divergences[0].recorded
+
+
+def test_ledger_repeats_counts_a_retried_failure_after_compaction():
+    """The curriculum's headline failure, measured from the trace alone:
+    'tried A, didn't work... immediately retries A'."""
+    from evals.metrics import session_metrics
+    script = reads(10)
+    # turn 11 repeats turn 2's failing call, after the compactions
+    script.insert(10, says("", call("again", "read_file", path="big.py", offset=200)))
+
+    async def tools(c, ws):
+        if (c.args or {}).get("offset") == 200:
+            return ToolResult(output="Error: boom", ok=False, error_kind="bad_offset")
+        return await sized_tools()(c, ws)
+    with tempfile.TemporaryDirectory() as td:
+        trace = Trace(root=td, provider="fake", model="fake/sized")
+        asyncio.run(run_session("audit big.py", Path(td), SizedFake(script), trace,
+                                tool_runner=tools, max_turns=40, budget=SMALL))
+        m = session_metrics(read(trace.path))
+    assert m["compactions"] >= 1
+    assert m["ledger_repeats"] == 1, m["ledger_repeats"]
+    assert m["rereads_after"] >= 1
+
+
+def test_pre_m5_fixtures_replay_unbounded():
+    for name in ("g1_session", "g2_session"):
+        s = read(ROOT / "evals" / "fixtures" / f"{name}.jsonl")
+        assert "budget" not in s.of("session_start")[0]
+        assert Budget.from_json(None).tokens is None
+
+
+if __name__ == "__main__":
+    for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
+        fn()
+        print(f"  ok  {fn.__name__}")
+    print("compact: PASS")

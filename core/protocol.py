@@ -99,7 +99,38 @@ class ToolStep:
     output: str
 
 
-Step = UserStep | AssistantStep | ToolStep
+@dataclass(frozen=True)
+class CompactedStep:
+    """M5. The block that replaced a span of history; rendered as a user
+    message by every adapter.
+
+    `turns` is how many assistant turns the history represents up to and
+    including this block -- the count that counting AssistantSteps can no
+    longer give you once history can shrink. RecordedModel and FakeModel
+    both pick their next answer by turn, and without this field both would
+    rewind after a compaction and serve answers from turns ago.
+    """
+    text: str
+    turns: int
+
+
+Step = UserStep | AssistantStep | ToolStep | CompactedStep
+
+
+def turn_index(history) -> int:
+    """Assistant turns this history represents, including folded-away ones.
+
+    Replaces sum(isinstance(s, AssistantStep) ...) everywhere it was used.
+    Only the newest block counts: an older block inside it was itself folded
+    into the newer one, and its `turns` is already included.
+    """
+    base, after = 0, 0
+    for s in reversed(history):
+        if isinstance(s, CompactedStep):
+            base = s.turns
+            break
+        after += isinstance(s, AssistantStep)
+    return base + after
 
 
 def call_json(c: ToolCall) -> dict:
@@ -116,6 +147,10 @@ def step_json(step: Step) -> dict:
     """
     if isinstance(step, UserStep):
         return {"role": "user", "text": step.text}
+    if isinstance(step, CompactedStep):
+        # Its own role in the canonical form, so context_sha covers the block
+        # and a compacted history can never hash like an uncompacted one.
+        return {"role": "compacted", "turns": step.turns, "text": step.text}
     if isinstance(step, AssistantStep):
         return {"role": "assistant", "text": step.turn.text,
                 "calls": [call_json(c) for c in step.turn.tool_calls]}

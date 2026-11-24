@@ -84,6 +84,58 @@ def test_first_n_bytes_identical_across_ten_turns():
     assert all(r[:n] == renders[0] for r in renders)
 
 
+# ---------- M5: across a compaction ----------------------------------------
+
+def test_compaction_keeps_the_head_and_the_kept_turns_byte_identical():
+    """Between compactions the prefix property above must hold exactly as
+    strictly as before. AT a compaction it is replaced by three assertions:
+    system, tool schemas and opening unchanged; a compaction event recorded
+    for that turn (nothing compacts unannounced); and the kept turns
+    byte-identical to the end of the history they were cut from."""
+    from core.compact import SUMMARY_ASK, Budget
+    from core.trace import MemoryTrace
+    from evals.fake_model import SizedFake
+
+    sent = []
+
+    class Rec(SizedFake):
+        async def complete(self, system, history, tools_, *, cache=None):
+            sent.append((system, list(history), list(tools_)))
+            return await super().complete(system, history, tools_, cache=cache)
+
+    script = [says("", call(f"r{i}", "read_file", path="big.py", offset=i * 200))
+              for i in range(20)] + [says("Done.")]
+
+    async def run_tool(c, ws):
+        return tools.ToolResult(output="\n".join(
+            f"{i:>6}| v = {i}  # padding padding padding" for i in range(150)))
+
+    tr = MemoryTrace()
+    asyncio.run(loop.run_session("audit big.py", Path("/nonexistent"), Rec(script),
+                                 tr, tool_runner=run_tool, max_turns=40, env=ENV,
+                                 project_memory="", budget=Budget(tokens=12_000)))
+    compacted = {e["turn"] for e in tr.events if e["type"] == "compaction"}
+    assert len(compacted) >= 2, compacted
+
+    is_ask = lambda h: isinstance(h[-1], UserStep) and h[-1].text.startswith(SUMMARY_ASK[:20])
+    agent = [(s, h, t) for s, h, t in sent if not is_ask(h)]
+    asks = [h for s, h, t in sent if is_ask(h)]
+    assert len(asks) == len(compacted)
+    asks = iter(asks)
+    for turn in range(2, len(agent) + 1):
+        (s0, h0, t0), (s1, h1, t1) = agent[turn - 2], agent[turn - 1]
+        b0, b1 = (content_bytes(OpenAIChatClient.render(s, h, None, False))
+                  for s, h in ((s0, h0), (s1, h1)))
+        if turn not in compacted:
+            assert b1.startswith(b0), f"turn {turn}: " + first_divergence(b0, b1)
+            continue
+        assert s1 == s0 and t1 == t0, f"turn {turn}: the prefix moved"
+        assert h1[0] == h0[0], f"turn {turn}: the opening was rewritten"
+        before = next(asks)[:-1]          # the full history the cut was made in
+        kept = h1[2:]
+        assert kept == before[len(before) - len(kept):], f"turn {turn}: kept turns changed"
+
+
 # ---------- purity --------------------------------------------------------
 
 def test_assembler_is_pure():

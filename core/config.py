@@ -75,3 +75,10 @@ ROUTE_PROVIDER = os.getenv("HX_ROUTE_PROVIDER", "").strip()
 # snapshot so the run can never be mistaken for a real one. For the M4
 # experiment only.
 UNSAFE_PREFIX_EXPERIMENT = os.getenv("HX_UNSAFE_PREFIX_EXPERIMENT", "") == "1"
+
+# M5. The harness's context budget, in tokens -- configuration, not the
+# model's window. 131,072 is 12.5% of DeepSeek's 1M window, under Sonnet's
+# 200k price tier and Gemma's 262k window, and never binds on G1/G2 by
+# design. A task can override it in task.json (G4 does). Recorded in
+# session_start, and replay always uses the recorded value.
+CONTEXT_BUDGET = int(os.getenv("HX_CONTEXT_BUDGET", "131072"))

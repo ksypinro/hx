@@ -18,7 +18,6 @@ from core.trace import Session
 # because a metric that reads zero because nothing emits it is a lie that
 # will survive three milestones before anyone notices.
 PENDING = {
-    "post_compact_regress": "M5 (compaction)",
     "error_recovery_rate": "M2 (needs structured tool errors)",
 }
 
@@ -87,12 +86,19 @@ def session_metrics(s: Session) -> dict:
     # M4, and the one class the harness cannot fix.
     misses: dict[str, int] = {}
     prev = None
+    # M5: the first turn after a compaction misses by design -- the history
+    # after the opening was rewritten (measured: a full miss even with the
+    # opening byte-identical). Without its own class it reads as
+    # prefix_change, which sounds like a bug.
+    compacted_at = {e["turn"] for e in s.of("compaction")}
     for e in resp if has_cache else []:
         if (e.get("cached_tokens") or 0) > 0:
             prev = e
             continue
         if prev is None and e.get("turn") == 1:
             why = "cold_start"
+        elif e.get("turn") in compacted_at:
+            why = "compaction"
         elif prev is not None and e.get("served_by") != prev.get("served_by"):
             why = "provider_switch"
         elif prev is not None and e.get("wire_prefix_sha") != prev.get("wire_prefix_sha"):
@@ -103,6 +109,39 @@ def session_metrics(s: Session) -> dict:
             why = "provider_side"
         misses[why] = misses.get(why, 0) + 1
         prev = e
+
+    # M5. "Tried A, didn't work, retried A": a call after a compaction that
+    # repeats a failure still unresolved at the moment of compaction. The
+    # key is built exactly as compact.Ledger.key builds it.
+    key = lambda e: f'{e["tool"]} {json.dumps(e.get("args"), sort_keys=True)}'[:200]
+    start_key = {e["id"]: key(e) for e in starts}
+    last_ok: dict[str, bool] = {}
+    armed: set[str] = set()
+    ledger_repeats = 0
+    # Lost coverage: a read_file after a compaction that starts inside a
+    # range of the same file already read before it.
+    read_before: dict[str, list[tuple[int, int]]] = {}
+    frozen: dict[str, list[tuple[int, int]]] | None = None
+    rereads_after = 0
+    for e in s.events:
+        if e["type"] == "compaction":
+            armed = {k for k, ok in last_ok.items() if not ok}
+            frozen = {p: list(r) for p, r in read_before.items()}
+        elif e["type"] == "tool_call_start":
+            ledger_repeats += bool(armed) and start_key[e["id"]] in armed
+            if e.get("tool") == "read_file" and isinstance(e.get("args"), dict):
+                a = e["args"]
+                first = int(a.get("offset") or 0) + 1
+                rng = (first, first + int(a.get("limit") or 200) - 1)
+                p_ = str(a.get("path"))
+                if frozen is not None and any(
+                        lo <= first <= hi for lo, hi in frozen.get(p_, [])):
+                    rereads_after += 1
+                read_before.setdefault(p_, []).append(rng)
+        elif e["type"] == "tool_call_end" and e.get("id") in start_key:
+            last_ok[start_key[e["id"]]] = not failed(e)
+    comps = s.of("compaction")
+    scost = [e.get("summary_cost_usd") for e in comps]
 
     errors = sum(1 for e in calls if failed(e))
     kinds = Counter(e["error_kind"] for e in calls if e.get("error_kind"))
@@ -127,12 +166,58 @@ def session_metrics(s: Session) -> dict:
                                    if e.get("resolved_model")}),
         "model_retries": len(s.of("model_retry")),
         "cache_misses": misses,
+        "compactions": len(comps),
+        "fallbacks": sum(1 for e in comps if e.get("strategy") == "eviction"),
+        "summary_cost_usd": (round(sum(scost), 6)
+                             if comps and all(c is not None for c in scost)
+                             else (0.0 if not comps else None)),
+        "ledger_repeats": ledger_repeats,
+        "rereads_after": rereads_after,
         "policy_decisions": len(pol),
         "policy_ask_rate": round(ask / npol, 3) if pol else None,
         "policy_deny_rate": round(deny / npol, 3) if pol else None,
         "stop_reason": end.get("stop_reason"),
         "passed": verdict[0].get("passed") if verdict else None,
     }
+
+
+def wilson_upper(k: int, n: int, z: float = 1.96) -> float | None:
+    """95% Wilson upper bound on a rate after k events in n trials."""
+    if n == 0:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    r = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)
+    return (c + r) / d
+
+
+def fork_metrics(sessions: list[Session]) -> dict:
+    """post_compact_regress, from fork traces alone (session_start.fork_of
+    plus the verdict), so M10 can recompute it without the fork runner.
+
+        on_track(T)          := the oracle continuation from T passes
+        post_compact_regress := P(compacted continuation fails | on_track)
+    """
+    pairs: dict[tuple, dict[str, list[bool]]] = {}
+    for s in sessions:
+        start = (s.of("session_start") or [{}])[0]
+        fo = start.get("fork_of")
+        v = s.of("verdict")
+        if not fo or not v:
+            continue
+        pairs.setdefault((fo["session"], fo["turn"]), {}).setdefault(
+            fo["arm"], []).append(bool(v[0].get("passed")))
+    on_track = regress = 0
+    for arms in pairs.values():
+        for o, c in zip(arms.get("oracle", []), arms.get("compacted", [])):
+            if o:
+                on_track += 1
+                regress += not c
+    up = wilson_upper(regress, on_track)
+    return {"fork_points": len(pairs), "on_track": on_track, "regressions": regress,
+            "post_compact_regress": round(regress / on_track, 3) if on_track else None,
+            "wilson_upper_95": round(up, 3) if up is not None else None}
 
 
 def _preview(s: Session, value, limit: int = 5) -> list[str]:
@@ -162,10 +247,24 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
 
     ends = {e["id"]: e for e in s.of("tool_call_end")}
     ws = start.get("workspace", "")
+    comps = {e["turn"]: e for e in s.of("compaction")}
     for resp in s.of("model_response"):
         t = resp["turn"]
         if turn is not None and t != turn:
             continue
+        c = comps.get(t)
+        if c:
+            # M5: where the model's view was rewritten, and how.
+            out.append("")
+            out.append(f"= compaction {c.get('trigger')} ".ljust(58, "=") +
+                       f" {c.get('projected')} -> ~{c.get('after_tokens')} tok")
+            out.append(f"  {c.get('strategy')}"
+                       + (f" ({c.get('fallback_reason')})" if c.get("fallback_reason") else "")
+                       + f" · folded turns 1-{c.get('folded_turns')} · kept "
+                       f"{c.get('kept_turns')} · dropped {c.get('dropped_steps')} steps "
+                       f"{c.get('dropped_tools')} · ledger {c.get('ledger_entries')}")
+            for line in _preview(s, c.get("summary", ""), 200 if full else 4):
+                out.append(f"  | {line}")
         out.append("")
         out.append(f"- turn {t} ".ljust(58, "-") +
                    f" {resp.get('latency_ms',0)}ms · "

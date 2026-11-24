@@ -25,9 +25,10 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .compact import Budget, Summary
 from .context import Env
 from .loop import MAX_TURNS, run_session
-from .protocol import AssistantStep, ToolCall, Turn, Usage
+from .protocol import ToolCall, Turn, Usage, turn_index
 from .tools import ToolResult
 from .trace import MemoryTrace, Session, read
 
@@ -49,7 +50,8 @@ class OverranRecording(Exception):
 @dataclass(frozen=True)
 class Divergence:
     turn: int
-    kind: str            # prefix | prefix_unstable | tool_call | extra_call | extra_turn
+    kind: str            # prefix | prefix_unstable | tool_call | extra_call
+                         # | extra_turn | compaction (M5)
     recorded: str
     replayed: str
 
@@ -102,10 +104,71 @@ class RecordedModel:
                                 e.get("output_tokens", 0)))
 
     async def complete(self, system, history, tools, *, cache=None) -> Turn:
-        i = sum(isinstance(s, AssistantStep) for s in history)
+        # M5: by turn, not by AssistantStep count -- a compaction folds
+        # turns away, and counting would rewind the script.
+        i = turn_index(history)
         if i >= len(self.turns):
             raise OverranRecording(len(self.turns))
         return self.turns[i]
+
+
+class RecordedSummarizer:
+    """Serves each compaction's summary from the trace.
+
+    Picks the event by the turn the loop is on -- never by a counter on
+    self -- so one instance is replayable twice, M1's rule. Compaction runs
+    at the top of turn N, before turn N's call, so the history it is handed
+    represents N-1 turns.
+    """
+
+    def __init__(self, session: Session):
+        self.by_turn = {e["turn"]: e for e in session.of("compaction")}
+        self.session = session
+        self.unexpected: list[int] = []
+
+    async def __call__(self, system, history, tools, cache, *, keep: int) -> Summary:
+        turn = turn_index(history) + 1
+        e = self.by_turn.get(turn)
+        if e is None:
+            # Replay compacted where the recording did not. Never a live
+            # call: fall back to the deterministic digest, and let the
+            # compaction comparison report it.
+            self.unexpected.append(turn)
+            return Summary("", ok=False, reason="replay_unexpected")
+        text = self.session.text(e.get("summary") or "")
+        return Summary(text, ok=e["strategy"] == "summary",
+                       reason=e.get("fallback_reason") or "",
+                       finish=e.get("summary_finish") or "",
+                       usage=Usage(e.get("summary_input_tokens") or 0,
+                                   e.get("summary_tokens") or 0,
+                                   e.get("summary_cached_tokens") or 0,
+                                   cost_usd=e.get("summary_cost_usd")))
+
+
+def compare_compactions(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """M5's divergence kind. Three things must match: the turns at which
+    compaction happened; at each, dropped_sha (the cut landed in the same
+    place); and at each, block_sha (the ledger and harness facts rebuilt
+    byte-identically). The third closes a blind spot: replay forces the
+    model's answers, so a change to what the model only SEES never changes a
+    tool call, and M1's comparison would pass it."""
+    out = []
+    rec = {e["turn"]: e for e in recorded}
+    new = {e["turn"]: e for e in replayed}
+    if sorted(rec) != sorted(new):
+        t = min(set(rec) ^ set(new))
+        out.append(Divergence(t, "compaction",
+                              f"compacted at turns {sorted(rec)}",
+                              f"compacted at turns {sorted(new)}"))
+        return out
+    for t in sorted(rec):
+        for k in ("dropped_sha", "block_sha", "strategy"):
+            if rec[t].get(k) != new[t].get(k):
+                out.append(Divergence(t, "compaction",
+                                      f"{k}={rec[t].get(k)}",
+                                      f"{k}={new[t].get(k)}"))
+                break
+    return out
 
 
 class StubTools:
@@ -189,6 +252,7 @@ async def replay(path: str | Path) -> ReplayResult:
     model = RecordedModel(session)
     stub = StubTools(session, ws)
     sink = MemoryTrace(f"replay-{session.id}")
+    summ = RecordedSummarizer(session)
 
     overran = None
     try:
@@ -201,7 +265,11 @@ async def replay(path: str | Path) -> ReplayResult:
                           project_memory=session.text(start.get("memory")) or "",
                           # The cap the session was recorded under, not
                           # today's default -- see run_session.
-                          max_turns=start.get("max_turns", MAX_TURNS))
+                          max_turns=start.get("max_turns", MAX_TURNS),
+                          # M5: the RECORDED budget. A pre-M5 trace has none,
+                          # never compacted, and replays unbounded.
+                          budget=Budget.from_json(start.get("budget")),
+                          summarize=summ)
     except OverranRecording as exc:
         overran = exc
 
@@ -221,6 +289,9 @@ async def replay(path: str | Path) -> ReplayResult:
         div.append(Divergence(1, "prefix_unstable",
                               "one hash for the whole session",
                               f"{len(rec)} distinct hashes"))
+    div += compare_compactions(
+        session.of("compaction"),
+        [e for e in sink.events if e["type"] == "compaction"])
     if overran:
         div.append(Divergence(overran.n + 1, "extra_turn",
                               f"{overran.n} turns recorded",

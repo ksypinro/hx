@@ -1,0 +1,470 @@
+"""M5 -- compaction: forgetting on purpose, with a record of what was forgotten.
+
+    trigger   the PROJECTED next request would cross the high-water mark
+    cut       keep the newest complete turns that fit under the low-water mark
+    summarise one continuation call, validated before it is trusted
+    fall back the eviction digest: the calls, without their results
+    install   [opening, compacted block, *kept turns]
+    record    a `compaction` event: why, what was dropped, what it cost
+
+Three of curriculum 1.4's six strategies are built: a recency window, LLM
+summarisation, and tool-output eviction as the deterministic fallback.
+Structured extraction is partial -- the "harness facts" below are extracted
+from ToolResults, not by a model. Externalise-and-pointer is M8's (state
+artifacts are handoff). Hierarchical summarisation happens implicitly: a
+second compaction summarises a context that contains the first block.
+
+Two things are protected, meaning never REWRITTEN, not merely never deleted:
+the opening message (env + task, byte-identical, so replay and the cache can
+both rely on it) and the ledger of what did not work, which the harness
+writes from tool results instead of asking the summariser to remember.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+
+from .protocol import (AssistantStep, CompactedStep, ToolStep, Usage, UserStep,
+                       step_json, turn_index)
+from .trace import digest
+
+
+# ---------- the budget ------------------------------------------------------
+
+@dataclass(frozen=True)
+class Budget:
+    """The harness's window -- configuration, not a property of the model.
+
+    Recorded in session_start and replayed under its recorded value, exactly
+    like max_turns: replaying a G4 trace under today's default would compact
+    at different turns and diverge for a reason that is not a regression.
+    """
+    tokens: int | None = 131_072    # None = unbounded: the oracle arm
+    high: float = 0.80              # compact when the NEXT request would cross this
+    low: float = 0.45               # ...and compact until it fits under this
+    enabled: bool = True            # False = the ablation arm: never compact
+
+    @property
+    def high_water(self) -> int:
+        return int(self.tokens * self.high)
+
+    @property
+    def low_water(self) -> int:
+        return int(self.tokens * self.low)
+
+    def to_json(self) -> dict:
+        return {"tokens": self.tokens, "high": self.high, "low": self.low,
+                "enabled": self.enabled}
+
+    @classmethod
+    def from_json(cls, d: dict | None) -> "Budget":
+        """A trace with no budget predates M5 and never compacted, so it
+        replays unbounded -- never under today's default."""
+        return cls(**d) if d else cls(tokens=None)
+
+
+# ---------- projection ------------------------------------------------------
+
+# Measured on deepseek-v4.1-flash (M5 walkthrough, section 04): read_file
+# output 3.42 chars per token, Python 3.71, prose 5.04. 3.0 is deliberately
+# conservative: over-estimating compacts a turn early; under-estimating sends
+# a request over budget. Recorded in session_start, because the ratio is
+# model-specific and a change to it moves every compaction.
+CHARS_PER_TOKEN = 3.0
+MSG_OVERHEAD = 16          # role markers and framing per message, rounded up
+
+
+def estimate(text: str) -> int:
+    return math.ceil(len(text) / CHARS_PER_TOKEN) + MSG_OVERHEAD
+
+
+def project(last: Usage | None, appended: list[str], *, cold: int = 0) -> int:
+    """Input tokens of the NEXT request: an exact anchor plus an estimated delta.
+
+    `last` is the previous reply's usage. Its input_tokens is what the
+    provider counted for the last request; its output_tokens is the reply,
+    which goes back in as an assistant message. `appended` holds the tool
+    outputs added since. Anchoring bounds the estimator's error by the size
+    of the NEW content, not the whole context.
+    """
+    if last is None or not last.input_tokens:
+        return cold + sum(estimate(t) for t in appended)
+    return (last.input_tokens + last.output_tokens + MSG_OVERHEAD
+            + sum(estimate(t) for t in appended))
+
+
+def clamp(output: str, budget: "Budget") -> str | None:
+    """Last resort for one result bigger than a quarter of the budget.
+
+    No cut can make room for it -- the newest turn is always kept verbatim --
+    so it is cut here instead: head and tail, with the same notice the tool
+    layer uses. Returns None when no clamp is needed. The trace keeps the
+    full text either way (M1's rule: the model may see less, the record
+    never does).
+    """
+    if not budget.tokens:
+        return None
+    cap = int(budget.tokens / 4 * CHARS_PER_TOKEN)
+    if len(output) <= cap:
+        return None
+    half = cap // 2
+    return (f"{output[:half]}\n\n... [{len(output) - cap} chars truncated: this "
+            "result alone was larger than a quarter of the context budget. "
+            "Narrow the request -- a smaller window, a tighter pattern.] ...\n\n"
+            f"{output[-half:]}")
+
+
+# ---------- the ledger: what did not work, and why --------------------------
+
+@dataclass
+class Entry:
+    turn: int
+    call: str              # 'edit_file {"new_text": ..., "path": "billing/handlers.py"}'
+    kind: str              # the ToolResult's error_kind
+    why: str               # the most informative line of the error, <= 160 chars
+    resolved: int | None = None   # turn on which the same call later succeeded
+
+
+def why_line(output: str) -> str:
+    """The line of a failure worth keeping.
+
+    For a failed command the first line is "exit=1" and the useful line is
+    the LAST one -- a traceback ends with the exception. For every other
+    tool the enriched error leads with what went wrong.
+    """
+    lines = [l.strip() for l in output.splitlines() if l.strip()]
+    if not lines:
+        return ""
+    if lines[0].startswith("exit=") and len(lines) > 1:
+        return f"{lines[0]} ... {lines[-1]}"
+    return lines[0]
+
+
+class Ledger:
+    """What did not work, and why. Appended to under a cap; never summarised.
+
+    Fed from ToolResults on every call, so it holds the failure evidence
+    whether or not a summary would have kept it. Rebuilt the same way in
+    replay, because replay hands the loop the recorded ok/error_kind -- which
+    is what lets block_sha prove it rebuilt byte-identically.
+    """
+    CAP = 12
+
+    def __init__(self):
+        self.entries: list[Entry] = []
+        self.evicted = 0
+
+    @staticmethod
+    def key(call) -> str:
+        # evals/metrics.py builds the same key from tool_call_start events
+        # for ledger_repeats. Change one, change both.
+        return f"{call.name} {json.dumps(call.args, sort_keys=True)}"[:200]
+
+    def observe(self, turn: int, call, result) -> None:
+        k = self.key(call)
+        if result.ok:
+            # A failing test that later passes is history, not a warning.
+            # Keep it, marked, so the agent knows it was fixed rather than
+            # being told the test is still red.
+            for e in self.entries:
+                if e.call == k and e.resolved is None:
+                    e.resolved = turn
+            return
+        self.entries.append(Entry(turn, k, result.error_kind or "error",
+                                  why_line(result.output)[:160]))
+        while len(self.entries) > self.CAP:
+            # Evict the oldest RESOLVED entry first; only then the oldest.
+            old = next((e for e in self.entries if e.resolved), self.entries[0])
+            self.entries.remove(old)
+            self.evicted += 1
+
+    def render(self) -> str:
+        if not self.entries:
+            return "nothing has failed yet"
+        rows = []
+        for e in self.entries:
+            done = f"   [resolved turn {e.resolved}]" if e.resolved else ""
+            rows.append(f"- turn {e.turn}  {e.call[:110]}\n"
+                        f"    {e.kind}: {e.why}{done}")
+        if self.evicted:
+            rows.append(f"- ({self.evicted} older entries dropped under the cap)")
+        return "\n".join(rows)
+
+
+# ---------- harness facts: what the model is not trusted to say -------------
+
+def merge(ranges: list[tuple[int, int]]) -> str:
+    """[(1, 200), (201, 400), (801, 1000)] -> "1-400, 801-1000"."""
+    out: list[list[int]] = []
+    for a, b in sorted(ranges):
+        if out and a <= out[-1][1] + 1:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return ", ".join(f"{a}-{b}" for a, b in out)
+
+
+_NUMBERED = re.compile(r"^\s*(\d+)\|", re.M)
+
+
+class Facts:
+    """Files changed, line ranges read, the last commands and how they
+    exited -- read off the harness's own ToolResults, so they cannot be
+    wrong the way a summary can. Coverage ("read: handlers.py lines 1-1200")
+    is the fact a long audit can least afford to lose."""
+
+    def __init__(self):
+        self.changed: dict[str, list[int]] = {}
+        self.read: dict[str, list[tuple[int, int]]] = {}
+        self.commands: list[tuple[int, str, int | None]] = []
+
+    def observe(self, turn: int, call, result) -> None:
+        a = call.args or {}
+        path = a.get("path")
+        if result.changed and isinstance(path, str):
+            self.changed.setdefault(path, []).append(turn)
+        if call.name == "read_file" and result.ok and isinstance(path, str):
+            # The lines actually SHOWN, read off read_file's own numbering --
+            # not offset+limit, which over-claims on a short or truncated read.
+            nums = [int(m.group(1)) for m in _NUMBERED.finditer(result.output)]
+            if nums:
+                self.read.setdefault(path, []).append((min(nums), max(nums)))
+        if call.name == "bash":
+            self.commands = (self.commands
+                             + [(turn, str(a.get("cmd", "")), result.exit_code)])[-3:]
+
+    def render(self) -> str:
+        out = [f"changed: {p} (turns {', '.join(map(str, t))})"
+               for p, t in self.changed.items()] or ["changed: nothing yet"]
+        out += [f"read: {p} lines {merge(r)}" for p, r in self.read.items()]
+        out += [f"ran (turn {t}): {c[:80]}  exit={e}" for t, c, e in self.commands]
+        return "\n".join(out)
+
+
+# ---------- the cut ---------------------------------------------------------
+
+def turn_spans(history) -> list[tuple[int, int]]:
+    """[start, end) of every complete turn: one AssistantStep and the
+    ToolSteps that answer it. Index 0 (the opening) and any compacted block
+    before the first AssistantStep belong to no turn -- they are the head."""
+    spans, start = [], None
+    for i, s in enumerate(history):
+        if isinstance(s, AssistantStep):
+            if start is not None:
+                spans.append((start, i))
+            start = i
+    if start is not None:
+        spans.append((start, len(history)))
+    return spans
+
+
+def step_text(s) -> str:
+    """The part of a step that becomes prompt text, for estimate()."""
+    if isinstance(s, ToolStep):
+        return s.output
+    if isinstance(s, AssistantStep):
+        return s.turn.text + "".join(c.raw_args for c in s.turn.tool_calls)
+    return s.text                       # UserStep, CompactedStep
+
+
+def choose_cut(history, room: int, keep_max: int = 6) -> int:
+    """Index where the kept suffix begins: the most recent complete turns
+    whose estimated size fits in `room` -- at least one, at most keep_max.
+
+    Grouped by TURN, never by step. A turn with three parallel calls is four
+    steps, and a cut between its second and third result is a request both
+    API dialects reject with an error naming a tool_call_id.
+    """
+    spans = turn_spans(history)
+    if not spans:
+        raise ValueError("nothing to compact: no complete turn yet")
+    cut, used = spans[-1][0], 0
+    for n, (start, end) in enumerate(reversed(spans), 1):
+        size = sum(estimate(step_text(s)) for s in history[start:end])
+        if n > 1 and (used + size > room or n > keep_max):
+            break
+        cut, used = start, used + size
+    return cut
+
+
+# ---------- the summariser --------------------------------------------------
+
+SUMMARY_ASK = """Context compaction. Everything above except the last {keep} turn(s)
+is about to be replaced by your summary; anything you leave out is gone.
+Do not call tools. In at most 400 words, write exactly these four sections:
+
+## State
+What is done and verified; done but not verified; what remains.
+## Facts
+Paths, line numbers, names and values you will still need. Exact identifiers.
+## Failed approaches
+Each thing that did not work, and WHY.
+## Next step
+The single next action.
+
+State only what the transcript shows. If a check was not run, say so."""
+
+HEADINGS = ("## State", "## Facts", "## Failed approaches", "## Next step")
+
+
+@dataclass(frozen=True)
+class Summary:
+    text: str
+    ok: bool
+    reason: str = ""      # "" | tool_call | truncated | empty | missing_sections
+                          #    | model_error | emergency | replay_unexpected
+    usage: Usage = field(default_factory=Usage)
+    finish: str = ""
+
+
+def validate(t) -> str:
+    """Why a summary Turn may not be installed, or "" if it may."""
+    if t.tool_calls:
+        return "tool_call"          # a call inside a compaction is a turn the agent did not take
+    if t.finish_reason == "length":
+        return "truncated"          # hit max_tokens: cut off, not short
+    if not t.text.strip():
+        return "empty"              # e.g. spent the whole allowance reasoning
+    if not all(h in t.text for h in HEADINGS):
+        return "missing_sections"
+    return ""
+
+
+class Summarizer:
+    """The one extra model call compaction makes. Injected into run_session
+    so that replay can substitute the recording, and so nothing in replay can
+    reach a live model through this second path."""
+
+    def __init__(self, model):
+        self.model = model
+
+    async def __call__(self, system, history, tools, cache, *, keep: int) -> Summary:
+        from .model import ModelError          # lazy: keep this module SDK-free
+        ask = UserStep(SUMMARY_ASK.format(keep=keep))
+        try:
+            # A CONTINUATION: same system, same tools, same history, plus one
+            # message. It reads the conversation from cache (measured 3.2x
+            # cheaper input on Wafer) and the model sees its own work in its
+            # native form, tool calls included.
+            t = await self.model.complete(system, [*history, ask], tools, cache=cache)
+        except ModelError as exc:
+            return Summary("", ok=False, reason="model_error",
+                           finish=exc.kind)
+        reason = validate(t)
+        return Summary(t.text.strip(), not reason, reason, t.usage, t.finish_reason)
+
+
+# ---------- the block -------------------------------------------------------
+
+def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int) -> str:
+    return (f'<compacted-context compaction="{n}" turns="1-{turns}">\n'
+            "Earlier turns were removed to stay within the context budget. "
+            "The task is in the first message, unchanged. What follows is "
+            "what the harness recorded, then your own summary.\n"
+            f"<what-did-not-work>\n{ledger.render()}\n</what-did-not-work>\n"
+            f"<harness-facts>\n{facts.render()}\n</harness-facts>\n"
+            f"<summary>\n{body}\n</summary>\n"
+            "</compacted-context>")
+
+
+def evicted_digest(dropped) -> str:
+    """The fallback: keep the calls, drop the results. No model call, so it
+    cannot fail for a model-shaped reason -- which is what guarantees every
+    compaction makes progress."""
+    calls = [f"- {c.name} {json.dumps(c.args, sort_keys=True)[:120]}"
+             for s in dropped if isinstance(s, AssistantStep)
+             for c in s.turn.tool_calls]
+    prior = [s for s in dropped if isinstance(s, CompactedStep)]
+    head = ("(summary unavailable -- these calls were made; their results were "
+            "dropped. Re-run any you still need.)")
+    if prior:
+        # Hierarchical by construction: an earlier block's own summary is
+        # narrative the digest would otherwise lose outright.
+        inner = prior[-1].text
+        s0, s1 = inner.find("<summary>"), inner.find("</summary>")
+        if s0 >= 0 and s1 > s0:
+            head += "\nFrom the previous compaction:\n" + inner[s0 + 9:s1].strip()[:2000]
+    return head + "\n" + "\n".join(calls[-40:])
+
+
+# ---------- one compaction --------------------------------------------------
+
+BLOCK_RESERVE = 1_500      # ledger (<= ~1,000) + facts + a 400-word summary
+
+
+class NothingToCompact(Exception):
+    """Every complete turn is already the newest one: no cut drops anything
+    except, at most, the previous block. Compacting would cost a summary and
+    a cache miss and buy nothing, so the caller falls through to the
+    ceiling check instead."""
+
+
+def plan_cut(history, view, budget: Budget, tools) -> tuple[int, int]:
+    """(fixed head size, cut index). The head -- system, tool schemas, the
+    opening -- is never cut, so the room for kept turns is what the low-water
+    mark leaves after it and a reserve for the block."""
+    fixed = (estimate(view.system) + estimate(view.history[0].text)
+             + estimate(json.dumps([asdict(t) for t in tools])))
+    # An unbounded budget compacts only on the emergency path, where the
+    # provider has already refused: keep the newest turn and nothing else.
+    low = budget.low_water if budget.tokens else 0
+    return fixed, choose_cut(history, room=low - fixed - BLOCK_RESERVE)
+
+
+async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
+                  ledger: Ledger, facts: Facts, summarize, tools, n: int,
+                  force_eviction: bool = False):
+    """One compaction. Returns (new_history, event_fields). Never raises for
+    a model-shaped reason: a failed summary falls back to the eviction digest.
+
+    `history` is the loop's state (the raw task at index 0); `view` is what
+    assemble() made of it -- the bytes the last request actually sent, env
+    folded in. The summary call must use the view, or it is not a
+    continuation and reads nothing from cache.
+    """
+    opening = history[0]                              # protected: never rewritten
+    fixed, cut = plan_cut(history, view, budget, tools)
+    dropped, kept = history[1:cut], history[cut:]      # dropped may hold an old block
+    if not any(isinstance(s, AssistantStep) for s in dropped):
+        raise NothingToCompact(f"turn {turn}: the newest turn alone exceeds the room")
+    spans_kept = len(turn_spans(kept))
+
+    if force_eviction:
+        # The emergency path: the context already overflowed the REAL window,
+        # so a continuation summary would be the same oversized request.
+        s = Summary("", ok=False, reason="emergency")
+    else:
+        s = await summarize(view.system, list(view.history), tools, view.plan,
+                            keep=spans_kept)
+    body = s.text if s.ok else evicted_digest(dropped)
+
+    folded = turn_index(history[:cut])                 # turns now inside the block
+    block = CompactedStep(render_block(ledger, facts, body, folded, n), turns=folded)
+    new = [opening, block, *kept]
+
+    event = {
+        "trigger": trigger,                            # projected | context_length
+        "strategy": "summary" if s.ok else "eviction",
+        "fallback_reason": s.reason or None,
+        "kept_turns": spans_kept, "folded_turns": folded,
+        "dropped_steps": len(dropped),
+        # The cut, as a hash: replay compares it to prove the cut landed in
+        # the same place, and block_sha to prove the ledger and facts rebuilt
+        # byte-identically -- a change that alters only what the model SEES
+        # never changes a tool call, so M1's comparison alone would miss it.
+        "dropped_sha": digest([step_json(x) for x in dropped]),
+        "dropped_tools": dict(Counter(x.name for x in dropped
+                                      if isinstance(x, ToolStep))),
+        "block_sha": digest(block.text),
+        "after_tokens": fixed + sum(estimate(step_text(x)) for x in new[1:]),
+        "ledger_entries": len(ledger.entries), "ledger_evicted": ledger.evicted,
+        "summary": s.text, "summary_finish": s.finish,
+        "summary_tokens": s.usage.output_tokens,
+        "summary_input_tokens": s.usage.input_tokens,
+        "summary_cached_tokens": s.usage.cached_tokens,
+        "summary_cost_usd": s.usage.cost_usd,
+    }
+    return new, event

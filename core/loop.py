@@ -6,7 +6,9 @@
 Stop conditions at M0: `end_turn` (the model emitted no tool calls) and
 `max_turns`. Curriculum 1.1 lists six more -- cost ceiling, wall clock,
 no-progress detection, explicit stop, user interrupt, token ceiling. Each
-arrives with the milestone that needs it.
+arrives with the milestone that needs it. M5 adds the token ceiling:
+`context_budget`, when the next request would exceed the budget even after
+compacting (or with compaction off).
 """
 from __future__ import annotations
 
@@ -17,8 +19,10 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import config, memory, policy, sandbox, tools
+from .compact import (CHARS_PER_TOKEN, Budget, Facts, Ledger, NothingToCompact,
+                      Summarizer, clamp, compact, project)
 from .context import ContextConfig, Env, assemble
-from .model import ModelError
+from .model import ContextExceeded, ModelError
 from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
                        UserStep, call_json, step_json)
 from .tools import ToolResult
@@ -72,7 +76,9 @@ Plan around this. A refusal names the rule and says what to do instead."""
 async def run_session(task: str, workspace: Path, model: ModelClient,
                       trace, *, tool_runner: ToolRunner | None = None,
                       max_turns: int = MAX_TURNS, env=_AUTO,
-                      project_memory: str | None = None) -> dict:
+                      project_memory: str | None = None,
+                      budget: Budget | None = None, summarize=None,
+                      fork_of: dict | None = None) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -97,18 +103,50 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         env = Env.capture(config.SANDBOX)
     if project_memory is None:
         project_memory = memory.load(memory.discover(workspace))
+    # M5. The budget is configuration, like max_turns: recorded below, and
+    # replay passes the recorded one back. The summariser is the second model
+    # call path, injected so replay can serve it from the recording.
+    if budget is None:
+        budget = Budget(tokens=config.CONTEXT_BUDGET)
+    if summarize is None:
+        summarize = Summarizer(model)
+    ledger, facts = Ledger(), Facts()
+
     state = {"history": [UserStep(task)]}
     trace.emit("session_start", task=task, workspace=str(workspace),
                model=model.name, max_turns=max_turns,
                env=env.to_json() if env else None,
                memory=project_memory or None,     # text, so replay can rebuild it
                route_provider=config.ROUTE_PROVIDER or None,
-               unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None)
+               unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None,
+               budget=budget.to_json(), chars_per_token=CHARS_PER_TOKEN,
+               fork_of=fork_of)
 
     stop_reason = "max_turns"
     turn = 0
     tok_in = tok_out = 0
     spec_json = [asdict(t) for t in tools.SPECS]
+
+    last = None              # the anchor: the previous reply's reported usage
+    appended: list[str] = []  # what was added to the history since that reply
+    since: int | None = None  # turns since the last compaction; None = never
+    n_compactions = 0
+    summary_cost = 0.0
+
+    async def do_compact(view, trigger: str, *, projected: int,
+                         force_eviction: bool = False) -> dict:
+        nonlocal n_compactions, summary_cost
+        n_compactions += 1
+        state["history"], ev = await compact(
+            state["history"], view, turn=turn, trigger=trigger, budget=budget,
+            ledger=ledger, facts=facts, summarize=summarize,
+            tools=tools.SPECS, n=n_compactions, force_eviction=force_eviction)
+        summary_cost += ev["summary_cost_usd"] or 0.0
+        trace.emit("compaction", turn=turn, projected=projected,
+                   budget=budget.tokens,
+                   high=budget.high_water if budget.tokens else None,
+                   low=budget.low_water if budget.tokens else None, **ev)
+        return ev
 
     for turn in range(1, max_turns + 1):
         system_text = SYSTEM
@@ -118,9 +156,32 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
             # assemble() stays pure even while being fed poison.
             system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
                            f"\n\n{SYSTEM}")
-        assembled = assemble(state, env,
-                             ContextConfig(system=system_text,
-                                           memory=project_memory))
+        cfg = ContextConfig(system=system_text, memory=project_memory)
+
+        # M5 -- the trigger. Top of the turn: every result of the previous
+        # turn is appended and no call is in flight, which is the only point
+        # at which the history is a sequence of complete exchanges. Turn 1
+        # has no anchor and nothing to compact.
+        if budget.tokens and last is not None:
+            projected = project(last, appended)
+            if budget.enabled and projected > budget.high_water:
+                try:
+                    ev = await do_compact(assemble(state, env, cfg), "projected",
+                                          projected=projected)
+                    projected, since = ev["after_tokens"], 0
+                except NothingToCompact:
+                    pass                       # the ceiling below decides
+            if projected > budget.tokens:
+                # The token ceiling (curriculum 1.1). What makes the ablation
+                # arm fail honestly, instead of sending a request the budget
+                # forbids.
+                trace.emit("budget_stop", turn=turn, projected=projected,
+                           budget=budget.tokens, enabled=budget.enabled)
+                stop_reason = "context_budget"
+                turn -= 1                      # this turn never happened
+                break
+
+        assembled = assemble(state, env, cfg)
         system, history = assembled.system, list(assembled.history)
         trace.emit(
             "context_assembled", turn=turn, n_steps=len(history),
@@ -137,8 +198,35 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         # over the wire was translated by the adapter, not by us.
         t0 = time.perf_counter()
         try:
-            reply = await model.complete(system, history, tools.SPECS,
-                                         cache=assembled.plan)
+            try:
+                reply = await model.complete(system, history, tools.SPECS,
+                                             cache=assembled.plan)
+            except ContextExceeded as exc:
+                # The provider's real window disagreed with our estimate. One
+                # emergency compaction -- eviction only, since a continuation
+                # summary would be the same oversized request -- then ONE
+                # retry. A second ContextExceeded re-raises: compaction that
+                # triggers a call that triggers compaction is an infinite
+                # loop with a bill attached.
+                for a in exc.attempts:
+                    trace.emit("model_retry", turn=turn, **a)
+                trace.emit("model_error", turn=turn, kind=exc.kind,
+                           error=str(exc.cause)[:300])
+                try:
+                    await do_compact(assembled, "context_length",
+                                     projected=project(last, appended),
+                                     force_eviction=True)
+                except NothingToCompact:
+                    raise exc from None
+                since = 0
+                assembled = assemble(state, env, cfg)
+                system, history = assembled.system, list(assembled.history)
+                trace.emit(
+                    "context_assembled", turn=turn, n_steps=len(history),
+                    prefix_sha=digest({"system": system, "tools": spec_json}),
+                    context_sha=digest([step_json(s) for s in history]))
+                reply = await model.complete(system, history, tools.SPECS,
+                                             cache=assembled.plan)
         except ModelError as exc:
             # Record every attempt before the error leaves the session, so a
             # failed seed's trace says WHY -- the eval runner only sees the
@@ -168,6 +256,11 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
             resolved_model=reply.meta.get("resolved_model"),
             wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
             latency_ms=latency_ms,
+            # M5: 0 on the first turn after a compaction, then 1, 2...; null
+            # before any. Curriculum 1.4's "flag post-compaction turns", so
+            # any metric splits into before/after without re-deriving where
+            # the boundaries were.
+            since_compaction=since,
             text=reply.text,
             # The calls belong to the response, not only to their execution.
             # A call that is never executed -- M3 denies it -- still happened.
@@ -175,6 +268,9 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         )
 
         state["history"].append(AssistantStep(reply))
+        last, appended = reply.usage, []
+        if since is not None:
+            since += 1
 
         if not reply.tool_calls:
             stop_reason = "end_turn"
@@ -195,6 +291,11 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                     ok=False, error_kind="bad_args")
             else:
                 result = await tool_runner(call, workspace)
+            # M5: the protected evidence, kept as it happens -- from the
+            # ToolResult, so it never depends on a summary getting it right.
+            ledger.observe(turn, call, result)
+            facts.observe(turn, call, result)
+            seen = clamp(result.output, budget)
             trace.emit("tool_call_end", turn=turn, id=call.id,
                        output_chars=len(result.output), output=result.output,
                        ok=result.ok, error_kind=result.error_kind,
@@ -203,18 +304,25 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                        # trace itself is never lossy -- the full text goes to
                        # a blob. Conflating those two is how you lose the
                        # ability to explain what the agent reacted to.
-                       truncated=result.truncated, changed=result.changed,
+                       truncated=result.truncated or seen is not None,
+                       changed=result.changed,
                        output_sha=digest(result.output),
                        ms=round((time.perf_counter() - t1) * 1000))
-            state["history"].append(ToolStep(call.id, call.name, result.output))
+            seen = result.output if seen is None else seen
+            state["history"].append(ToolStep(call.id, call.name, seen))
+            appended.append(seen)
 
     trace.emit("session_end", stop_reason=stop_reason, turns=turn,
-               input_tokens=tok_in, output_tokens=tok_out)
+               input_tokens=tok_in, output_tokens=tok_out,
+               compactions=n_compactions)
     return {
         "stop_reason": stop_reason,
         "turns": turn,
         "input_tokens": tok_in,
         "output_tokens": tok_out,
+        "compactions": n_compactions,
+        "summary_cost_usd": round(summary_cost, 6),
+        "history": state["history"],
         "session": trace.session_id,
         "trace": str(trace.path),
     }
