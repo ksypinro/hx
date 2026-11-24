@@ -102,20 +102,30 @@ replay      2 fixtures · 22 turns · 20 tool calls               OK
 g1_single   5/5   g2_cross_file   5/5
 ```
 
-Per task, against the M2 figures (cross-commit; `M2.json` predates per-task
-probes, so the dashboard honestly shows `new` rather than a fabricated delta):
+Per task, same model (`google/gemma-4-31b-it`), against `M2-gemma.json`:
 
-| probe | M2 | M3 |
-|---|---|---|
-| `g1_single.tokens` | 20,621 | **17,210** (−17%) |
-| `g2_cross_file.tokens` | 48,911 | **30,833** (−37%) |
-| `g1_single.policy_deny_rate` | — | 0.131 |
-| `g2_cross_file.policy_ask_rate` | — | 0.046 |
+| probe | M2-gemma | M3 | delta |
+|---|---|---|---|
+| `g1_single.turns` | 6.0 | 8.8 | +2.8 |
+| `g1_single.tokens` | 10,205 | 17,210 | **+69%** |
+| `g2_cross_file.turns` | 10.6 | 13.6 | +3.0 |
+| `g2_cross_file.tokens` | 21,141 | 30,833 | **+46%** |
+| `g1_single.policy_deny_rate` | — | 0.131 | new |
+| `g2_cross_file.policy_ask_rate` | — | 0.046 | new |
 
-Tokens fell despite the tier statement enlarging the prefix: the gate denies
-`python3 -c` early, which pushes the agent onto a cheaper path. The deny rate
-is the gate genuinely biting on a benign task — and both tasks still pass, so
-the refusals are recoverable, which is what the M2 error-message work bought.
+**M3 costs more, and that is the price of the gate.** It denied 13.1% of G1
+calls and 7.9% of G2 calls; each denial costs a turn to recover from, and the
+tier statement grew the stable prefix to ~1,480 tokens. Both tasks still pass,
+so the refusals are recoverable -- but they are not free.
+
+> **Correction.** This section originally reported tokens *falling* 17% / 37%.
+> That compared Sonnet's M2 run against this Gemma run: `.env` had been
+> switched to Gemma before M3 was evaluated, so the "improvement" was a model
+> change, and the explanation offered for it was invented to fit. The table
+> above is the like-for-like comparison. The lesson is the one every snapshot
+> records `model` for: check it before reading a delta. (`M3.json` also
+> records `harness: 6fa4a5f-dirty` -- the uncommitted change was probe
+> plumbing in `evals/`, not harness behaviour.)
 
 ## Definition of done for M2
 
