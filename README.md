@@ -133,16 +133,13 @@ Every arm: harness `89b9e01`, 5 seeds, `max_tokens` 16,384. Tutorial:
       same budget **0/5** (all `context_budget`); oracle with no budget
       **4/5**; with compaction **4/5**. Shortcut probe: no passing M5 seed
       scripted; 1 of the 4 passing oracle seeds did (below)
-- [ ] The loss is measured and reported with its interval -- **half**.
-      Completion loss **0%** (0.8 / 0.8) as a point estimate; token ratio
-      **0.36**; cost ratio **0.67**. `post_compact_regress` is **not
-      measured**: the paired-fork run ended on an OpenRouter 402 when the
-      account's $15 of credit ran out, with no pair complete. The fork
-      machine is built and tested (`test_post_compact.py --selftest`, and
-      live, six rebuilds re-executed 9-12 recorded turns of real tools
-      without a mismatch), and runs with
-      `HX_ROUTE_PROVIDER=Wafer python evals/test_post_compact.py --k 2`
-      once there is credit
+- [x] The loss is measured and reported with its interval. Completion
+      loss **0%** (0.8 / 0.8) as a point estimate; token ratio **0.36**;
+      cost ratio **0.67**. `post_compact_regress` from paired forks:
+      **1 of 9** on-track pairs regressed = **11%**, 95% Wilson upper bound
+      **43.5%**, **0 invalid** forks (`M5-forks.json`). **n is too small to
+      establish < 10%**: that needs ~35 on-track pairs with no regression,
+      about $3.50 at this run's cost
 - [x] No regression, tested where it can fail: G1 and G2 **5/5** at the
       default budget (no compaction fires, by design) and **5/5** under the
       stress arm, every G1 seed compacting once and every G2 seed twice.
@@ -174,6 +171,28 @@ passing B seed had made its last edit by turn 16-56 and then kept
 re-verifying until the 80-turn cap (`rereads_after` 27-40 per session),
 while 4 of 5 oracle seeds stopped on their own. That is M6's Stop hook's
 problem, and the ledger is where its "tests still red" will live.
+
+**The paired forks.** Each of the five M5 sessions was rebuilt to its
+first compaction (T = 9-12) by re-executing every recorded tool call for
+real through the gate and sandbox -- 0 mismatches, and the compaction at T
+rebuilt the recorded `block_sha` every time -- then continued live twice
+with the compaction and twice without:
+
+| fork point | T | oracle | compacted |
+|---|---|---|---|
+| `0f5b83` | 12 | F P | F P |
+| `66daba` | 9 | P P | **F** P |
+| `293df6` | 9 | P P | P P |
+| `429a40` | 9 | P P | P P |
+| `8ec398` | 11 | P P | P P |
+
+9 of 10 oracle continuations passed and 9 of 10 compacted ones; pairing
+puts the one compacted failure on an on-track pair. That continuation
+compacted 5 times with 0 fallbacks and 0 ledger repeats, made its first
+edit at turn 48, and never fixed the cap-off-by-one handler before the
+80-turn cap. The pattern from the arms holds when paired: 6 of 10 oracle
+continuations stopped on their own, while all 10 compacted ones ran to the
+cap. The fork run cost $1.04.
 
 **Two predictions the walkthrough made, and what happened.** It predicted
 B would cost *more* than the oracle (compactions every 3-4 turns never
@@ -221,9 +240,10 @@ files were a `traces/aside/` directory and the snapshot JSONs that
 earlier-finishing arms wrote while others ran. The fixture was recorded
 clean, at `84387ae`.
 
-**Spend.** About $1.45 of OpenRouter credit on the day, across the probes,
-three rounds of arms (two invalidated by the fixes above), the fixture,
-and the interrupted forks. The account is now out of credit.
+**Spend.** About $1.45 of OpenRouter credit on the first day, across the
+probes, three rounds of arms (two invalidated by the fixes above), the
+fixture, and a fork run interrupted when the credit ran out; $1.04 for the
+completed fork run after it was topped up.
 
 ## Definition of done for M4
 

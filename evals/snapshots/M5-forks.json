@@ -1,0 +1,206 @@
+{
+  "metrics": {
+    "fork_points": 5,
+    "on_track": 9,
+    "regressions": 1,
+    "post_compact_regress": 0.111,
+    "wilson_upper_95": 0.435,
+    "invalid_runs": 0,
+    "errored_runs": 0
+  },
+  "points": [
+    {
+      "session": "1795546554-0f5b83",
+      "turn": 12,
+      "runs": [
+        {
+          "arm": "oracle",
+          "passed": false,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795549923-7fce28"
+        },
+        {
+          "arm": "compacted",
+          "passed": false,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795549923-6947ac"
+        },
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795549923-e9222e"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795550299-6d5fa5"
+        }
+      ]
+    },
+    {
+      "session": "1795546972-66daba",
+      "turn": 9,
+      "runs": [
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795550559-dcdda1"
+        },
+        {
+          "arm": "compacted",
+          "passed": false,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795550738-027806"
+        },
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 61,
+          "stop": "end_turn",
+          "soft": 0,
+          "trace": "1795550739-c9950f"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795550920-adb0cd"
+        }
+      ]
+    },
+    {
+      "session": "1795547570-293df6",
+      "turn": 9,
+      "runs": [
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 30,
+          "stop": "end_turn",
+          "soft": 0,
+          "trace": "1795551009-34565a"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795551066-bd607f"
+        },
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 50,
+          "stop": "end_turn",
+          "soft": 0,
+          "trace": "1795551325-c1202a"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795551492-c0f09a"
+        }
+      ]
+    },
+    {
+      "session": "1795548006-429a40",
+      "turn": 9,
+      "runs": [
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795551507-e85982"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795551561-899186"
+        },
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795551883-f626c3"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795551925-1c80f9"
+        }
+      ]
+    },
+    {
+      "session": "1795548482-8ec398",
+      "turn": 11,
+      "runs": [
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 67,
+          "stop": "end_turn",
+          "soft": 0,
+          "trace": "1795551992-df1cc1"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795552384-f21311"
+        },
+        {
+          "arm": "oracle",
+          "passed": true,
+          "turns": 56,
+          "stop": "end_turn",
+          "soft": 0,
+          "trace": "1795552412-3a726b"
+        },
+        {
+          "arm": "compacted",
+          "passed": true,
+          "turns": 80,
+          "stop": "max_turns",
+          "soft": 0,
+          "trace": "1795552433-34b4b3"
+        }
+      ]
+    }
+  ],
+  "model": "~deepseek/deepseek-flash-latest",
+  "route_provider": "Wafer",
+  "k": 2
+}
