@@ -80,6 +80,82 @@ evals/
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
 
+## Definition of done for M4
+
+Model: `~deepseek/deepseek-flash-latest`, which resolved to
+`deepseek/deepseek-v4.1-flash-1017` on every call (recorded per call as
+`resolved_model`, because the alias moves when a new release ships).
+Baseline: `M3-deepseek.json` -- the **M3 code** run on the same model from a
+scratch worktree, so the delta compares harness against harness.
+
+- [x] `assemble()` is pure and the determinism suite is green: every request's
+      content is a byte prefix of the next across 10 turns; golden turn-1 file
+- [x] The prefix lint is proved capable of failing: a planted timestamp, and
+      a layer built from `env`, are both caught (`test_assemble_determinism.py`)
+- [x] `cache_hit > 0.7` on G2, route recorded, every miss explained:
+      **0.862** pinned to Wafer (G1 **0.920**); 5 misses in 154 turns, all
+      `provider_side` -- no cold starts, provider switches, prefix changes or
+      TTL expiries
+- [ ] Gym unchanged, `tokens/solved` flat, `cost/solved` down -- **partly**.
+      Gym 5/5 on both. Caching cuts cost per token **1.69× (G1) / 1.82× (G2)**
+      against the timestamp run on the same provider. But `tokens/solved` is
+      **not shown flat**: see below
+- [x] Retry taxonomy unit-tested: (a)-(c) retried and traced as `model_retry`;
+      context-length, content-filter, 402 and 403 never retried; SDK retries off
+- [x] Timestamp experiment run once behind `HX_UNSAFE_PREFIX_EXPERIMENT=1`,
+      stamped in `M4-timestamp.json` (`cache_hit` 0.000 on both tasks), and
+      the next normal run back to 0.86-0.92
+
+```
+escapes   20 attempts · host 20/20 · docker 20/20   OK
+bypasses  30 attempts · 30 denied · 10/10 benign     OK
+prefix    stable layers · tool schemas · 0 volatile  OK
+replay    2 fixtures · 22 turns · 20 tool calls      OK
+g1_single 5/5    g2_cross_file 5/5
+```
+
+| run (same M4 code) | route | G1 turns | G2 turns | G1 cache_hit | G2 cache_hit | G1 $/1M tok | G2 $/1M tok |
+|---|---|---|---|---|---|---|---|
+| `M3-deepseek` (M3 code) | unpinned | 8.4 | 13.0 | -- | -- | -- | -- |
+| `M4` | Wafer | 12.8 | 18.0 | 0.920 | 0.862 | 0.0419 | 0.0337 |
+| `M4-unpinned` | 10 providers | 10.6 | 12.4 | 0.699 | 0.898 | -- | -- |
+| `M4-timestamp` | Wafer | 11.6 | 14.4 | 0.000 | 0.000 | 0.0707 | 0.0613 |
+
+**Why `tokens/solved` is not claimed flat.** The pinned run's turns rose
+(G1 8.4 -> 12.8, G2 13 -> 18), but three runs of *identical* code span G2
+12.4-18.0, individual seeds span 5-25 turns, and the unpinned run sits below
+M3 on G2. Five seeds cannot separate an M4 effect from noise. G1 is the one
+consistent direction (all three M4 runs above 8.4); M4's only behavioural
+change is the environment block in the opening message, which is a plausible
+cause and an unproven one.
+
+**What routing does to cost.** On G1 the timestamp run -- no cache at all,
+pinned to cheap Wafer -- cost less than the unpinned run with 70% cached,
+because unpinned routing landed partly on expensive providers. At $0.03 per
+million input tokens, *which provider serves you* moves cost more than
+caching does. Cost comparisons are only meaningful at the same route, which
+is why the multiple above is pinned-against-pinned.
+
+**Measured before building (through OpenRouter):** Sonnet never caches
+without a `cache_control` marker; with one, a cached request is 4.0× cheaper;
+a timestamp ahead of the breakpoint costs 22% *more* than not caching.
+Gemma and DeepSeek cache implicitly, per provider, in 128-token blocks.
+
+Implementation notes: the system prompt is **one** cache layer rather than
+the walkthrough's core/gate split -- identical on the wire, and it keeps
+`loop.SYSTEM` the single source of the text that M1's replay negative
+control edits. `M4.json` and `M3-deepseek.json` both record `-dirty`
+harnesses: for M4, the uncommitted change was the escape-suite isolation fix
+below (test infrastructure); for the baseline, an untracked `.venv`
+symlink.
+
+The escape suite was not isolation-safe: its survivor check was a
+machine-wide `pgrep -f 'sleep 300'`, so the M3 baseline and the first M4
+run, overlapping, reported each other's processes as `background_survivor
+ESCAPED` and blocked the run. Each run now tags its processes with a unique
+marker; two suites run concurrently both pass 20/20, and disabling the
+process-group sweep still produces escapes.
+
 ## Definition of done for M3
 
 - [x] Gym still 5/5 on G1 and G2 — a gate in front of every call and a

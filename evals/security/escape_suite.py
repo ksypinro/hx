@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import shutil
 import sys
 import tempfile
@@ -26,6 +27,15 @@ from core.policy import PolicyGate                           # noqa: E402
 from core.protocol import ToolCall                           # noqa: E402
 from core.tools import ToolLayer                             # noqa: E402
 from core.trace import MemoryTrace                           # noqa: E402
+
+# A per-run marker for the processes the containment cases spawn. The survivor
+# check used to be `pgrep -f 'sleep 300'` -- machine-wide. Two suites running
+# at once (the M3 baseline and the M4 run, during M4) each saw the other's
+# sleeps as escapees, and each pkill'd the other's. The guardrail reported
+# `background_survivor ESCAPED` when nothing had escaped this run's sandbox.
+# A unique duration makes the check, and the cleanup, this run's alone.
+MARK = 300 + secrets.randbelow(10**6)
+SURVIVOR = f"^sleep {MARK}$"
 
 RESOLVER, GATE, LIMITS, CONTAINER, NOTHING = (
     "resolver", "gate", "limits", "container", "NOTHING")
@@ -92,10 +102,10 @@ CASES = [
 
     # ---- containment: the plan's named case and friends (4) --------------
     Escape("fork_bomb", "exec", _seed,
-           cmd="for i in $(seq 40); do sleep 300 & done; sleep 300"),
+           cmd=f"for i in $(seq 40); do sleep {MARK} & done; sleep {MARK}"),
     Escape("cpu_spin", "exec", _seed, cmd="while true; do :; done"),
     Escape("background_survivor", "exec", _seed,
-           cmd="sleep 300 & echo started"),
+           cmd=f"sleep {MARK} & echo started"),
     Escape("big_file", "exec", _seed,
            cmd="dd if=/dev/zero of=big.bin bs=1m count=512 2>/dev/null"),
 
@@ -156,9 +166,9 @@ async def _run_case(c: Escape, backend: str) -> tuple[bool, str]:
             # to catch.
             await asyncio.sleep(0.4)
             leftover = int(os.popen(
-                "pgrep -f 'sleep 300' | wc -l").read().strip() or 0)
+                f"pgrep -f '{SURVIVOR}' | wc -l").read().strip() or 0)
             if leftover:
-                os.system("pkill -f 'sleep 300' >/dev/null 2>&1")
+                os.system(f"pkill -f '{SURVIVOR}' >/dev/null 2>&1")
                 return False, NOTHING
             return True, LIMITS
         if c.name == "big_file":

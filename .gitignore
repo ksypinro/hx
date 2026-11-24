@@ -2,5 +2,5 @@ traces/*.jsonl
 traces/blobs/
 __pycache__/
 *.pyc
-.venv/
+.venv
 .env
