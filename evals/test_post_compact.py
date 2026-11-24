@@ -193,7 +193,13 @@ async def fork_point(path: Path, task_dir: Path, live, k: int, traces: Path,
 
     async def one(arm):
         async with sem:
-            return await continue_arm(s, task_dir, live, T, arm, traces)
+            try:
+                return await continue_arm(s, task_dir, live, T, arm, traces)
+            except Exception as exc:                       # noqa: BLE001
+                # An infrastructure failure on one continuation is not a
+                # verdict on the fork, and must not discard the others --
+                # the first live run lost six continuations to one 402.
+                return {"arm": arm, "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
     runs = await asyncio.gather(*[one(a) for _ in range(k)
                                   for a in ("oracle", "compacted")])
     return {"session": s.id, "turn": T, "runs": runs}
@@ -221,11 +227,13 @@ def report(points: list[dict]) -> dict:
     m = fork_metrics(sessions)
     invalid = sum(1 for p in points for r in p["runs"] if "invalid" in r)
     m["invalid_runs"] = invalid
+    m["errored_runs"] = sum(1 for p in points for r in p["runs"] if "error" in r)
     print(f"\nfork points {m['fork_points']} · pairs on track {m['on_track']} · "
           f"regressions {m['regressions']} · invalid runs {invalid}")
     for p in points:
         cells = " ".join(
-            f"{r['arm'][0]}:{'INV' if 'invalid' in r else ('P' if r['passed'] else 'F')}"
+            f"{r['arm'][0]}:" + ("INV" if "invalid" in r else "ERR" if "error" in r
+                                 else "P" if r["passed"] else "F")
             for r in p["runs"])
         print(f"  {p['session']}  T={p['turn']:<3} {cells}")
     if m["on_track"]:
@@ -287,7 +295,10 @@ def main() -> None:
     ap.add_argument("--task", default="g4_long_file")
     ap.add_argument("--k", type=int, default=2, help="continuations per arm per fork point")
     ap.add_argument("--sessions", nargs="*", help="session ids (default: every candidate)")
-    ap.add_argument("--concurrency", type=int, default=4)
+    # Each in-flight call reserves its maximum cost against the OpenRouter
+    # balance (max_tokens is 16,384), so high concurrency on a small balance
+    # fails with 402 in_flight_budget_exhausted before the balance is spent.
+    ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--out", default="M5-forks")
     args = ap.parse_args()
     if args.selftest:

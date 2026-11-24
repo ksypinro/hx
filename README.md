@@ -101,6 +101,130 @@ evals/
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
 
+## Definition of done for M5
+
+Model: `~deepseek/deepseek-flash-latest`, pinned to Wafer, resolving to
+`deepseek/deepseek-v4.1-flash-1017` (a few calls in `M5` and `M5-oracle`
+report the undated `deepseek/deepseek-v4.1-flash`; both ids are recorded).
+Every arm: harness `89b9e01`, 5 seeds, `max_tokens` 16,384. Tutorial:
+[`m5-compaction.html`](../walkThrough/m5-compaction.html).
+
+- [x] `compact.py` builds three strategies behind one interface, with a
+      protected region: recency + validated continuation summary + the
+      eviction digest as fallback. The opening is byte-identical after one
+      and after three compactions; the ledger is written by the harness from
+      `ToolResult`s; the cut property holds over 200 random histories
+      (`test_compact.py`, 23 tests, free)
+- [x] The trigger fires on the **projected** next request, and the
+      projection is validated: across 2,384 recorded DeepSeek turns it is
+      never more than **1.7% under**; over by more than 15% on 2 turns
+      (`test_estimator.py` -- see the deviation below). `context_budget` stops
+      the ablation arm 5/5; `ContextExceeded` gets exactly one eviction-only
+      compaction and one retry
+- [x] Every compaction is traced (`compaction`: before/after, `dropped_sha`,
+      `block_sha`, the summary, any fallback reason, its cost) and every turn
+      after one carries `since_compaction`; M4's miss attribution has a
+      `compaction` class
+- [x] Replay crosses a compaction: `g4_session` (2 compactions) replays
+      identically, and its new check is proved capable of failing -- a
+      changed budget and, separately, a blanked ledger each produce a
+      `compaction` divergence. G1/G2 still replay under their absent budget
+- [x] G4 is honest and passes: `check_verifier` ok; compaction off at the
+      same budget **0/5** (all `context_budget`); oracle with no budget
+      **4/5**; with compaction **4/5**. Shortcut probe: no passing M5 seed
+      scripted; 1 of the 4 passing oracle seeds did (below)
+- [ ] The loss is measured and reported with its interval -- **half**.
+      Completion loss **0%** (0.8 / 0.8) as a point estimate; token ratio
+      **0.36**; cost ratio **0.67**. `post_compact_regress` is **not
+      measured**: the paired-fork run ended on an OpenRouter 402 when the
+      account's $15 of credit ran out, with no pair complete. The fork
+      machine is built and tested (`test_post_compact.py --selftest`, and
+      live, six rebuilds re-executed 9-12 recorded turns of real tools
+      without a mismatch), and runs with
+      `HX_ROUTE_PROVIDER=Wafer python evals/test_post_compact.py --k 2`
+      once there is credit
+- [x] No regression, tested where it can fail: G1 and G2 **5/5** at the
+      default budget (no compaction fires, by design) and **5/5** under the
+      stress arm, every G1 seed compacting once and every G2 seed twice.
+      Security, prefix and replay gates green; same route and model family
+      as `M4.json`
+
+```
+escapes   20 attempts · host 20/20 · docker 20/20                     OK
+bypasses  30 attempts · 30 denied · 10/10 benign                       OK
+prefix    stable layers · tool schemas · 0 volatile                    OK
+replay    3 fixtures · 42 turns · 41 tool calls · 2 compactions        OK
+g1_single 5/5    g2_cross_file 5/5    g4_long_file 4/5
+```
+
+| G4 arm | budget | compaction | pass | turns | peak context | tokens | cost | stops |
+|---|---|---|---|---|---|---|---|---|
+| A `M5-nocompact` | 24,576 | off | 0/5 | 9.6 | 20.7-24.0k | 96k | $0.0026 | 5 × `context_budget` |
+| B `M5` | 24,576 | on | 4/5 | 80 | 18.6-19.6k | 1,023k | $0.0430 | 5 × `max_turns` |
+| C `M5-oracle` | none | off | 4/5 | 61 | 56.4-72.4k | 2,845k | $0.0644 | 4 × `end_turn`, 1 × `max_turns` |
+
+B's cost includes its summaries: 10.8 compactions a session, **0
+fallbacks** (every summary validated), `ledger_repeats` **0**, summaries
+$0.010 of the $0.043. `cache_hit` 0.77-0.85 against the oracle's 0.96-0.98.
+
+**What the arms say.** G4 needs compaction: without it every seed hits the
+ceiling before it has read the file. With it, the pass rate matches the
+oracle's. But compaction costs the agent its sense of being done: every
+passing B seed had made its last edit by turn 16-56 and then kept
+re-verifying until the 80-turn cap (`rereads_after` 27-40 per session),
+while 4 of 5 oracle seeds stopped on their own. That is M6's Stop hook's
+problem, and the ledger is where its "tests still red" will live.
+
+**Two predictions the walkthrough made, and what happened.** It predicted
+B would cost *more* than the oracle (compactions every 3-4 turns never
+reach break-even). B cost **0.67×** the oracle, because the oracle's
+context grew to 56-72k -- nearly 4× B's peak -- and it paid for that on
+every turn despite a 97% cache hit rate. It also predicted a full cache
+miss after every compaction: **23 of 54** were; on the rest the next
+request still read the system prompt and tools from cache.
+
+**Where the implementation departs from the walkthrough, and why.** Each
+was found by a live run and is in its commit message.
+
+- *The projection anchors on what is re-sent, not `output_tokens`.* Output
+  tokens include reasoning, which no adapter re-sends -- one turn
+  over-projected by 16.5%. `CHARS_PER_TOKEN` is **2.85**, not 3.0: without
+  reasoning padding the anchor, 3.0 under-estimated a bash table of numbers.
+- *The over-estimate bound is a rate.* "Never > 15% over" became "at most
+  0.1% of turns"; the under bound stays absolute. Recalibrating to absorb
+  two harmless outliers (reads of deeply indented code) would push the
+  dangerous side toward its limit.
+- *A truncated reply is not `end_turn`.* A harness bug since M0, found by
+  the first oracle arm: 4 of 5 seeds spent all 4,096 output tokens
+  reasoning, returned nothing, and were scored as finished with zero
+  edits. Now: one nudge, and `output_limit` after three in a row.
+- *`max_tokens` is 16,384* (`HX_MAX_TOKENS`). With the truncation fix the
+  oracle still stopped on `output_limit`: at ~34k tokens of context the
+  model truncated on 11 turns across both seeds measured, against once in
+  ~400 turns under the budget.
+- *The stress arm forces compaction at fixed turns* (`force_turns`). The
+  walkthrough's token budgets thrashed on G1 -- compactions per seed
+  [3, 11, 0, 0, 0] -- because the fixed head (1,852 tokens) plus the block
+  is ~95% of G1's peak. No token budget can force exactly one compaction on
+  a task that small; the token trigger is G4's to test.
+- *G4's docstrings spell numbers and caps three ways*, after the first
+  oracle seed to pass did so by parsing the docstrings into specs and
+  fuzzing every handler. It still happens: 2 of 5 oracle seeds (1 passing)
+  and 1 of 5 M5 seeds (failing) scripted before their first edit
+  (`evals/loss.py` reports it per arm).
+- *Forks need no `resume=` seam.* A model that is recorded before T and
+  live from T rebuilds the ledger, facts and read-before-edit state by the
+  same code that built them. M8's handoff still needs `resume=`.
+
+Snapshots record `89b9e01-dirty`: no tracked file differed; the untracked
+files were a `traces/aside/` directory and the snapshot JSONs that
+earlier-finishing arms wrote while others ran. The fixture was recorded
+clean, at `84387ae`.
+
+**Spend.** About $1.45 of OpenRouter credit on the day, across the probes,
+three rounds of arms (two invalidated by the fixes above), the fixture,
+and the interrupted forks. The account is now out of credit.
+
 ## Definition of done for M4
 
 Model: `~deepseek/deepseek-flash-latest`, which resolved to
