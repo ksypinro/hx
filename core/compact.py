@@ -69,31 +69,48 @@ class Budget:
 # ---------- projection ------------------------------------------------------
 
 # Measured on deepseek-v4.1-flash (M5 walkthrough, section 04): read_file
-# output 3.42 chars per token, Python 3.71, prose 5.04. 3.0 is deliberately
-# conservative: over-estimating compacts a turn early; under-estimating sends
-# a request over budget. Recorded in session_start, because the ratio is
+# output 3.42 chars per token, Python 3.71, prose 5.04 -- and, found by
+# evals/test_estimator.py on the first live G4 runs, 2.5 for a bash table
+# of numbers. The walkthrough's 3.0 under-estimated that table by 2.5% once
+# reasoning stopped padding the anchor (see reply_size). 2.85 is the largest
+# value that keeps every recorded turn inside [-2%, +15%]: 180 turns, -1.6%
+# to +13.1%. Over-estimating compacts a turn early; under-estimating sends a
+# request over budget. Recorded in session_start, because the ratio is
 # model-specific and a change to it moves every compaction.
-CHARS_PER_TOKEN = 3.0
+CHARS_PER_TOKEN = 2.85
 MSG_OVERHEAD = 16          # role markers and framing per message, rounded up
+CALL_OVERHEAD = 16         # id, type and name around each tool call's args
 
 
 def estimate(text: str) -> int:
     return math.ceil(len(text) / CHARS_PER_TOKEN) + MSG_OVERHEAD
 
 
-def project(last: Usage | None, appended: list[str], *, cold: int = 0) -> int:
+def reply_size(turn) -> int:
+    """What a reply costs when it is SENT BACK as an assistant message.
+
+    Not usage.output_tokens, which the walkthrough used: that counts
+    reasoning tokens, and no adapter re-sends reasoning. On the first live
+    G4 run that alone over-projected by up to 16.5% -- a 1,805-token reply
+    whose visible part was a 65-character tool call.
+    """
+    return (estimate(turn.text + "".join(c.raw_args for c in turn.tool_calls))
+            + CALL_OVERHEAD * len(turn.tool_calls))
+
+
+def project(last: Usage | None, appended: list[str], *, reply: int = 0,
+            cold: int = 0) -> int:
     """Input tokens of the NEXT request: an exact anchor plus an estimated delta.
 
-    `last` is the previous reply's usage. Its input_tokens is what the
-    provider counted for the last request; its output_tokens is the reply,
-    which goes back in as an assistant message. `appended` holds the tool
-    outputs added since. Anchoring bounds the estimator's error by the size
-    of the NEW content, not the whole context.
+    `last` is the previous reply's usage; its input_tokens is exactly what
+    the provider counted for the last request. `reply` is reply_size() of
+    that reply, and `appended` holds the tool outputs added since. Anchoring
+    bounds the estimator's error by the size of the NEW content, not the
+    whole context.
     """
     if last is None or not last.input_tokens:
-        return cold + sum(estimate(t) for t in appended)
-    return (last.input_tokens + last.output_tokens + MSG_OVERHEAD
-            + sum(estimate(t) for t in appended))
+        return cold + reply + sum(estimate(t) for t in appended)
+    return last.input_tokens + reply + sum(estimate(t) for t in appended)
 
 
 def clamp(output: str, budget: "Budget") -> str | None:

@@ -20,8 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.compact import clamp, Budget, project          # noqa: E402
-from core.protocol import Usage                          # noqa: E402
+from core.compact import clamp, Budget, project, reply_size   # noqa: E402
+from core.protocol import ToolCall, Turn, Usage               # noqa: E402
 from core.trace import read                              # noqa: E402
 
 CALIBRATED = "deepseek/deepseek-v4.1-flash"
@@ -47,8 +47,12 @@ def errors(path: Path) -> tuple[str, list[float]]:
         prev = by_turn.get(t - 1)
         if prev is None or t in compacted or not e.get("input_tokens"):
             continue
+        sent = Turn(text=s.text(prev.get("text", "")),
+                    tool_calls=tuple(ToolCall(c["id"], c["name"], c["args"],
+                                              c.get("raw_args", ""))
+                                     for c in prev.get("tool_calls", [])))
         p = project(Usage(prev["input_tokens"], prev["output_tokens"]),
-                    outs.get(t - 1, []))
+                    outs.get(t - 1, []), reply=reply_size(sent))
         errs.append((p - e["input_tokens"]) / e["input_tokens"])
     return model or "?", errs
 

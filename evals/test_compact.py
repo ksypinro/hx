@@ -194,6 +194,14 @@ def test_projection_not_current_size_triggers():
     assert comp[0]["trigger"] == "projected"
 
 
+def test_projection_ignores_reasoning_tokens():
+    """usage.output_tokens counts reasoning, which is never re-sent. Found
+    live: a 1,805-token reply whose visible part was one short tool call."""
+    reply = says("", call("x", "bash", cmd="python3 sim.py"))
+    p = C.project(Usage(10_000, 1_805), [], reply=C.reply_size(reply))
+    assert 10_000 < p < 10_100, p
+
+
 # ---------- 4. the cut reaches low water ------------------------------------
 
 def test_next_request_fits_under_low_water_after_compaction():

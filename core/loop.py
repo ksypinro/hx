@@ -20,7 +20,7 @@ from typing import Awaitable, Callable
 
 from . import config, memory, policy, sandbox, tools
 from .compact import (CHARS_PER_TOKEN, Budget, Facts, Ledger, NothingToCompact,
-                      Summarizer, clamp, compact, project)
+                      Summarizer, clamp, compact, project, reply_size)
 from .context import ContextConfig, Env, assemble
 from .model import ContextExceeded, ModelError
 from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
@@ -128,6 +128,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     spec_json = [asdict(t) for t in tools.SPECS]
 
     last = None              # the anchor: the previous reply's reported usage
+    last_reply = 0           # ...and that reply's size as it will be re-sent
     appended: list[str] = []  # what was added to the history since that reply
     since: int | None = None  # turns since the last compaction; None = never
     n_compactions = 0
@@ -163,7 +164,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         # at which the history is a sequence of complete exchanges. Turn 1
         # has no anchor and nothing to compact.
         if budget.tokens and last is not None:
-            projected = project(last, appended)
+            projected = project(last, appended, reply=last_reply)
             if budget.enabled and projected > budget.high_water:
                 try:
                     ev = await do_compact(assemble(state, env, cfg), "projected",
@@ -214,7 +215,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                            error=str(exc.cause)[:300])
                 try:
                     await do_compact(assembled, "context_length",
-                                     projected=project(last, appended),
+                                     projected=project(last, appended,
+                                                       reply=last_reply),
                                      force_eviction=True)
                 except NothingToCompact:
                     raise exc from None
@@ -268,7 +270,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         )
 
         state["history"].append(AssistantStep(reply))
-        last, appended = reply.usage, []
+        last, last_reply, appended = reply.usage, reply_size(reply), []
         if since is not None:
             since += 1
 
