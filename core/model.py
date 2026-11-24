@@ -94,6 +94,7 @@ class Retrying:
                  max_attempts: int = 5, sleep=asyncio.sleep, rng=random.random):
         self.inner = inner
         self.name = inner.name
+        self.max_tokens = getattr(inner, "max_tokens", None)
         self.budget_s, self.max_attempts = budget_s, max_attempts
         self._sleep, self._rng = sleep, rng
 
@@ -133,8 +134,9 @@ class Retrying:
 
 
 def build(provider: str | None = None, model: str | None = None,
-          max_tokens: int = 4096) -> ModelClient:
+          max_tokens: int | None = None) -> ModelClient:
     provider = (provider or config.PROVIDER).strip().lower()
+    max_tokens = max_tokens or config.MAX_TOKENS
     model = model or config.MODEL
     key = config.require_key(provider)
 

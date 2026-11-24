@@ -127,6 +127,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                route_provider=config.ROUTE_PROVIDER or None,
                unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None,
                budget=budget.to_json(), chars_per_token=CHARS_PER_TOKEN,
+               max_tokens=getattr(model, "max_tokens", None),
                fork_of=fork_of)
 
     stop_reason = "max_turns"

@@ -461,6 +461,7 @@ def main() -> None:
     model = build(args.provider, args.model)
     cur = asyncio.run(collect(args.seeds, model, args.provider, arm, only))
     cur["arm"] = asdict(arm)
+    cur["max_tokens"] = getattr(model, "max_tokens", None)
     runs_all = cur.pop("_runs")          # per-seed detail stays out of the snapshot
     cur["probes"]["replay_ok"] = 1.0
     # Record what produced these numbers -- a snapshot without the model id
