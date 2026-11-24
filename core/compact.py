@@ -46,6 +46,9 @@ class Budget:
     high: float = 0.80              # compact when the NEXT request would cross this
     low: float = 0.45               # ...and compact until it fits under this
     enabled: bool = True            # False = the ablation arm: never compact
+    # The stress arm: compact at these turns regardless of size (trigger
+    # "forced"). Empty everywhere else.
+    force_turns: tuple[int, ...] = ()
 
     @property
     def high_water(self) -> int:
@@ -56,14 +59,21 @@ class Budget:
         return int(self.tokens * self.low)
 
     def to_json(self) -> dict:
-        return {"tokens": self.tokens, "high": self.high, "low": self.low,
-                "enabled": self.enabled}
+        d = {"tokens": self.tokens, "high": self.high, "low": self.low,
+             "enabled": self.enabled}
+        if self.force_turns:
+            d["force_turns"] = list(self.force_turns)
+        return d
 
     @classmethod
     def from_json(cls, d: dict | None) -> "Budget":
         """A trace with no budget predates M5 and never compacted, so it
         replays unbounded -- never under today's default."""
-        return cls(**d) if d else cls(tokens=None)
+        if not d:
+            return cls(tokens=None)
+        d = dict(d)
+        d["force_turns"] = tuple(d.get("force_turns") or ())
+        return cls(**d)
 
 
 # ---------- projection ------------------------------------------------------

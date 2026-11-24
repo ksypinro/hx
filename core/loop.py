@@ -42,6 +42,13 @@ ToolRunner = Callable[[ToolCall, Path], Awaitable[ToolResult]]
 
 MAX_TURNS = 25
 
+# M5. A reply that hit max_tokens before calling a tool or answering.
+MAX_TRUNCATED = 2
+TRUNCATED_NUDGE = ("Your last reply reached the output limit before you called a "
+                   "tool or gave an answer, so nothing happened. Do not work out "
+                   "the whole task in one reply. Take the next single step now: "
+                   "one tool call, or a short final answer.")
+
 SYSTEM = """You are a coding agent working inside a task workspace.
 
 Your tools are read_file, edit_file, write_file, grep, list_dir, and bash.
@@ -123,6 +130,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                fork_of=fork_of)
 
     stop_reason = "max_turns"
+    truncated_in_a_row = 0
     turn = 0
     tok_in = tok_out = 0
     spec_json = [asdict(t) for t in tools.SPECS]
@@ -163,6 +171,18 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         # turn is appended and no call is in flight, which is the only point
         # at which the history is a sequence of complete exchanges. Turn 1
         # has no anchor and nothing to compact.
+        if (budget.force_turns and turn in budget.force_turns
+                and budget.enabled and last is not None):
+            # The stress arm (M5): compact at a fixed turn, whatever the
+            # size. The token trigger cannot force exactly one compaction on
+            # a task whose fixed head is most of its peak context.
+            try:
+                ev = await do_compact(assemble(state, env, cfg), "forced",
+                                      projected=project(last, appended,
+                                                        reply=last_reply))
+                since = 0
+            except NothingToCompact:
+                pass
         if budget.tokens and last is not None:
             projected = project(last, appended, reply=last_reply)
             if budget.enabled and projected > budget.high_water:
@@ -275,8 +295,27 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
             since += 1
 
         if not reply.tool_calls:
+            if reply.finish_reason == "length":
+                # M5, found by G4's oracle arm: a reply cut off at max_tokens
+                # with no tool call is NOT a finished session. Four of five
+                # seeds spent the whole 4,096-token allowance reasoning over
+                # a 30k-token file, returned nothing, and were scored as
+                # end_turn with zero edits. Say what happened and ask for one
+                # step; twice in a row, stop and say why.
+                truncated_in_a_row += 1
+                trace.emit("reply_truncated", turn=turn,
+                           output_tokens=reply.usage.output_tokens,
+                           text_chars=len(reply.text),
+                           in_a_row=truncated_in_a_row)
+                if truncated_in_a_row > MAX_TRUNCATED:
+                    stop_reason = "output_limit"
+                    break
+                state["history"].append(UserStep(TRUNCATED_NUDGE))
+                appended.append(TRUNCATED_NUDGE)
+                continue
             stop_reason = "end_turn"
             break
+        truncated_in_a_row = 0
 
         for call in reply.tool_calls:
             trace.emit("tool_call_start", turn=turn, id=call.id,

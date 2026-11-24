@@ -167,7 +167,7 @@ class Arm:
             st = cfg.get("stress")
             if not st:
                 raise SystemExit(f"{task_dir.name} has no stress budget in task.json")
-            return Budget(**st, enabled=self.compact), max_turns
+            return Budget.from_json({**st, "enabled": self.compact}), max_turns
         if self.budget == "none":
             return Budget(tokens=None, enabled=False), max_turns
         tokens = (int(self.budget) if self.budget != "task"

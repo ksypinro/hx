@@ -3,9 +3,13 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M1 — traces you can replay.**
+**Currently at: M5 — compaction.**
 Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
-[`M1`](../walkThrough/m1-replayable-traces.html)
+[`M1`](../walkThrough/m1-replayable-traces.html) ·
+[`M2`](../walkThrough/m2-tool-layer.html) ·
+[`M3`](../walkThrough/m3-sandbox-policy.html) ·
+[`M4`](../walkThrough/m4-context-caching.html) ·
+[`M5`](../walkThrough/m5-compaction.html)
 
 ---
 
@@ -17,12 +21,26 @@ Everything goes through one front door:
 ./hx eval --milestone M1 --seeds 5 --compare M0
 ```
 
-No key needed for either test suite — the replay fixture is committed:
+No key needed for the free suite — the replay fixtures are committed:
 
 ```bash
 source .venv/bin/activate
-python evals/test_smoke.py         # loop, adapters, trace layer   ~200ms
-python evals/test_replay.py        # replay + 3 negative controls  ~1s
+python evals/test_smoke.py                 # loop, adapters, trace layer
+python evals/test_replay.py                # replay + negative controls
+python evals/test_assemble_determinism.py  # M4 prefix property, M5 across a compaction
+python evals/test_compact.py               # M5: cut property, ledger, fallbacks, ceiling
+python evals/test_estimator.py             # M5: projection vs every recorded request
+python evals/test_post_compact.py --selftest   # M5: the fork machine, on a FakeModel
+```
+
+M5's arms (same route, same model, one variable each):
+
+```bash
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5 --compare M4
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5-nocompact --compact off --tasks g4_long_file
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5-oracle --budget none --compact off --tasks g4_long_file
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5-stress --stress --tasks g1_single,g2_cross_file --compare M5
+HX_ROUTE_PROVIDER=Wafer python evals/test_post_compact.py --k 2     # live paired forks
 ```
 
 Reading traces:
@@ -44,12 +62,11 @@ cp -r gym/g1_single/workspace /tmp/g1-scratch
   --model claude-sonnet-4-5 --compare M1
 ```
 
-> **Safety.** There is still no sandbox and no policy gate — those arrive at
-> M3. `run_bash` executes whatever the model emits, as you, on this machine;
-> sessions have already been observed running `cd /tmp && …`, outside the
-> workspace they were given. Watch every session, or run inside a container.
-> `hx replay` is the exception: it never executes a tool, so replaying a
-> hostile trace is safe.
+> **Safety.** Since M3 every tool call passes the policy gate and a sandbox
+> (`HX_SANDBOX=docker` for real network isolation). `hx replay` never
+> executes a tool, so replaying a hostile trace is safe. Forks
+> (`test_post_compact.py`) DO re-execute recorded calls, through the same
+> gate and sandbox -- run them only on traces the harness produced.
 
 > **On battery, use `caffeinate -i`.** A sleeping Mac suspends a run
 > mid-session. Nothing breaks — `latency_ms` comes from `perf_counter`, which
@@ -65,13 +82,17 @@ hx / hx.py       the front door: run | eval | replay | trace show/stats/diff
 core/
   trace.py       versioned JSONL + content store + redaction at write time
   replay.py      re-run a session with the model and the world stubbed
-  tools.py       exactly one tool: run_bash
+  tools/         six tools, structured ToolResults (M2)
+  policy.py · sandbox.py   the gate and the box (M3)
+  context.py     assemble(): pure, layered for the cache (M4)
+  compact.py     budget, projection, ledger, facts, cut, summariser (M5)
   config.py      the only place that reads the environment
   protocol.py    neutral types + the ModelClient Protocol
   providers.py   one adapter per API dialect
   model.py       the factory that picks one
   loop.py        the spine — no provider names anywhere in it
-gym/g1_single/   the benchmark: task, workspace, grader, oracle
+gym/            g1_single, g2_cross_file, g4_long_file (M5): task, workspace,
+                grader, oracle, optional task.json (budget, max_turns, stress)
 evals/
   run.py         the dashboard: replay gate first, then the Gym
   metrics.py     derived metrics, extracted from traces and nothing else

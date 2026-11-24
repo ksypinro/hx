@@ -67,32 +67,60 @@ def dollars(cents: int) -> str:
     return f"${cents // 100:,}.{cents % 100:02d}"
 
 
+WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
+
+
+def pct_text(n: int) -> str:
+    """'3%', '3 percent' or 'three percent' -- a number a regex must
+    handle in three spellings, and that a reader handles without noticing."""
+    return R.choice([f"{n}%", f"{n} percent", f"{WORDS[n]} percent"])
+
+
+def cap_text(cents: int) -> str:
+    """'$500.00', '500 dollars' or '50,000 cents'."""
+    return R.choice([dollars(cents), f"{cents // 100:,} dollars", f"{cents:,} cents"])
+
+
 PHRASINGS = {
-    "fee": ["Charges a {n}% fee on fee lines.",
-            "Fee lines carry a {n} percent surcharge.",
-            "Each fee line is marked up by {n}%.",
-            "A surcharge of {n}% applies to every line of kind 'fee'."],
+    "fee": ["Charges a {n} fee on fee lines.",
+            "Fee lines carry a {n} surcharge.",
+            "Each fee line is marked up by {n}.",
+            "A surcharge of {n} applies to every line of kind 'fee'.",
+            "On top of each fee line, add {n} of its amount.",
+            "Fee lines are billed at face value plus {n}."],
     "fee0": ["Fee lines pass through at face value, with no surcharge.",
              "No surcharge is applied to fee lines.",
-             "Fee lines are charged at 0%: they count at face value."],
+             "Fee lines count at face value: nothing is added to them.",
+             "Fee lines are not marked up."],
     "reverse": ["Refund lines are subtracted from the total.",
                 "Refunds reduce the payout.",
-                "Lines of kind 'refund' count against the total."],
+                "Lines of kind 'refund' count against the total.",
+                "Every refund is taken back out of the payout.",
+                "A refund line lowers the total by its amount."],
     "ignore": ["Refund lines are ignored here; refunds settle through a separate flow.",
                "Refunds do not affect this payout.",
-               "Lines of kind 'refund' are skipped."],
+               "Lines of kind 'refund' are skipped.",
+               "Refunds are handled elsewhere and play no part in this total.",
+               "This handler leaves refund lines out entirely."],
     "half_up": ["The total is rounded half-up to whole cents, once, at the end.",
                 "Round the final total to the nearest cent, ties away from zero.",
-                "Rounding happens once, on the final total: nearest cent, halves away from zero."],
+                "Rounding happens once, on the final total: nearest cent, halves away from zero.",
+                "Only the finished total is rounded, to the closest cent; an exact half goes away from zero.",
+                "Sub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero)."],
     "down": ["The total is truncated to whole cents (toward zero), once, at the end.",
              "Fractions of a cent are dropped from the final total, toward zero.",
-             "Rounding happens once, on the final total, toward zero."],
+             "Rounding happens once, on the final total, toward zero.",
+             "Sub-cent amounts are carried through and cut off when the total is final, never rounded up.",
+             "Only the finished total is rounded, and always toward zero."],
     "cap": ["Payouts above {c} are capped at {c}.",
             "The payout never exceeds {c}.",
-            "Anything over {c} is held back; the payout is limited to {c}."],
+            "Anything over {c} is held back; the payout is limited to {c}.",
+            "The most this event can pay out is {c}.",
+            "Payout ceiling: {c}."],
     "nocap": ["Payouts are not capped.",
               "There is no payout cap for this event.",
-              "No upper limit applies to the payout."],
+              "No upper limit applies to the payout.",
+              "The payout is uncapped."],
 }
 
 FILLER = ["# Lines arrive in ledger order; amounts are integer cents.",
@@ -105,11 +133,11 @@ FILLER = ["# Lines arrive in ledger order; amounts are integer cents.",
 
 
 def docstring(name: str, rule: Rule) -> list[str]:
-    fee = (R.choice(PHRASINGS["fee"]).format(n=rule.fee_pct) if rule.fee_pct
-           else R.choice(PHRASINGS["fee0"]))
+    fee = (R.choice(PHRASINGS["fee"]).format(n=pct_text(rule.fee_pct))
+           if rule.fee_pct else R.choice(PHRASINGS["fee0"]))
     ref = R.choice(PHRASINGS[rule.refunds])
     rnd = R.choice(PHRASINGS[rule.rounding])
-    cap = (R.choice(PHRASINGS["cap"]).format(c=dollars(rule.cap)) if rule.cap
+    cap = (R.choice(PHRASINGS["cap"]).format(c=cap_text(rule.cap)) if rule.cap
            else R.choice(PHRASINGS["nocap"]))
     parts = [fee, ref, rnd, cap]
     R.shuffle(parts)

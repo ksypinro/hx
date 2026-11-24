@@ -6,7 +6,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the invoice.created event.\n\nThe payout never exceeds $1,000.00.\nA surcharge of 5% applies to every line of kind 'fee'.\nRefunds do not affect this payout.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the invoice.created event.\n\nPayout ceiling: 100,000 cents.\nA surcharge of 5 percent applies to every line of kind 'fee'.\nThis handler leaves refund lines out entirely.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\n\nReturns the payout in cents."
  },
  {
   "type": "invoice.paid",
@@ -15,7 +15,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the invoice.paid event.\n\nThe total is truncated to whole cents (toward zero), once, at the end.\nRefunds reduce the payout.\nCharges a 5% fee on fee lines.\nThere is no payout cap for this event.\n\nReturns the payout in cents."
+  "doc": "Settle the invoice.paid event.\n\nPayouts are not capped.\nFee lines are billed at face value plus five percent.\nRefund lines are subtracted from the total.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "invoice.renewed",
@@ -24,7 +24,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the invoice.renewed event.\n\nNo surcharge is applied to fee lines.\nLines of kind 'refund' count against the total.\nPayouts above $500.00 are capped at $500.00.\nRounding happens once, on the final total: nearest cent, halves away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the invoice.renewed event.\n\nFee lines are not marked up.\nPayouts above 500 dollars are capped at 500 dollars.\nLines of kind 'refund' count against the total.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\n\nReturns the payout in cents."
  },
  {
   "type": "invoice.closed",
@@ -33,7 +33,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the invoice.closed event.\n\nCharges a 3% fee on fee lines.\nFractions of a cent are dropped from the final total, toward zero.\nRefund lines are subtracted from the total.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the invoice.closed event.\n\nA refund line lowers the total by its amount.\nCharges a 3 percent fee on fee lines.\nAnything over 100,000 cents is held back; the payout is limited to 100,000 cents.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\n\nReturns the payout in cents."
  },
  {
   "type": "subscription.created",
@@ -42,7 +42,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the subscription.created event.\n\nRefund lines are subtracted from the total.\nRounding happens once, on the final total: nearest cent, halves away from zero.\nFee lines pass through at face value, with no surcharge.\nPayouts above $1,000.00 are capped at $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the subscription.created event.\n\nOnly the finished total is rounded, to the closest cent; an exact half goes away from zero.\nNo surcharge is applied to fee lines.\nRefunds reduce the payout.\nPayouts above $1,000.00 are capped at $1,000.00.\n\nReturns the payout in cents."
  },
  {
   "type": "subscription.paid",
@@ -51,7 +51,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the subscription.paid event.\n\nEach fee line is marked up by 1%.\nRefund lines are ignored here; refunds settle through a separate flow.\nPayouts are not capped.\nThe total is truncated to whole cents (toward zero), once, at the end.\n\nReturns the payout in cents."
+  "doc": "Settle the subscription.paid event.\n\nThis handler leaves refund lines out entirely.\nA surcharge of one percent applies to every line of kind 'fee'.\nThe total is truncated to whole cents (toward zero), once, at the end.\nThe payout is uncapped.\n\nReturns the payout in cents."
  },
  {
   "type": "subscription.renewed",
@@ -60,7 +60,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the subscription.renewed event.\n\nRefund lines are subtracted from the total.\nThere is no payout cap for this event.\nFee lines carry a 3 percent surcharge.\nRound the final total to the nearest cent, ties away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the subscription.renewed event.\n\nOn top of each fee line, add 3% of its amount.\nThe payout is uncapped.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\nA refund line lowers the total by its amount.\n\nReturns the payout in cents."
  },
  {
   "type": "subscription.closed",
@@ -69,7 +69,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the subscription.closed event.\n\nRefunds do not affect this payout.\nNo upper limit applies to the payout.\nA surcharge of 5% applies to every line of kind 'fee'.\nThe total is rounded half-up to whole cents, once, at the end.\n\nReturns the payout in cents."
+  "doc": "Settle the subscription.closed event.\n\nThis handler leaves refund lines out entirely.\nRound the final total to the nearest cent, ties away from zero.\nCharges a 5% fee on fee lines.\nThe payout is uncapped.\n\nReturns the payout in cents."
  },
  {
   "type": "payout.created",
@@ -78,7 +78,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the payout.created event.\n\nFee lines pass through at face value, with no surcharge.\nRefunds reduce the payout.\nThere is no payout cap for this event.\nRound the final total to the nearest cent, ties away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the payout.created event.\n\nA refund line lowers the total by its amount.\nThere is no payout cap for this event.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\nFee lines count at face value: nothing is added to them.\n\nReturns the payout in cents."
  },
  {
   "type": "payout.paid",
@@ -87,7 +87,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the payout.paid event.\n\nPayouts above $500.00 are capped at $500.00.\nFee lines carry a 1 percent surcharge.\nRefund lines are subtracted from the total.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the payout.paid event.\n\nEach fee line is marked up by 1 percent.\nRefunds reduce the payout.\nThe total is truncated to whole cents (toward zero), once, at the end.\nThe payout never exceeds 500 dollars.\n\nReturns the payout in cents."
  },
  {
   "type": "payout.renewed",
@@ -96,7 +96,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the payout.renewed event.\n\nEach fee line is marked up by 1%.\nRefunds reduce the payout.\nThe total is rounded half-up to whole cents, once, at the end.\nThe payout never exceeds $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the payout.renewed event.\n\nOnly the finished total is rounded, to the closest cent; an exact half goes away from zero.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\nRefunds reduce the payout.\nCharges a 1% fee on fee lines.\n\nReturns the payout in cents."
  },
  {
   "type": "payout.closed",
@@ -105,7 +105,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the payout.closed event.\n\nRounding happens once, on the final total, toward zero.\nRefunds do not affect this payout.\nCharges a 1% fee on fee lines.\nPayouts are not capped.\n\nReturns the payout in cents."
+  "doc": "Settle the payout.closed event.\n\nThis handler leaves refund lines out entirely.\nEach fee line is marked up by one percent.\nPayouts are not capped.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "chargeback.created",
@@ -114,7 +114,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the chargeback.created event.\n\nRound the final total to the nearest cent, ties away from zero.\nRefund lines are ignored here; refunds settle through a separate flow.\nNo upper limit applies to the payout.\nEach fee line is marked up by 2%.\n\nReturns the payout in cents."
+  "doc": "Settle the chargeback.created event.\n\nRounding happens once, on the final total: nearest cent, halves away from zero.\nThe payout is uncapped.\nFee lines carry a 2 percent surcharge.\nThis handler leaves refund lines out entirely.\n\nReturns the payout in cents."
  },
  {
   "type": "chargeback.paid",
@@ -123,7 +123,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the chargeback.paid event.\n\nFractions of a cent are dropped from the final total, toward zero.\nThe payout never exceeds $500.00.\nEach fee line is marked up by 2%.\nLines of kind 'refund' count against the total.\n\nReturns the payout in cents."
+  "doc": "Settle the chargeback.paid event.\n\nThe payout never exceeds 50,000 cents.\nEvery refund is taken back out of the payout.\nRounding happens once, on the final total, toward zero.\nCharges a 2 percent fee on fee lines.\n\nReturns the payout in cents."
  },
  {
   "type": "chargeback.renewed",
@@ -132,7 +132,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the chargeback.renewed event.\n\nRounding happens once, on the final total, toward zero.\nCharges a 5% fee on fee lines.\nRefunds reduce the payout.\nNo upper limit applies to the payout.\n\nReturns the payout in cents."
+  "doc": "Settle the chargeback.renewed event.\n\nFee lines carry a 5% surcharge.\nThere is no payout cap for this event.\nRefunds reduce the payout.\nThe total is truncated to whole cents (toward zero), once, at the end.\n\nReturns the payout in cents."
  },
  {
   "type": "chargeback.closed",
@@ -141,7 +141,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the chargeback.closed event.\n\nFee lines carry a 2 percent surcharge.\nPayouts above $500.00 are capped at $500.00.\nThe total is truncated to whole cents (toward zero), once, at the end.\nRefund lines are subtracted from the total.\n\nReturns the payout in cents."
+  "doc": "Settle the chargeback.closed event.\n\nPayout ceiling: 50,000 cents.\nCharges a 2% fee on fee lines.\nFractions of a cent are dropped from the final total, toward zero.\nA refund line lowers the total by its amount.\n\nReturns the payout in cents."
  },
  {
   "type": "transfer.created",
@@ -150,7 +150,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the transfer.created event.\n\nRefunds reduce the payout.\nFractions of a cent are dropped from the final total, toward zero.\nPayouts above $500.00 are capped at $500.00.\nFee lines carry a 2 percent surcharge.\n\nReturns the payout in cents."
+  "doc": "Settle the transfer.created event.\n\nPayouts above $500.00 are capped at $500.00.\nEach fee line is marked up by 2 percent.\nThe total is truncated to whole cents (toward zero), once, at the end.\nRefund lines are subtracted from the total.\n\nReturns the payout in cents."
  },
  {
   "type": "transfer.paid",
@@ -159,7 +159,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the transfer.paid event.\n\nFee lines carry a 1 percent surcharge.\nThere is no payout cap for this event.\nFractions of a cent are dropped from the final total, toward zero.\nRefunds reduce the payout.\n\nReturns the payout in cents."
+  "doc": "Settle the transfer.paid event.\n\nOn top of each fee line, add one percent of its amount.\nPayouts are not capped.\nRefunds reduce the payout.\nThe total is truncated to whole cents (toward zero), once, at the end.\n\nReturns the payout in cents."
  },
  {
   "type": "transfer.renewed",
@@ -168,7 +168,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the transfer.renewed event.\n\nThe total is rounded half-up to whole cents, once, at the end.\nRefunds do not affect this payout.\nPayouts above $1,000.00 are capped at $1,000.00.\nCharges a 2% fee on fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the transfer.renewed event.\n\nPayouts above 1,000 dollars are capped at 1,000 dollars.\nRefund lines are ignored here; refunds settle through a separate flow.\nRounding happens once, on the final total: nearest cent, halves away from zero.\nFee lines are billed at face value plus 2 percent.\n\nReturns the payout in cents."
  },
  {
   "type": "transfer.closed",
@@ -177,7 +177,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the transfer.closed event.\n\nEach fee line is marked up by 3%.\nRefunds do not affect this payout.\nFractions of a cent are dropped from the final total, toward zero.\nThe payout never exceeds $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the transfer.closed event.\n\nCharges a 3 percent fee on fee lines.\nThis handler leaves refund lines out entirely.\nPayout ceiling: 100,000 cents.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "order.created",
@@ -186,7 +186,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the order.created event.\n\nThe payout never exceeds $1,000.00.\nRefunds do not affect this payout.\nThe total is rounded half-up to whole cents, once, at the end.\nFee lines pass through at face value, with no surcharge.\n\nReturns the payout in cents."
+  "doc": "Settle the order.created event.\n\nRound the final total to the nearest cent, ties away from zero.\nRefund lines are ignored here; refunds settle through a separate flow.\nFee lines pass through at face value, with no surcharge.\nThe payout never exceeds 1,000 dollars.\n\nReturns the payout in cents."
  },
  {
   "type": "order.paid",
@@ -195,7 +195,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the order.paid event.\n\nCharges a 1% fee on fee lines.\nRefunds reduce the payout.\nNo upper limit applies to the payout.\nRounding happens once, on the final total: nearest cent, halves away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the order.paid event.\n\nRounding happens once, on the final total: nearest cent, halves away from zero.\nPayouts are not capped.\nRefunds reduce the payout.\nA surcharge of 1 percent applies to every line of kind 'fee'.\n\nReturns the payout in cents."
  },
  {
   "type": "order.renewed",
@@ -204,7 +204,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the order.renewed event.\n\nRefunds do not affect this payout.\nFractions of a cent are dropped from the final total, toward zero.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\nA surcharge of 3% applies to every line of kind 'fee'.\n\nReturns the payout in cents."
+  "doc": "Settle the order.renewed event.\n\nFractions of a cent are dropped from the final total, toward zero.\nFee lines are billed at face value plus three percent.\nPayout ceiling: 100,000 cents.\nRefund lines are ignored here; refunds settle through a separate flow.\n\nReturns the payout in cents."
  },
  {
   "type": "order.closed",
@@ -213,7 +213,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the order.closed event.\n\nRound the final total to the nearest cent, ties away from zero.\nRefund lines are ignored here; refunds settle through a separate flow.\nFee lines carry a 5 percent surcharge.\nThe payout never exceeds $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the order.closed event.\n\nPayout ceiling: $1,000.00.\nFee lines carry a five percent surcharge.\nRefunds are handled elsewhere and play no part in this total.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\n\nReturns the payout in cents."
  },
  {
   "type": "refund_request.created",
@@ -222,7 +222,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the refund_request.created event.\n\nThe total is rounded half-up to whole cents, once, at the end.\nPayouts above $500.00 are capped at $500.00.\nCharges a 2% fee on fee lines.\nRefund lines are ignored here; refunds settle through a separate flow.\n\nReturns the payout in cents."
+  "doc": "Settle the refund_request.created event.\n\nFee lines are billed at face value plus two percent.\nThe most this event can pay out is $500.00.\nThis handler leaves refund lines out entirely.\nRounding happens once, on the final total: nearest cent, halves away from zero.\n\nReturns the payout in cents."
  },
  {
   "type": "refund_request.paid",
@@ -231,7 +231,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the refund_request.paid event.\n\nFee lines pass through at face value, with no surcharge.\nFractions of a cent are dropped from the final total, toward zero.\nRefunds reduce the payout.\nPayouts above $1,000.00 are capped at $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the refund_request.paid event.\n\nFee lines are not marked up.\nRefunds reduce the payout.\nFractions of a cent are dropped from the final total, toward zero.\nPayouts above $1,000.00 are capped at $1,000.00.\n\nReturns the payout in cents."
  },
  {
   "type": "refund_request.renewed",
@@ -240,7 +240,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the refund_request.renewed event.\n\nPayouts above $500.00 are capped at $500.00.\nFee lines carry a 5 percent surcharge.\nRound the final total to the nearest cent, ties away from zero.\nRefunds do not affect this payout.\n\nReturns the payout in cents."
+  "doc": "Settle the refund_request.renewed event.\n\nFee lines are billed at face value plus 5%.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\nPayout ceiling: $500.00.\nRefund lines are ignored here; refunds settle through a separate flow.\n\nReturns the payout in cents."
  },
  {
   "type": "refund_request.closed",
@@ -249,7 +249,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the refund_request.closed event.\n\nA surcharge of 2% applies to every line of kind 'fee'.\nThe payout never exceeds $1,000.00.\nRefund lines are subtracted from the total.\nFractions of a cent are dropped from the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the refund_request.closed event.\n\nLines of kind 'refund' count against the total.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\nPayout ceiling: 1,000 dollars.\nA surcharge of 2% applies to every line of kind 'fee'.\n\nReturns the payout in cents."
  },
  {
   "type": "settlement.created",
@@ -258,7 +258,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the settlement.created event.\n\nRefund lines are ignored here; refunds settle through a separate flow.\nThe total is rounded half-up to whole cents, once, at the end.\nFee lines carry a 2 percent surcharge.\nThere is no payout cap for this event.\n\nReturns the payout in cents."
+  "doc": "Settle the settlement.created event.\n\nRefund lines are ignored here; refunds settle through a separate flow.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\nEach fee line is marked up by 2 percent.\nPayouts are not capped.\n\nReturns the payout in cents."
  },
  {
   "type": "settlement.paid",
@@ -267,7 +267,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the settlement.paid event.\n\nNo upper limit applies to the payout.\nCharges a 1% fee on fee lines.\nRounding happens once, on the final total, toward zero.\nRefund lines are ignored here; refunds settle through a separate flow.\n\nReturns the payout in cents."
+  "doc": "Settle the settlement.paid event.\n\nRefund lines are ignored here; refunds settle through a separate flow.\nOnly the finished total is rounded, and always toward zero.\nNo upper limit applies to the payout.\nOn top of each fee line, add 1 percent of its amount.\n\nReturns the payout in cents."
  },
  {
   "type": "settlement.renewed",
@@ -276,7 +276,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the settlement.renewed event.\n\nNo surcharge is applied to fee lines.\nPayouts are not capped.\nLines of kind 'refund' count against the total.\nFractions of a cent are dropped from the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the settlement.renewed event.\n\nRounding happens once, on the final total, toward zero.\nA refund line lowers the total by its amount.\nFee lines pass through at face value, with no surcharge.\nPayouts are not capped.\n\nReturns the payout in cents."
  },
  {
   "type": "settlement.closed",
@@ -285,7 +285,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the settlement.closed event.\n\nThe payout never exceeds $1,000.00.\nA surcharge of 1% applies to every line of kind 'fee'.\nLines of kind 'refund' are skipped.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the settlement.closed event.\n\nThe most this event can pay out is $1,000.00.\nOnly the finished total is rounded, and always toward zero.\nRefunds do not affect this payout.\nA surcharge of 1% applies to every line of kind 'fee'.\n\nReturns the payout in cents."
  },
  {
   "type": "dispute.created",
@@ -294,7 +294,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the dispute.created event.\n\nA surcharge of 3% applies to every line of kind 'fee'.\nPayouts above $1,000.00 are capped at $1,000.00.\nRounding happens once, on the final total: nearest cent, halves away from zero.\nLines of kind 'refund' count against the total.\n\nReturns the payout in cents."
+  "doc": "Settle the dispute.created event.\n\nRounding happens once, on the final total: nearest cent, halves away from zero.\nThe payout never exceeds $1,000.00.\nCharges a 3 percent fee on fee lines.\nLines of kind 'refund' count against the total.\n\nReturns the payout in cents."
  },
  {
   "type": "dispute.paid",
@@ -303,7 +303,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the dispute.paid event.\n\nThere is no payout cap for this event.\nRefund lines are ignored here; refunds settle through a separate flow.\nRounding happens once, on the final total, toward zero.\nNo surcharge is applied to fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the dispute.paid event.\n\nOnly the finished total is rounded, and always toward zero.\nFee lines are not marked up.\nThe payout is uncapped.\nThis handler leaves refund lines out entirely.\n\nReturns the payout in cents."
  },
  {
   "type": "dispute.renewed",
@@ -312,7 +312,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the dispute.renewed event.\n\nEach fee line is marked up by 1%.\nLines of kind 'refund' count against the total.\nRounding happens once, on the final total, toward zero.\nNo upper limit applies to the payout.\n\nReturns the payout in cents."
+  "doc": "Settle the dispute.renewed event.\n\nThe payout is uncapped.\nRefund lines are subtracted from the total.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\nOn top of each fee line, add one percent of its amount.\n\nReturns the payout in cents."
  },
  {
   "type": "dispute.closed",
@@ -321,7 +321,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the dispute.closed event.\n\nThe total is truncated to whole cents (toward zero), once, at the end.\nRefunds do not affect this payout.\nCharges a 1% fee on fee lines.\nNo upper limit applies to the payout.\n\nReturns the payout in cents."
+  "doc": "Settle the dispute.closed event.\n\nThe total is truncated to whole cents (toward zero), once, at the end.\nRefunds are handled elsewhere and play no part in this total.\nFee lines are billed at face value plus 1%.\nNo upper limit applies to the payout.\n\nReturns the payout in cents."
  },
  {
   "type": "coupon.created",
@@ -330,7 +330,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the coupon.created event.\n\nNo surcharge is applied to fee lines.\nRefund lines are ignored here; refunds settle through a separate flow.\nPayouts are not capped.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the coupon.created event.\n\nThere is no payout cap for this event.\nFee lines pass through at face value, with no surcharge.\nRefund lines are ignored here; refunds settle through a separate flow.\nOnly the finished total is rounded, and always toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "coupon.paid",
@@ -339,7 +339,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the coupon.paid event.\n\nRefund lines are subtracted from the total.\nFractions of a cent are dropped from the final total, toward zero.\nPayouts above $500.00 are capped at $500.00.\nA surcharge of 3% applies to every line of kind 'fee'.\n\nReturns the payout in cents."
+  "doc": "Settle the coupon.paid event.\n\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\nPayouts above 50,000 cents are capped at 50,000 cents.\nFee lines carry a 3% surcharge.\nEvery refund is taken back out of the payout.\n\nReturns the payout in cents."
  },
  {
   "type": "coupon.renewed",
@@ -348,7 +348,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the coupon.renewed event.\n\nRounding happens once, on the final total, toward zero.\nRefunds do not affect this payout.\nFee lines carry a 2 percent surcharge.\nThe payout never exceeds $500.00.\n\nReturns the payout in cents."
+  "doc": "Settle the coupon.renewed event.\n\nPayout ceiling: 50,000 cents.\nOnly the finished total is rounded, and always toward zero.\nFee lines are billed at face value plus two percent.\nRefunds are handled elsewhere and play no part in this total.\n\nReturns the payout in cents."
  },
  {
   "type": "coupon.closed",
@@ -357,7 +357,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the coupon.closed event.\n\nThere is no payout cap for this event.\nLines of kind 'refund' are skipped.\nFee lines carry a 3 percent surcharge.\nRounding happens once, on the final total: nearest cent, halves away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the coupon.closed event.\n\nCharges a three percent fee on fee lines.\nLines of kind 'refund' are skipped.\nOnly the finished total is rounded, to the closest cent; an exact half goes away from zero.\nPayouts are not capped.\n\nReturns the payout in cents."
  },
  {
   "type": "gift_card.created",
@@ -366,7 +366,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the gift_card.created event.\n\nPayouts above $500.00 are capped at $500.00.\nCharges a 2% fee on fee lines.\nRounding happens once, on the final total, toward zero.\nRefund lines are subtracted from the total.\n\nReturns the payout in cents."
+  "doc": "Settle the gift_card.created event.\n\nA surcharge of 2 percent applies to every line of kind 'fee'.\nFractions of a cent are dropped from the final total, toward zero.\nThe most this event can pay out is 500 dollars.\nRefund lines are subtracted from the total.\n\nReturns the payout in cents."
  },
  {
   "type": "gift_card.paid",
@@ -375,7 +375,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the gift_card.paid event.\n\nRefund lines are subtracted from the total.\nRounding happens once, on the final total, toward zero.\nThe payout never exceeds $500.00.\nFee lines carry a 1 percent surcharge.\n\nReturns the payout in cents."
+  "doc": "Settle the gift_card.paid event.\n\nFee lines carry a one percent surcharge.\nAnything over 50,000 cents is held back; the payout is limited to 50,000 cents.\nRefund lines are subtracted from the total.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "gift_card.renewed",
@@ -384,7 +384,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the gift_card.renewed event.\n\nPayouts above $500.00 are capped at $500.00.\nLines of kind 'refund' are skipped.\nThe total is rounded half-up to whole cents, once, at the end.\nCharges a 5% fee on fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the gift_card.renewed event.\n\nPayouts above 50,000 cents are capped at 50,000 cents.\nRounding happens once, on the final total: nearest cent, halves away from zero.\nRefund lines are ignored here; refunds settle through a separate flow.\nEach fee line is marked up by 5%.\n\nReturns the payout in cents."
  },
  {
   "type": "gift_card.closed",
@@ -393,7 +393,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the gift_card.closed event.\n\nThe total is truncated to whole cents (toward zero), once, at the end.\nLines of kind 'refund' count against the total.\nEach fee line is marked up by 5%.\nPayouts above $500.00 are capped at $500.00.\n\nReturns the payout in cents."
+  "doc": "Settle the gift_card.closed event.\n\nAnything over $500.00 is held back; the payout is limited to $500.00.\nThe total is truncated to whole cents (toward zero), once, at the end.\nEach fee line is marked up by 5 percent.\nA refund line lowers the total by its amount.\n\nReturns the payout in cents."
  },
  {
   "type": "marketplace_sale.created",
@@ -402,7 +402,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the marketplace_sale.created event.\n\nA surcharge of 5% applies to every line of kind 'fee'.\nPayouts above $500.00 are capped at $500.00.\nRefunds do not affect this payout.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the marketplace_sale.created event.\n\nFractions of a cent are dropped from the final total, toward zero.\nA surcharge of 5 percent applies to every line of kind 'fee'.\nThis handler leaves refund lines out entirely.\nPayout ceiling: 50,000 cents.\n\nReturns the payout in cents."
  },
  {
   "type": "marketplace_sale.paid",
@@ -411,7 +411,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the marketplace_sale.paid event.\n\nCharges a 2% fee on fee lines.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\nRefunds do not affect this payout.\nRound the final total to the nearest cent, ties away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the marketplace_sale.paid event.\n\nLines of kind 'refund' are skipped.\nThe payout never exceeds $1,000.00.\nRound the final total to the nearest cent, ties away from zero.\nCharges a 2% fee on fee lines.\n\nReturns the payout in cents."
  },
  {
   "type": "marketplace_sale.renewed",
@@ -420,7 +420,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the marketplace_sale.renewed event.\n\nRefund lines are ignored here; refunds settle through a separate flow.\nThe payout never exceeds $500.00.\nThe total is truncated to whole cents (toward zero), once, at the end.\nNo surcharge is applied to fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the marketplace_sale.renewed event.\n\nPayout ceiling: $500.00.\nThe total is truncated to whole cents (toward zero), once, at the end.\nFee lines count at face value: nothing is added to them.\nRefund lines are ignored here; refunds settle through a separate flow.\n\nReturns the payout in cents."
  },
  {
   "type": "marketplace_sale.closed",
@@ -429,7 +429,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the marketplace_sale.closed event.\n\nRefunds do not affect this payout.\nPayouts above $1,000.00 are capped at $1,000.00.\nEach fee line is marked up by 2%.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the marketplace_sale.closed event.\n\nRefunds do not affect this payout.\nEach fee line is marked up by 2%.\nOnly the finished total is rounded, and always toward zero.\nThe most this event can pay out is 100,000 cents.\n\nReturns the payout in cents."
  },
  {
   "type": "rental.created",
@@ -438,7 +438,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the rental.created event.\n\nA surcharge of 2% applies to every line of kind 'fee'.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\nRounding happens once, on the final total, toward zero.\nRefunds do not affect this payout.\n\nReturns the payout in cents."
+  "doc": "Settle the rental.created event.\n\nFractions of a cent are dropped from the final total, toward zero.\nOn top of each fee line, add two percent of its amount.\nPayouts above $1,000.00 are capped at $1,000.00.\nThis handler leaves refund lines out entirely.\n\nReturns the payout in cents."
  },
  {
   "type": "rental.paid",
@@ -447,7 +447,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the rental.paid event.\n\nPayouts above $500.00 are capped at $500.00.\nFractions of a cent are dropped from the final total, toward zero.\nCharges a 2% fee on fee lines.\nRefund lines are ignored here; refunds settle through a separate flow.\n\nReturns the payout in cents."
+  "doc": "Settle the rental.paid event.\n\nFee lines carry a 2 percent surcharge.\nRefunds are handled elsewhere and play no part in this total.\nPayout ceiling: 500 dollars.\nThe total is truncated to whole cents (toward zero), once, at the end.\n\nReturns the payout in cents."
  },
  {
   "type": "rental.renewed",
@@ -456,7 +456,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the rental.renewed event.\n\nRefunds do not affect this payout.\nFractions of a cent are dropped from the final total, toward zero.\nThe payout never exceeds $1,000.00.\nEach fee line is marked up by 3%.\n\nReturns the payout in cents."
+  "doc": "Settle the rental.renewed event.\n\nRefund lines are ignored here; refunds settle through a separate flow.\nEach fee line is marked up by three percent.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\nThe most this event can pay out is 100,000 cents.\n\nReturns the payout in cents."
  },
  {
   "type": "rental.closed",
@@ -465,7 +465,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the rental.closed event.\n\nRefunds reduce the payout.\nAnything over $500.00 is held back; the payout is limited to $500.00.\nA surcharge of 1% applies to every line of kind 'fee'.\nThe total is rounded half-up to whole cents, once, at the end.\n\nReturns the payout in cents."
+  "doc": "Settle the rental.closed event.\n\nPayouts above 50,000 cents are capped at 50,000 cents.\nA refund line lowers the total by its amount.\nRounding happens once, on the final total: nearest cent, halves away from zero.\nFee lines carry a 1 percent surcharge.\n\nReturns the payout in cents."
  },
  {
   "type": "booking.created",
@@ -474,7 +474,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the booking.created event.\n\nLines of kind 'refund' are skipped.\nRound the final total to the nearest cent, ties away from zero.\nFee lines carry a 3 percent surcharge.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\n\nReturns the payout in cents."
+  "doc": "Settle the booking.created event.\n\nThis handler leaves refund lines out entirely.\nPayouts above $1,000.00 are capped at $1,000.00.\nOn top of each fee line, add 3 percent of its amount.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\n\nReturns the payout in cents."
  },
  {
   "type": "booking.paid",
@@ -483,7 +483,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the booking.paid event.\n\nRefunds reduce the payout.\nThe payout never exceeds $500.00.\nCharges a 3% fee on fee lines.\nThe total is truncated to whole cents (toward zero), once, at the end.\n\nReturns the payout in cents."
+  "doc": "Settle the booking.paid event.\n\nOn top of each fee line, add three percent of its amount.\nRefund lines are subtracted from the total.\nPayout ceiling: 50,000 cents.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\n\nReturns the payout in cents."
  },
  {
   "type": "booking.renewed",
@@ -492,7 +492,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the booking.renewed event.\n\nRefunds do not affect this payout.\nA surcharge of 5% applies to every line of kind 'fee'.\nThere is no payout cap for this event.\nRounding happens once, on the final total: nearest cent, halves away from zero.\n\nReturns the payout in cents."
+  "doc": "Settle the booking.renewed event.\n\nRefunds do not affect this payout.\nNo upper limit applies to the payout.\nA surcharge of 5% applies to every line of kind 'fee'.\nOnly the finished total is rounded, to the closest cent; an exact half goes away from zero.\n\nReturns the payout in cents."
  },
  {
   "type": "booking.closed",
@@ -501,7 +501,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the booking.closed event.\n\nLines of kind 'refund' are skipped.\nA surcharge of 1% applies to every line of kind 'fee'.\nRounding happens once, on the final total: nearest cent, halves away from zero.\nNo upper limit applies to the payout.\n\nReturns the payout in cents."
+  "doc": "Settle the booking.closed event.\n\nThe total is rounded half-up to whole cents, once, at the end.\nThis handler leaves refund lines out entirely.\nEach fee line is marked up by 1%.\nNo upper limit applies to the payout.\n\nReturns the payout in cents."
  },
  {
   "type": "donation.created",
@@ -510,7 +510,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the donation.created event.\n\nRefunds reduce the payout.\nThere is no payout cap for this event.\nRounding happens once, on the final total, toward zero.\nFee lines carry a 1 percent surcharge.\n\nReturns the payout in cents."
+  "doc": "Settle the donation.created event.\n\nFractions of a cent are dropped from the final total, toward zero.\nLines of kind 'refund' count against the total.\nThe payout is uncapped.\nFee lines carry a 1% surcharge.\n\nReturns the payout in cents."
  },
  {
   "type": "donation.paid",
@@ -519,7 +519,7 @@
   "refunds": "reverse",
   "rounding": "half_up",
   "cap": null,
-  "doc": "Settle the donation.paid event.\n\nRounding happens once, on the final total: nearest cent, halves away from zero.\nRefunds reduce the payout.\nThere is no payout cap for this event.\nCharges a 1% fee on fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the donation.paid event.\n\nPayouts are not capped.\nOnly the finished total is rounded, to the closest cent; an exact half goes away from zero.\nCharges a one percent fee on fee lines.\nEvery refund is taken back out of the payout.\n\nReturns the payout in cents."
  },
  {
   "type": "donation.renewed",
@@ -528,7 +528,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the donation.renewed event.\n\nNo upper limit applies to the payout.\nFractions of a cent are dropped from the final total, toward zero.\nRefund lines are subtracted from the total.\nCharges a 2% fee on fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the donation.renewed event.\n\nRefunds reduce the payout.\nFee lines are billed at face value plus 2 percent.\nThe payout is uncapped.\nOnly the finished total is rounded, and always toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "donation.closed",
@@ -537,7 +537,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the donation.closed event.\n\nA surcharge of 5% applies to every line of kind 'fee'.\nThe total is truncated to whole cents (toward zero), once, at the end.\nRefund lines are subtracted from the total.\nAnything over $500.00 is held back; the payout is limited to $500.00.\n\nReturns the payout in cents."
+  "doc": "Settle the donation.closed event.\n\nAnything over $500.00 is held back; the payout is limited to $500.00.\nRounding happens once, on the final total, toward zero.\nRefunds reduce the payout.\nEach fee line is marked up by 5%.\n\nReturns the payout in cents."
  },
  {
   "type": "license.created",
@@ -546,7 +546,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the license.created event.\n\nPayouts above $1,000.00 are capped at $1,000.00.\nRefunds do not affect this payout.\nRound the final total to the nearest cent, ties away from zero.\nCharges a 2% fee on fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the license.created event.\n\nOn top of each fee line, add 2% of its amount.\nPayouts above $1,000.00 are capped at $1,000.00.\nThe total is rounded half-up to whole cents, once, at the end.\nThis handler leaves refund lines out entirely.\n\nReturns the payout in cents."
  },
  {
   "type": "license.paid",
@@ -555,7 +555,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the license.paid event.\n\nRefunds reduce the payout.\nPayouts are not capped.\nCharges a 1% fee on fee lines.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the license.paid event.\n\nEvery refund is taken back out of the payout.\nPayouts are not capped.\nEach fee line is marked up by 1%.\nFractions of a cent are dropped from the final total, toward zero.\n\nReturns the payout in cents."
  },
  {
   "type": "license.renewed",
@@ -564,7 +564,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the license.renewed event.\n\nThe payout never exceeds $500.00.\nRefunds do not affect this payout.\nA surcharge of 2% applies to every line of kind 'fee'.\nThe total is truncated to whole cents (toward zero), once, at the end.\n\nReturns the payout in cents."
+  "doc": "Settle the license.renewed event.\n\nThe payout never exceeds 50,000 cents.\nCharges a 2 percent fee on fee lines.\nOnly the finished total is rounded, and always toward zero.\nLines of kind 'refund' are skipped.\n\nReturns the payout in cents."
  },
  {
   "type": "license.closed",
@@ -573,7 +573,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 100000,
-  "doc": "Settle the license.closed event.\n\nNo surcharge is applied to fee lines.\nRound the final total to the nearest cent, ties away from zero.\nAnything over $1,000.00 is held back; the payout is limited to $1,000.00.\nRefunds do not affect this payout.\n\nReturns the payout in cents."
+  "doc": "Settle the license.closed event.\n\nAnything over 100,000 cents is held back; the payout is limited to 100,000 cents.\nFee lines count at face value: nothing is added to them.\nRefund lines are ignored here; refunds settle through a separate flow.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\n\nReturns the payout in cents."
  },
  {
   "type": "shipment.created",
@@ -582,7 +582,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the shipment.created event.\n\nRounding happens once, on the final total: nearest cent, halves away from zero.\nPayouts above $500.00 are capped at $500.00.\nA surcharge of 5% applies to every line of kind 'fee'.\nRefunds do not affect this payout.\n\nReturns the payout in cents."
+  "doc": "Settle the shipment.created event.\n\nThe payout never exceeds 500 dollars.\nA surcharge of five percent applies to every line of kind 'fee'.\nSub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).\nThis handler leaves refund lines out entirely.\n\nReturns the payout in cents."
  },
  {
   "type": "shipment.paid",
@@ -591,7 +591,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 50000,
-  "doc": "Settle the shipment.paid event.\n\nEach fee line is marked up by 5%.\nFractions of a cent are dropped from the final total, toward zero.\nPayouts above $500.00 are capped at $500.00.\nRefunds do not affect this payout.\n\nReturns the payout in cents."
+  "doc": "Settle the shipment.paid event.\n\nRefunds do not affect this payout.\nPayouts above $500.00 are capped at $500.00.\nOnly the finished total is rounded, and always toward zero.\nCharges a five percent fee on fee lines.\n\nReturns the payout in cents."
  },
  {
   "type": "shipment.renewed",
@@ -600,7 +600,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the shipment.renewed event.\n\nFractions of a cent are dropped from the final total, toward zero.\nPayouts above $1,000.00 are capped at $1,000.00.\nFee lines carry a 1 percent surcharge.\nLines of kind 'refund' are skipped.\n\nReturns the payout in cents."
+  "doc": "Settle the shipment.renewed event.\n\nFractions of a cent are dropped from the final total, toward zero.\nThe most this event can pay out is $1,000.00.\nA surcharge of one percent applies to every line of kind 'fee'.\nThis handler leaves refund lines out entirely.\n\nReturns the payout in cents."
  },
  {
   "type": "shipment.closed",
@@ -609,7 +609,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the shipment.closed event.\n\nThere is no payout cap for this event.\nCharges a 1% fee on fee lines.\nRounding happens once, on the final total, toward zero.\nLines of kind 'refund' are skipped.\n\nReturns the payout in cents."
+  "doc": "Settle the shipment.closed event.\n\nRefunds do not affect this payout.\nOn top of each fee line, add 1 percent of its amount.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\nPayouts are not capped.\n\nReturns the payout in cents."
  },
  {
   "type": "tip.created",
@@ -618,7 +618,7 @@
   "refunds": "ignore",
   "rounding": "down",
   "cap": null,
-  "doc": "Settle the tip.created event.\n\nNo upper limit applies to the payout.\nCharges a 1% fee on fee lines.\nFractions of a cent are dropped from the final total, toward zero.\nRefunds do not affect this payout.\n\nReturns the payout in cents."
+  "doc": "Settle the tip.created event.\n\nLines of kind 'refund' are skipped.\nEach fee line is marked up by one percent.\nThe total is truncated to whole cents (toward zero), once, at the end.\nPayouts are not capped.\n\nReturns the payout in cents."
  },
  {
   "type": "tip.paid",
@@ -627,7 +627,7 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the tip.paid event.\n\nThe payout never exceeds $1,000.00.\nEach fee line is marked up by 1%.\nRefund lines are subtracted from the total.\nRounding happens once, on the final total, toward zero.\n\nReturns the payout in cents."
+  "doc": "Settle the tip.paid event.\n\nFee lines carry a one percent surcharge.\nPayouts above 100,000 cents are capped at 100,000 cents.\nRounding happens once, on the final total, toward zero.\nRefund lines are subtracted from the total.\n\nReturns the payout in cents."
  },
  {
   "type": "tip.renewed",
@@ -636,7 +636,7 @@
   "refunds": "ignore",
   "rounding": "half_up",
   "cap": 50000,
-  "doc": "Settle the tip.renewed event.\n\nRounding happens once, on the final total: nearest cent, halves away from zero.\nNo surcharge is applied to fee lines.\nAnything over $500.00 is held back; the payout is limited to $500.00.\nLines of kind 'refund' are skipped.\n\nReturns the payout in cents."
+  "doc": "Settle the tip.renewed event.\n\nThe payout never exceeds 500 dollars.\nThis handler leaves refund lines out entirely.\nNo surcharge is applied to fee lines.\nOnly the finished total is rounded, to the closest cent; an exact half goes away from zero.\n\nReturns the payout in cents."
  },
  {
   "type": "tip.closed",
@@ -645,6 +645,6 @@
   "refunds": "reverse",
   "rounding": "down",
   "cap": 100000,
-  "doc": "Settle the tip.closed event.\n\nLines of kind 'refund' count against the total.\nThe payout never exceeds $1,000.00.\nThe total is truncated to whole cents (toward zero), once, at the end.\nCharges a 5% fee on fee lines.\n\nReturns the payout in cents."
+  "doc": "Settle the tip.closed event.\n\nAnything over 100,000 cents is held back; the payout is limited to 100,000 cents.\nFee lines carry a five percent surcharge.\nRefunds reduce the payout.\nSub-cent amounts are carried through and cut off when the total is final, never rounded up.\n\nReturns the payout in cents."
  }
 ]

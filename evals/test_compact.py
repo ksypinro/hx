@@ -481,6 +481,62 @@ def test_ledger_repeats_counts_a_retried_failure_after_compaction():
     assert m["rereads_after"] >= 1
 
 
+# ---------- a truncated reply is not a finished session ----------------------
+
+def _truncated(text=""):
+    return Turn(text=text, finish_reason="length", usage=Usage(100, 4096))
+
+
+def test_a_truncated_empty_reply_does_not_end_the_session():
+    """Found by G4's oracle arm: four seeds returned nothing after 4,096
+    tokens of reasoning and were scored end_turn with zero edits."""
+    script = [says("", call("r0", "read_file", path="big.py")), _truncated(),
+              says("", call("r1", "read_file", path="big.py", offset=200)),
+              says("Done.")]
+    rec = Recording(SizedFake(script))
+    res, tr = session(rec, Budget(tokens=None))
+    assert res["stop_reason"] == "end_turn" and res["turns"] == 4, res
+    assert len(events(tr, "reply_truncated")) == 1
+    nudged = rec.sent[2][1][-1]
+    assert isinstance(nudged, UserStep) and "output limit" in nudged.text
+
+
+def test_truncated_three_times_in_a_row_stops_with_output_limit():
+    script = [says("", call("r0", "read_file", path="big.py"))] + [_truncated()] * 5
+    res, tr = session(SizedFake(script), Budget(tokens=None))
+    assert res["stop_reason"] == "output_limit", res["stop_reason"]
+    assert len(events(tr, "reply_truncated")) == 3
+
+
+def test_truncated_session_replays_identically():
+    script = [says("", call("r0", "read_file", path="big.py")), _truncated(),
+              says("Done.")]
+    with tempfile.TemporaryDirectory() as td:
+        trace = Trace(root=td, provider="fake", model="fake/sized")
+        asyncio.run(run_session("x", Path(td), SizedFake(script), trace,
+                                tool_runner=sized_tools(), budget=Budget(tokens=None)))
+        res = asyncio.run(replay(trace.path))
+    assert res.ok, res.report()
+
+
+# ---------- the stress arm's forced trigger -----------------------------------
+
+def test_forced_compaction_fires_at_the_given_turns_and_replays():
+    b = Budget(tokens=None, force_turns=(4, 7))
+    res, tr = session(SizedFake(reads(10)), b)
+    comps = events(tr, "compaction")
+    assert [c["turn"] for c in comps] == [4, 7], comps
+    assert all(c["trigger"] == "forced" for c in comps)
+    assert res["stop_reason"] == "end_turn"
+    assert Budget.from_json(b.to_json()) == b
+    with tempfile.TemporaryDirectory() as td:
+        trace = Trace(root=td, provider="fake", model="fake/sized")
+        asyncio.run(run_session("x", Path(td), SizedFake(reads(10)), trace,
+                                tool_runner=sized_tools(), budget=b))
+        r = asyncio.run(replay(trace.path))
+    assert r.ok, r.report()
+
+
 def test_pre_m5_fixtures_replay_unbounded():
     for name in ("g1_session", "g2_session"):
         s = read(ROOT / "evals" / "fixtures" / f"{name}.jsonl")
