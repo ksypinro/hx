@@ -1,0 +1,122 @@
+     1| """Settlement handlers, one per billing event type.
+     2| 
+     3| Each handler takes an event -- {"id", "type", "merchant", "lines"} where each
+     4| line is {"kind": "sale" | "fee" | "refund", "cents": int} -- and returns the
+     5| payout in integer cents. Each handler's docstring states the rule it
+     6| implements. The docstrings are the specification.
+     7| """
+     8| from __future__ import annotations
+     9| 
+    10| import logging
+    11| from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+    12| 
+    13| log = logging.getLogger("billing")
+    14| 
+    15| 
+    16| def _require(event: dict, expected: str) -> None:
+    17|     if event.get("type") != expected:
+    18|         raise ValueError(f"expected a {expected} event, got {event.get('type')!r}")
+    19|     if not isinstance(event.get("lines"), list):
+    20|         raise ValueError("event has no lines")
+    21| 
+    22| 
+    23| def _audit(event: dict, total: Decimal) -> None:
+    24|     log.info("settled %s -> %s", event.get("id"), total)
+    25| 
+    26| 
+    27| def _round_half_up(x: Decimal) -> Decimal:
+    28|     return x.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    29| 
+    30| 
+    31| def _round_down(x: Decimal) -> Decimal:
+    32|     return x.quantize(Decimal("1"), rounding=ROUND_DOWN)
+    33| 
+    34| 
+    35| 
+    36| def handle_invoice_created(event: dict) -> int:
+    37|     """Settle the invoice.created event.
+    38| 
+    39|     Payout ceiling: 100,000 cents.
+    40|     A surcharge of 5 percent applies to every line of kind 'fee'.
+    41|     This handler leaves refund lines out entirely.
+    42|     Sub-cent amounts are carried through and cut off when the total is final, never rounded up.
+    43| 
+    44|     Returns the payout in cents.
+    45|     """
+    46|     _require(event, "invoice.created")
+    47|     lines = event["lines"]
+    48|     # Keep this handler side-effect free apart from the audit log.
+    49|     log.debug("%s: settling %d lines", event["id"], len(lines))
+    50|     FEE_PCT = Decimal(5)
+    51|     lines = [l for l in lines if l["kind"] != "refund"]
+    52|     total = Decimal(0)
+    53|     for line in lines:
+    54|         kind = line["kind"]
+    55|         amount = Decimal(line["cents"])
+    56|         if kind == "fee":
+    57|             total += amount + amount * FEE_PCT / 100
+    58|         elif kind == "refund":
+    59|             continue
+    60|         else:
+    61|             total += amount
+    62|     total = (total).quantize(Decimal("1"), rounding=ROUND_DOWN)
+    63|     total = total if total <= 100000 else Decimal(100000)
+    64|     # Every line has a kind and a cents field; _require checks the event.
+    65|     _audit(event, total)
+    66|     return int(total)
+    67| 
+    68| 
+    69| def handle_invoice_paid(event: dict) -> int:
+    70|     """Settle the invoice.paid event.
+    71| 
+    72|     Payouts are not capped.
+    73|     Fee lines are billed at face value plus five percent.
+    74|     Refund lines are subtracted from the total.
+    75|     Rounding happens once, on the final total, toward zero.
+    76| 
+    77|     Returns the payout in cents.
+    78|     """
+    79|     _require(event, "invoice.paid")
+    80|     lines = event["lines"]
+    81|     # Every line has a kind and a cents field; _require checks the event.
+    82|     merchant = event.get("merchant", "unknown")
+    83|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+    84|     if not lines:
+    85|         return 0
+    86|     FEE_PCT = Decimal(5)
+    87|     total = Decimal(0)
+    88|     for line in lines:
+    89|         kind = line["kind"]
+    90|         amount = Decimal(line["cents"])
+    91|         if kind == "fee":
+    92|             total += amount + amount * FEE_PCT / 100
+    93|         elif kind == "refund":
+    94|             total -= amount
+    95|         else:
+    96|             total += amount
+    97|     total = (total).quantize(Decimal("1"), rounding=ROUND_DOWN)
+    98|     # Unknown kinds count as sales, matching the ledger's default.
+    99|     _audit(event, total)
+   100|     return int(total)
+   101| 
+   102| 
+   103| def handle_invoice_renewed(event: dict) -> int:
+   104|     """Settle the invoice.renewed event.
+   105| 
+   106|     Fee lines are not marked up.
+   107|     Payouts above 500 dollars are capped at 500 dollars.
+   108|     Lines of kind 'refund' count against the total.
+   109|     Sub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).
+   110| 
+   111|     Returns the payout in cents.
+   112|     """
+   113|     _require(event, "invoice.renewed")
+   114|     lines = event["lines"]
+   115|     # Keep this handler side-effect free apart from the audit log.
+   116|     log.debug("%s: settling %d lines", event["id"], len(lines))
+   117|     if not lines:
+   118|         return 0
+   119|     total = Decimal(0)
+   120|     for line in lines:
+
+[showing lines 1-120 of 2520. Continue with read_file(path="billing/handlers.py", offset=120).]

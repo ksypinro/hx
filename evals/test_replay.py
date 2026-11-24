@@ -99,6 +99,50 @@ def test_replay_catches_changed_dispatch():
     assert not res.ok, "dropping the whole history changed nothing?"
 
 
+G4 = FIX / "g4_session.jsonl"
+
+
+def test_recorded_g4_session_replays_across_compactions():
+    """M5: a real session that compacted twice -- the turns, the cuts and the
+    rebuilt blocks (ledger and harness facts) all match the recording."""
+    from core.trace import read
+    assert len(read(G4).of("compaction")) >= 1
+    res = asyncio.run(replay(G4))
+    assert res.ok, res.report()
+
+
+def test_replay_catches_a_changed_budget_on_g4():
+    """M5 negative control (a): 32,768 instead of the recorded 24,576 moves
+    or removes the compactions."""
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        dst = Path(td) / "g4.jsonl"
+        lines = []
+        for line in G4.read_text().splitlines():
+            e = json.loads(line)
+            if e.get("type") == "session_start":
+                e["budget"]["tokens"] = 32_768
+            lines.append(json.dumps(e))
+        dst.write_text("\n".join(lines) + "\n")
+        (Path(td) / "blobs").symlink_to(FIX / "blobs")
+        res = asyncio.run(replay(dst))
+    assert not res.ok, "a changed budget went unnoticed"
+    assert any(d.kind == "compaction" for d in res.divergences), res.report()
+
+
+def test_replay_catches_a_blanked_ledger_on_g4():
+    """M5 negative control (b): no tool call changes, but block_sha does."""
+    from core.compact import Ledger
+    real = Ledger.render
+    Ledger.render = lambda self: ""
+    try:
+        res = asyncio.run(replay(G4))
+    finally:
+        Ledger.render = real
+    assert not res.ok, "a blanked ledger went unnoticed"
+    assert {d.kind for d in res.divergences} == {"compaction"}, res.report()
+
+
 def test_replay_touches_no_files():
     """Hermetic: no trace written, no blob written, no tool executed."""
     def snap():

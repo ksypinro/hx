@@ -1,0 +1,31 @@
+## State
+Auditing `billing/handlers.py` (2,520 lines, 72 handlers) against docstrings. No edits made; nothing verified. I have now read lines 1–1520 (from earlier turns, summarized) and 1261–2420. Remaining: read lines 2420–2520 (rest of `handle_tip_closed` plus any final handlers), finish audit, apply fixes, re-run checks.
+
+Confirmed bugs so far (5):
+- `handle_subscription_renewed` L256 — code `(100 + 4)` = 4%; docstring says 3%.
+- `handle_chargeback_closed` L557 — refund does `total += amount`; docstring "refund line lowers the total".
+- `handle_order_closed` L833 — `ROUND_DOWN`; docstring "nearest cent, half away".
+- `handle_settlement_closed` L1104 — missing 100,000 cap.
+- `handle_gift_card_created` L1396 — `kind == "sale"`; docstring says "fee".
+
+New findings in lines 1520–2420 (all mismatches):
+- `handle_rental_paid` L1708 — cap is `49999`; docstring "Payout ceiling: 500 dollars" → should be 50000. **BUG.**
+- `handle_donation_renewed` L1992 — filters out refunds (`lines = [l for l in lines if l["kind"] != "refund"]`); docstring "Refunds reduce the payout." **BUG.**
+- `handle_shipment_closed` L2298 — per-fee-line `.quantize(..., ROUND_DOWN)` inside loop and no final rounding; docstring says sub-cent amounts carried through and cut off when total is final, never rounded up. **BUG** (rounding applied per line, not once at end).
+
+Everything else in 1520–2420 appeared consistent (marketplace_sale.*, rental.created/renewed/closed, booking.*, donation.created/paid/closed, license.*, shipment.created/paid/renewed, tip.created/paid/renewed).
+
+## Facts
+- File `billing/handlers.py`; 2,520 lines; `billing/__init__.py` empty; no test files in workspace.
+- Helpers: `_require(event, expected)` L16; `_audit(event, total)` L23; `_round_half_up(x)` L27 (`quantize(Decimal("1"), ROUND_HALF_UP)`); `_round_down(x)` L31.
+- Import L11: `from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal`.
+- Event: `{"id","type","merchant","lines"}`; lines `{"kind": "sale"|"fee"|"refund", "cents": int}`; handlers return int cents.
+- Cap cents: 50,000 = $500; 100,000 = $1,000; 50000 = $500.
+- Docstring→code mapping: "nearest cent, half away from zero"/"half a cent rounds away" → ROUND_HALF_UP; "toward zero"/"truncate"/"cut off"/"fractions dropped"/"never rounded up" → ROUND_DOWN; "leaves refund lines out"/"ignored"/"skipped"/"play no part"/"do not affect" → filter or `continue`; "refund lowers/subtracted/counts against/reduce/taken back" → `total -= amount`.
+
+## Failed approaches
+- `bash wc -l billing/handlers.py && ls billing` was denied: `wc` not on the escape-hatch allowlist.
+- `python -c`, `sh -c`, `xargs`, `find -exec`, `eval` unavailable — must write a script file and run it if a check needs code.
+
+## Next step
+Read `billing/handlers.py` from offset 2420 (limit ~120) to finish `handle_tip_closed` and any remaining handlers, then apply all 8 fixes.

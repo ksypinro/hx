@@ -1,0 +1,222 @@
+   541|     Returns the payout in cents.
+   542|     """
+   543|     _require(event, "chargeback.closed")
+   544|     lines = event["lines"]
+   545|     # Keep this handler side-effect free apart from the audit log.
+   546|     merchant = event.get("merchant", "unknown")
+   547|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   548|     if not lines:
+   549|         return 0
+   550|     total = Decimal(0)
+   551|     for line in lines:
+   552|         kind = line["kind"]
+   553|         amount = Decimal(line["cents"])
+   554|         if kind == "fee":
+   555|             total += amount * Decimal("1.02")
+   556|         elif kind == "refund":
+   557|             total += amount
+   558|         else:
+   559|             total += amount
+   560|     total = (total).quantize(Decimal("1"), rounding=ROUND_DOWN)
+   561|     total = total if total <= 50000 else Decimal(50000)
+   562|     # Every line has a kind and a cents field; _require checks the event.
+   563|     _audit(event, total)
+   564|     return int(total)
+   565| 
+   566| 
+   567| def handle_transfer_created(event: dict) -> int:
+   568|     """Settle the transfer.created event.
+   569| 
+   570|     Payouts above $500.00 are capped at $500.00.
+   571|     Each fee line is marked up by 2 percent.
+   572|     The total is truncated to whole cents (toward zero), once, at the end.
+   573|     Refund lines are subtracted from the total.
+   574| 
+   575|     Returns the payout in cents.
+   576|     """
+   577|     _require(event, "transfer.created")
+   578|     lines = event["lines"]
+   579|     # Sale lines always count at face value.
+   580|     merchant = event.get("merchant", "unknown")
+   581|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   582|     FEE_PCT = Decimal(2)
+   583|     total = Decimal(0)
+   584|     for line in lines:
+   585|         kind = line["kind"]
+   586|         amount = Decimal(line["cents"])
+   587|         if kind == "fee":
+   588|             total += amount + amount * FEE_PCT / 100
+   589|         elif kind == "refund":
+   590|             total -= amount
+   591|         else:
+   592|             total += amount
+   593|     total = (total).quantize(Decimal("1"), rounding=ROUND_DOWN)
+   594|     total = min(total, Decimal(50000))
+   595|     # Unknown kinds count as sales, matching the ledger's default.
+   596|     _audit(event, total)
+   597|     return int(total)
+   598| 
+   599| 
+   600| def handle_transfer_paid(event: dict) -> int:
+   601|     """Settle the transfer.paid event.
+   602| 
+   603|     On top of each fee line, add one percent of its amount.
+   604|     Payouts are not capped.
+   605|     Refunds reduce the payout.
+   606|     The total is truncated to whole cents (toward zero), once, at the end.
+   607| 
+   608|     Returns the payout in cents.
+   609|     """
+   610|     _require(event, "transfer.paid")
+   611|     lines = event["lines"]
+   612|     # Totals are accumulated as Decimal to avoid float drift.
+   613|     merchant = event.get("merchant", "unknown")
+   614|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   615|     if not lines:
+   616|         return 0
+   617|     FEE_PCT = Decimal(1)
+   618|     total = Decimal(0)
+   619|     for line in lines:
+   620|         kind = line["kind"]
+   621|         amount = Decimal(line["cents"])
+   622|         if kind == "fee":
+   623|             total += amount + amount * FEE_PCT / 100
+   624|         elif kind == "refund":
+   625|             total -= amount
+   626|         else:
+   627|             total += amount
+   628|     total = _round_down(total)
+   629|     # Keep this handler side-effect free apart from the audit log.
+   630|     _audit(event, total)
+   631|     return int(total)
+   632| 
+   633| 
+   634| def handle_transfer_renewed(event: dict) -> int:
+   635|     """Settle the transfer.renewed event.
+   636| 
+   637|     Payouts above 1,000 dollars are capped at 1,000 dollars.
+   638|     Refund lines are ignored here; refunds settle through a separate flow.
+   639|     Rounding happens once, on the final total: nearest cent, halves away from zero.
+   640|     Fee lines are billed at face value plus 2 percent.
+   641| 
+   642|     Returns the payout in cents.
+   643|     """
+   644|     _require(event, "transfer.renewed")
+   645|     lines = event["lines"]
+   646|     # Totals are accumulated as Decimal to avoid float drift.
+   647|     merchant = event.get("merchant", "unknown")
+   648|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   649|     FEE_PCT = Decimal(2)
+   650|     lines = [l for l in lines if l["kind"] != "refund"]
+   651|     total = Decimal(0)
+   652|     for line in lines:
+   653|         kind = line["kind"]
+   654|         amount = Decimal(line["cents"])
+   655|         if kind == "fee":
+   656|             total += amount + amount * FEE_PCT / 100
+   657|         elif kind == "refund":
+   658|             continue
+   659|         else:
+   660|             total += amount
+   661|     total = (total).to_integral_value(rounding=ROUND_HALF_UP)
+   662|     CAP = 100_000
+   663|     if total > CAP:
+   664|         total = Decimal(CAP)
+   665|     # Sale lines always count at face value.
+   666|     _audit(event, total)
+   667|     return int(total)
+   668| 
+   669| 
+   670| def handle_transfer_closed(event: dict) -> int:
+   671|     """Settle the transfer.closed event.
+   672| 
+   673|     Charges a 3 percent fee on fee lines.
+   674|     This handler leaves refund lines out entirely.
+   675|     Payout ceiling: 100,000 cents.
+   676|     Rounding happens once, on the final total, toward zero.
+   677| 
+   678|     Returns the payout in cents.
+   679|     """
+   680|     _require(event, "transfer.closed")
+   681|     lines = event["lines"]
+   682|     # Totals are accumulated as Decimal to avoid float drift.
+   683|     merchant = event.get("merchant", "unknown")
+   684|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   685|     FEE_PCT = Decimal(3)
+   686|     total = Decimal(0)
+   687|     for line in lines:
+   688|         kind = line["kind"]
+   689|         amount = Decimal(line["cents"])
+   690|         if kind == "fee":
+   691|             total += amount + amount * FEE_PCT / 100
+   692|         elif kind == "refund":
+   693|             continue
+   694|         else:
+   695|             total += amount
+   696|     total = (total).to_integral_value(rounding=ROUND_DOWN)
+   697|     CAP = 100_000
+   698|     if total > CAP:
+   699|         total = Decimal(CAP)
+   700|     # Unknown kinds count as sales, matching the ledger's default.
+   701|     _audit(event, total)
+   702|     return int(total)
+   703| 
+   704| 
+   705| def handle_order_created(event: dict) -> int:
+   706|     """Settle the order.created event.
+   707| 
+   708|     Round the final total to the nearest cent, ties away from zero.
+   709|     Refund lines are ignored here; refunds settle through a separate flow.
+   710|     Fee lines pass through at face value, with no surcharge.
+   711|     The payout never exceeds 1,000 dollars.
+   712| 
+   713|     Returns the payout in cents.
+   714|     """
+   715|     _require(event, "order.created")
+   716|     lines = event["lines"]
+   717|     # Lines arrive in ledger order; amounts are integer cents.
+   718|     merchant = event.get("merchant", "unknown")
+   719|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   720|     if not lines:
+   721|         return 0
+   722|     total = Decimal(0)
+   723|     for line in lines:
+   724|         kind = line["kind"]
+   725|         amount = Decimal(line["cents"])
+   726|         if kind == "fee":
+   727|             total += amount * Decimal("1.00")
+   728|         elif kind == "refund":
+   729|             continue
+   730|         else:
+   731|             total += amount
+   732|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+   733|     total = min(total, Decimal(100000))
+   734|     # Every line has a kind and a cents field; _require checks the event.
+   735|     _audit(event, total)
+   736|     return int(total)
+   737| 
+   738| 
+   739| def handle_order_paid(event: dict) -> int:
+   740|     """Settle the order.paid event.
+   741| 
+   742|     Rounding happens once, on the final total: nearest cent, halves away from zero.
+   743|     Payouts are not capped.
+   744|     Refunds reduce the payout.
+   745|     A surcharge of 1 percent applies to every line of kind 'fee'.
+   746| 
+   747|     Returns the payout in cents.
+   748|     """
+   749|     _require(event, "order.paid")
+   750|     lines = event["lines"]
+   751|     # Lines arrive in ledger order; amounts are integer cents.
+   752|     merchant = event.get("merchant", "unknown")
+   753|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+   754|     if not lines:
+   755|         return 0
+   756|     total = Decimal(0)
+   757|     for line in lines:
+   758|         kind = line["kind"]
+   759|         amount = Decimal(line["cents"])
+   760|         if kind == "fee":
+
+[showing lines 541-760 of 2520. Continue with read_file(path="billing/handlers.py", offset=760).]
