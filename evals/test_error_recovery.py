@@ -76,10 +76,10 @@ class ForcedFirstCall:
         self.inner, self.first = inner, first
         self.name = f"forced+{inner.name}"
 
-    async def complete(self, system, history, tools) -> Turn:
+    async def complete(self, system, history, tools, *, cache=None) -> Turn:
         if not any(isinstance(s, AssistantStep) for s in history):
             return self.first
-        return await self.inner.complete(system, history, tools)
+        return await self.inner.complete(system, history, tools, cache=cache)
 
 
 @dataclass

@@ -25,6 +25,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .context import Env
 from .loop import MAX_TURNS, run_session
 from .protocol import AssistantStep, ToolCall, Turn, Usage
 from .tools import ToolResult
@@ -100,7 +101,7 @@ class RecordedModel:
                     usage=Usage(e.get("input_tokens", 0),
                                 e.get("output_tokens", 0)))
 
-    async def complete(self, system, history, tools) -> Turn:
+    async def complete(self, system, history, tools, *, cache=None) -> Turn:
         i = sum(isinstance(s, AssistantStep) for s in history)
         if i >= len(self.turns):
             raise OverranRecording(len(self.turns))
@@ -192,6 +193,12 @@ async def replay(path: str | Path) -> ReplayResult:
     overran = None
     try:
         await run_session(task, Path(ws), model, sink, tool_runner=stub,
+                          # The RECORDED env and memory, never today's: a
+                          # replay that rebuilds the opening message with
+                          # today's date has quietly stopped being a replay.
+                          # Pre-M4 traces have neither, and get neither.
+                          env=Env.from_json(start.get("env")),
+                          project_memory=session.text(start.get("memory")) or "",
                           # The cap the session was recorded under, not
                           # today's default -- see run_session.
                           max_turns=start.get("max_turns", MAX_TURNS))

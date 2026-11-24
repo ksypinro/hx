@@ -18,7 +18,6 @@ from core.trace import Session
 # because a metric that reads zero because nothing emits it is a lie that
 # will survive three milestones before anyone notices.
 PENDING = {
-    "cache_hit": "M4 (model_response.cache_read)",
     "post_compact_regress": "M5 (compaction)",
     "error_recovery_rate": "M2 (needs structured tool errors)",
 }
@@ -72,6 +71,39 @@ def session_metrics(s: Session) -> dict:
             return not e["ok"]
         return e.get("exit_code") not in (0, None)
 
+    # M4. cache_hit is cached over TOTAL input. Absent rather than zero when
+    # no response carried cache data -- a pre-M4 trace did not measure it,
+    # which is not the same as measuring 0.
+    inp = sum(e.get("input_tokens", 0) for e in resp)
+    out = sum(e.get("output_tokens", 0) for e in resp)
+    cached = sum(e.get("cached_tokens", 0) or 0 for e in resp)
+    has_cache = any("cached_tokens" in e for e in resp)
+    costs = [e.get("cost_usd") for e in resp]
+
+    # Explain every miss (curriculum 1.2's gate). A miss is a turn that read
+    # nothing from cache. Each is attributed to the first cause that fits,
+    # and "provider_side" is what is left when the harness did everything
+    # right: same route, same prefix, seconds apart -- observed on Wafer at
+    # M4, and the one class the harness cannot fix.
+    misses: dict[str, int] = {}
+    prev = None
+    for e in resp if has_cache else []:
+        if (e.get("cached_tokens") or 0) > 0:
+            prev = e
+            continue
+        if prev is None and e.get("turn") == 1:
+            why = "cold_start"
+        elif prev is not None and e.get("served_by") != prev.get("served_by"):
+            why = "provider_switch"
+        elif prev is not None and e.get("wire_prefix_sha") != prev.get("wire_prefix_sha"):
+            why = "prefix_change"
+        elif prev is not None and e.get("ts", 0) - prev.get("ts", 0) > 300:
+            why = "ttl_expiry"
+        else:
+            why = "provider_side"
+        misses[why] = misses.get(why, 0) + 1
+        prev = e
+
     errors = sum(1 for e in calls if failed(e))
     kinds = Counter(e["error_kind"] for e in calls if e.get("error_kind"))
     n = max(len(calls), 1)
@@ -86,6 +118,15 @@ def session_metrics(s: Session) -> dict:
         "repeat_reads": round(repeat_cmds / max(len(starts), 1), 3),
         "latency_ms/turn": round(mean([e.get("latency_ms", 0) for e in resp] or [0])),
         "error_kinds": dict(kinds),
+        "cache_hit": round(cached / inp, 3) if inp and has_cache else None,
+        "uncached_tokens": (inp - cached + out) if has_cache else None,
+        "cost_usd": (round(sum(costs), 6)
+                     if costs and all(c is not None for c in costs) else None),
+        "providers": sorted({e["served_by"] for e in resp if e.get("served_by")}),
+        "resolved_models": sorted({e["resolved_model"] for e in resp
+                                   if e.get("resolved_model")}),
+        "model_retries": len(s.of("model_retry")),
+        "cache_misses": misses,
         "policy_decisions": len(pol),
         "policy_ask_rate": round(ask / npol, 3) if pol else None,
         "policy_deny_rate": round(deny / npol, 3) if pol else None,

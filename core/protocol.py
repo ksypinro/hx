@@ -28,17 +28,54 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class Usage:
-    input_tokens: int = 0
+    """Normalised across dialects. The dialects DISAGREE about input_tokens:
+    OpenRouter's prompt_tokens is the total with cached_tokens a subset of
+    it; Anthropic's native input_tokens counts only what came after the last
+    cache hit. Adapters must normalise to the first meaning, or cache_hit
+    over a native run is meaningless and tokens/solved appears to collapse.
+    """
+    input_tokens: int = 0          # ALL prompt tokens, cached or not
     output_tokens: int = 0
+    cached_tokens: int = 0         # read from cache -- a SUBSET of input_tokens
+    cache_write_tokens: int = 0    # written this call (Anthropic reports it)
+    cost_usd: float | None = None  # as billed, when the provider says
 
 
 @dataclass(frozen=True)
 class Turn:
-    """One assistant response, normalised across providers."""
+    """One assistant response, normalised across providers.
+
+    `meta` carries facts about how the response was obtained rather than what
+    it says: which provider served it, which model an alias resolved to, the
+    rendered-wire prefix hash, and any retries it took. The loop records all
+    of it and acts on none of it.
+    """
     text: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     finish_reason: str = "stop"
     usage: Usage = field(default_factory=Usage)
+    meta: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CacheLayer:
+    name: str
+    text: str
+    breakpoint: bool       # cache everything up to and including this layer
+
+
+@dataclass(frozen=True)
+class CachePlan:
+    """Where the cache boundaries sit, in neutral terms.
+
+    The system prompt as ordered layers, plus whether a rolling breakpoint
+    goes on the newest message. Adapters for explicit-cache dialects render
+    it as cache_control markers; implicit-cache models ignore it. Passing it
+    explicitly, rather than smuggling layers inside the system string, keeps
+    the decision visible at the one call site that makes it.
+    """
+    layers: tuple[CacheLayer, ...] = ()
+    rolling: bool = True
 
 
 # --- conversation history, in neutral terms -------------------------------
@@ -101,4 +138,6 @@ class ModelClient(Protocol):
         system: str,
         history: Sequence[Step],
         tools: Sequence[ToolSpec],
+        *,
+        cache: CachePlan | None = None,
     ) -> Turn: ...

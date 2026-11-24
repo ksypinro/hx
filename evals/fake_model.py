@@ -50,6 +50,6 @@ class FakeModel:
         self.script = list(script)
         self.name = name
 
-    async def complete(self, system, history, tools) -> Turn:
+    async def complete(self, system, history, tools, *, cache=None) -> Turn:
         i = sum(isinstance(step, AssistantStep) for step in history)
         return self.script[min(i, len(self.script) - 1)]   # clamp = repeat last

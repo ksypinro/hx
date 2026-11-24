@@ -10,16 +10,21 @@ arrives with the milestone that needs it.
 """
 from __future__ import annotations
 
+import datetime
 import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import config, policy, sandbox, tools
+from . import config, memory, policy, sandbox, tools
+from .context import ContextConfig, Env, assemble
+from .model import ModelError
 from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
                        UserStep, call_json, step_json)
 from .tools import ToolResult
 from .trace import digest
+
+_AUTO = object()   # "capture it yourself" -- distinct from env=None
 
 # The seam replay needs. Replay passes a stub; M3 will pass a policy-wrapped
 # runner that can return error_kind="denied" without this signature changing
@@ -64,19 +69,10 @@ A policy gate checks every tool call before it runs:
 Plan around this. A refusal names the rule and says what to do instead."""
 
 
-def assemble(state: dict) -> tuple[str, list]:
-    """M0: the system prompt is a constant and history is the whole list.
-
-    M4 turns this into a pure function with ordered layers and a cache
-    breakpoint. Keeping it as a named function today means that change is
-    local to one place tomorrow.
-    """
-    return SYSTEM, state["history"]
-
-
 async def run_session(task: str, workspace: Path, model: ModelClient,
                       trace, *, tool_runner: ToolRunner | None = None,
-                      max_turns: int = MAX_TURNS) -> dict:
+                      max_turns: int = MAX_TURNS, env=_AUTO,
+                      project_memory: str | None = None) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -93,9 +89,21 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         box = sandbox.Sandbox(workspace, backend=config.SANDBOX)
         layer = tools.ToolLayer(workspace, sandbox=box)
         tool_runner = policy.PolicyGate(layer.run, box, trace)
+    # Captured ONCE, here -- the caller's job, never assemble()'s -- and
+    # recorded, so replay rebuilds the identical opening message. Replay
+    # passes the recorded env explicitly, which is None for pre-M4 traces:
+    # they never had an environment block, and must not grow one.
+    if env is _AUTO:
+        env = Env.capture(config.SANDBOX)
+    if project_memory is None:
+        project_memory = memory.load(memory.discover(workspace))
     state = {"history": [UserStep(task)]}
     trace.emit("session_start", task=task, workspace=str(workspace),
-               model=model.name, max_turns=max_turns)
+               model=model.name, max_turns=max_turns,
+               env=env.to_json() if env else None,
+               memory=project_memory or None,     # text, so replay can rebuild it
+               route_provider=config.ROUTE_PROVIDER or None,
+               unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None)
 
     stop_reason = "max_turns"
     turn = 0
@@ -103,7 +111,17 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     spec_json = [asdict(t) for t in tools.SPECS]
 
     for turn in range(1, max_turns + 1):
-        system, history = assemble(state)
+        system_text = SYSTEM
+        if config.UNSAFE_PREFIX_EXPERIMENT:
+            # The plan's deliberate experiment: a fresh timestamp ahead of
+            # everything, every turn. It is injected HERE, by the caller --
+            # assemble() stays pure even while being fed poison.
+            system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
+                           f"\n\n{SYSTEM}")
+        assembled = assemble(state, env,
+                             ContextConfig(system=system_text,
+                                           memory=project_memory))
+        system, history = assembled.system, list(assembled.history)
         trace.emit(
             "context_assembled", turn=turn, n_steps=len(history),
             # The stable head of the context: identical every turn until a
@@ -118,8 +136,21 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         # One call, one normalised Turn. Whatever the provider actually sent
         # over the wire was translated by the adapter, not by us.
         t0 = time.perf_counter()
-        reply = await model.complete(system, history, tools.SPECS)
+        try:
+            reply = await model.complete(system, history, tools.SPECS,
+                                         cache=assembled.plan)
+        except ModelError as exc:
+            # Record every attempt before the error leaves the session, so a
+            # failed seed's trace says WHY -- the eval runner only sees the
+            # exception.
+            for a in exc.attempts:
+                trace.emit("model_retry", turn=turn, **a)
+            trace.emit("model_error", turn=turn, kind=exc.kind,
+                       error=str(exc.cause)[:300])
+            raise
         latency_ms = round((time.perf_counter() - t0) * 1000)
+        for a in reply.meta.get("retries", []):
+            trace.emit("model_retry", turn=turn, **a)
 
         tok_in += reply.usage.input_tokens
         tok_out += reply.usage.output_tokens
@@ -129,6 +160,13 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
             finish_reason=reply.finish_reason,
             input_tokens=reply.usage.input_tokens,
             output_tokens=reply.usage.output_tokens,
+            # M4. All additive, so by M2's rule there is no schema bump.
+            cached_tokens=reply.usage.cached_tokens,
+            cache_write_tokens=reply.usage.cache_write_tokens,
+            cost_usd=reply.usage.cost_usd,
+            served_by=reply.meta.get("served_by"),
+            resolved_model=reply.meta.get("resolved_model"),
+            wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
             latency_ms=latency_ms,
             text=reply.text,
             # The calls belong to the response, not only to their execution.

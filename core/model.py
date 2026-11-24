@@ -1,13 +1,135 @@
-"""Build the configured ModelClient. One call, no retries, no caching.
+"""Build the configured ModelClient, wrapped in the harness's ONE retry policy.
 
-M4 adds an error taxonomy, cache breakpoints, and per-subtask routing -- all
-of which land here and in providers.py, never in the loop.
+Curriculum 1.2's taxonomy has six classes, of which only three are
+blind-retryable. This pilot has hit four of them plus two billing classes the
+curriculum does not list -- so every row below is grounded in an incident:
+
+    transient      APITimeoutError / APIConnectionError -- M1 lost four
+                   dashboard runs to these              -> retry, backoff
+    rate_limit     429                                  -> retry, Retry-After
+    overloaded     502/503/504/529                      -> retry, backoff
+    context_length 400 "context ... length"             -> NO: M5 compacts
+    content_filter                                      -> NO: same answer
+    malformed      bad tool-call JSON -- handled in the loop since M0 as a
+                   repair prompt, never reaches here    -> NO
+    billing        402 "can only afford 2272" (M2)      -> NO, and never
+                   silently shrink max_tokens: that changes the configuration
+                   the snapshot claims to have measured
+    auth           401/403 "Key limit exceeded" (M2) -- the error behind the
+                   0/0 PASS bug                         -> NO
+
+The SDK clients are built with max_retries=0, so these are the only retries in
+the process and every one of them is visible in the trace.
 """
 from __future__ import annotations
 
+import asyncio
+import random
+import time
+
 from . import config
-from .protocol import ModelClient
+from .protocol import CachePlan, ModelClient, Turn
 from .providers import AnthropicMessagesClient, OpenAIChatClient
+
+TRANSIENT, RATE_LIMIT, OVERLOADED = "transient", "rate_limit", "overloaded"
+CONTEXT_LENGTH, CONTENT_FILTER = "context_length", "content_filter"
+BILLING, AUTH, BAD_REQUEST = "billing", "auth", "bad_request"
+RETRYABLE = {TRANSIENT, RATE_LIMIT, OVERLOADED}
+
+
+class ModelError(Exception):
+    """A model call that will not be retried, or ran out of retries."""
+
+    def __init__(self, kind: str, cause: Exception, attempts: list[dict]):
+        super().__init__(f"{kind}: {cause}")
+        self.kind, self.cause, self.attempts = kind, cause, attempts
+
+
+class ContextExceeded(ModelError):
+    """The prompt no longer fits. M5's compaction is the handler."""
+
+
+def classify(exc: Exception) -> str:
+    name = type(exc).__name__
+    status = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    if name in ("APITimeoutError", "APIConnectionError", "ReadTimeout",
+                "ConnectTimeout", "RemoteProtocolError"):
+        return TRANSIENT
+    if status == 429:
+        return RATE_LIMIT
+    if status in (502, 503, 504, 529):
+        return OVERLOADED
+    if status == 402:
+        return BILLING
+    if status in (401, 403):
+        return AUTH                       # "Key limit exceeded" is a 403
+    if status == 400 and "context" in msg and ("length" in msg or "window" in msg):
+        return CONTEXT_LENGTH
+    if "content" in msg and "filter" in msg:
+        return CONTENT_FILTER
+    return BAD_REQUEST
+
+
+def retry_after(exc: Exception) -> float | None:
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        v = headers.get("retry-after")
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+class Retrying:
+    """Wraps a ModelClient; owns the only retry policy in the process.
+
+    It holds no trace. Retries that ended in success ride back on
+    Turn.meta["retries"]; retries that ended in failure ride on
+    ModelError.attempts. The loop writes both into the trace, so the record
+    exists whether the call recovered or not.
+    """
+
+    def __init__(self, inner: ModelClient, *, budget_s: float = 180,
+                 max_attempts: int = 5, sleep=asyncio.sleep, rng=random.random):
+        self.inner = inner
+        self.name = inner.name
+        self.budget_s, self.max_attempts = budget_s, max_attempts
+        self._sleep, self._rng = sleep, rng
+
+    def delay(self, exc: Exception, attempt: int) -> float:
+        # Honour Retry-After exactly when the server sends it; otherwise
+        # jittered exponential, capped. A retry slow enough to outlive the
+        # five-minute cache TTL turns a cheap turn into a full-price one.
+        ra = retry_after(exc)
+        if ra is not None:
+            return ra
+        return min(30.0, 2.0 ** attempt) * (0.5 + 0.5 * self._rng())
+
+    async def complete(self, system, history, tools, *,
+                       cache: CachePlan | None = None) -> Turn:
+        start = time.monotonic()
+        attempts: list[dict] = []
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                turn = await self.inner.complete(system, history, tools,
+                                                 cache=cache)
+            except Exception as exc:          # noqa: BLE001 -- classified below
+                kind = classify(exc)
+                spent = time.monotonic() - start
+                attempts.append({"attempt": attempt, "kind": kind,
+                                 "error": str(exc)[:300],
+                                 "spent_s": round(spent, 1)})
+                if (kind not in RETRYABLE or attempt == self.max_attempts
+                        or spent > self.budget_s):
+                    cls = ContextExceeded if kind == CONTEXT_LENGTH else ModelError
+                    raise cls(kind, exc, attempts) from exc
+                await self._sleep(self.delay(exc, attempt))
+                continue
+            if attempts:
+                turn.meta["retries"] = attempts
+            return turn
+        raise AssertionError("unreachable")
 
 
 def build(provider: str | None = None, model: str | None = None,
@@ -17,16 +139,17 @@ def build(provider: str | None = None, model: str | None = None,
     key = config.require_key(provider)
 
     if provider == "openrouter":
-        return OpenAIChatClient(
+        client = OpenAIChatClient(
             model=model, api_key=key, max_tokens=max_tokens,
             base_url=config.OPENROUTER_BASE_URL,
-            # Optional OpenRouter attribution; harmless to leave in.
-            headers={"HTTP-Referer": config.APP_URL,
-                     "X-Title": config.APP_TITLE},
-        )
-    if provider == "openai":
-        return OpenAIChatClient(model=model, api_key=key, max_tokens=max_tokens)
-    if provider == "anthropic":
-        return AnthropicMessagesClient(model=model, api_key=key,
-                                       max_tokens=max_tokens)
-    raise SystemExit(f"Unknown HX_PROVIDER={provider!r}")
+            headers={"HTTP-Referer": config.APP_URL, "X-Title": config.APP_TITLE},
+            explicit_cache=model.startswith("anthropic/"),
+            route_provider=config.ROUTE_PROVIDER)
+    elif provider == "openai":
+        client = OpenAIChatClient(model=model, api_key=key, max_tokens=max_tokens)
+    elif provider == "anthropic":
+        client = AnthropicMessagesClient(model=model, api_key=key,
+                                         max_tokens=max_tokens)
+    else:
+        raise SystemExit(f"Unknown HX_PROVIDER={provider!r}")
+    return Retrying(client)

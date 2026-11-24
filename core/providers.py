@@ -7,11 +7,19 @@ from __future__ import annotations
 
 import json
 
-from .protocol import (AssistantStep, Step, ToolCall, ToolSpec, ToolStep,
-                       Turn, Usage, UserStep)
+from .protocol import (AssistantStep, CachePlan, Step, ToolCall, ToolSpec,
+                       ToolStep, Turn, Usage, UserStep)
+from .trace import digest
 
 
 REQUEST_TIMEOUT_S = 120
+
+
+def _part(text: str, breakpoint: bool) -> dict:
+    p = {"type": "text", "text": text}
+    if breakpoint:
+        p["cache_control"] = {"type": "ephemeral"}
+    return p
 
 
 def _parse(raw: str) -> dict | None:
@@ -25,19 +33,28 @@ class OpenAIChatClient:
     """OpenAI chat-completions: OpenAI itself, OpenRouter, most gateways."""
 
     def __init__(self, *, model: str, api_key: str, base_url: str | None = None,
-                 max_tokens: int = 4096, headers: dict | None = None):
+                 max_tokens: int = 4096, headers: dict | None = None,
+                 explicit_cache: bool = False, route_provider: str = ""):
         try:
             from openai import AsyncOpenAI
         except ImportError:  # pragma: no cover
             raise SystemExit("This provider needs the SDK: pip install openai")
         self.name = model
         self.max_tokens = max_tokens
-        # An explicit timeout, because the SDK default is 600s and a socket
-        # that died while the laptop slept should not hold a Gym run hostage
-        # for ten minutes before failing. This is a ceiling, not a retry
-        # policy -- the error taxonomy and backoff arrive at M4.
+        # Anthropic models never cache without a cache_control marker --
+        # measured: three identical calls, 0 cached tokens each. Implicit-
+        # cache models (Gemma, DeepSeek) need no markers and get none.
+        self.explicit_cache = explicit_cache
+        self.openrouter = bool(base_url and "openrouter" in base_url)
+        # Implicit caches live on the provider that served the last turn;
+        # default routing moved conversations between providers mid-session
+        # and missed. Pinning buys hits and costs failover -- record it.
+        self.route_provider = route_provider
+        # max_retries=0: the harness owns the ONLY retry policy (model.py).
+        # The SDK retries twice by default, which silently turns one 120s
+        # timeout into six minutes the trace never sees.
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url,
-                                  timeout=REQUEST_TIMEOUT_S,
+                                  timeout=REQUEST_TIMEOUT_S, max_retries=0,
                                   default_headers=headers or {})
 
     @staticmethod
@@ -69,13 +86,41 @@ class OpenAIChatClient:
                             "content": step.output})
         return out
 
-    async def complete(self, system: str, history, tools) -> Turn:
+    @classmethod
+    def render(cls, system: str, history, cache: CachePlan | None,
+               explicit: bool) -> list[dict]:
+        """The exact messages sent. Static so tests render without a key."""
+        out = cls._messages(system, history)
+        if not (explicit and cache):
+            return out
+        parts = [_part(l.text, l.breakpoint) for l in cache.layers if l.text]
+        out[0] = {"role": "system", "content": parts or system}
+        if cache.rolling and len(out) > 1:
+            # The rolling breakpoint goes on the newest message, whatever its
+            # role. Verified through OpenRouter on tool-role messages: the
+            # next request read 3,930 of the previous request's 3,936 tokens.
+            last = out[-1]
+            if isinstance(last.get("content"), str) and last["content"]:
+                last["content"] = [_part(last["content"], True)]
+        return out
+
+    async def complete(self, system: str, history, tools, *,
+                       cache: CachePlan | None = None) -> Turn:
+        messages = self.render(system, history, cache, self.explicit_cache)
+        tool_json = self._tools(tools)
+        extra: dict = {}
+        if self.openrouter:
+            extra["usage"] = {"include": True}       # billed cost per call
+            if self.route_provider:
+                extra["provider"] = {"order": [self.route_provider],
+                                     "allow_fallbacks": False}
         resp = await self.client.chat.completions.create(
             model=self.name,
             max_tokens=self.max_tokens,
-            messages=self._messages(system, history),
-            tools=self._tools(tools),
+            messages=messages,
+            tools=tool_json,
             tool_choice="auto",
+            extra_body=extra or None,
         )
         choice = resp.choices[0]
         msg = choice.message
@@ -85,11 +130,28 @@ class OpenAIChatClient:
                      raw_args=c.function.arguments or "")
             for c in (msg.tool_calls or [])
         )
+        u = resp.usage
+        details = getattr(u, "prompt_tokens_details", None)
         return Turn(
             text=msg.content or "",
             tool_calls=calls,
             finish_reason=choice.finish_reason or "stop",
-            usage=Usage(resp.usage.prompt_tokens, resp.usage.completion_tokens),
+            usage=Usage(
+                input_tokens=u.prompt_tokens,         # total, cached included
+                output_tokens=u.completion_tokens,
+                cached_tokens=(getattr(details, "cached_tokens", 0) or 0)
+                if details is not None else 0,
+                cost_usd=(u.model_extra or {}).get("cost")),
+            meta={
+                "served_by": (resp.model_extra or {}).get("provider"),
+                # An alias like ~deepseek/deepseek-flash-latest moves when a
+                # new release ships. The resolved id is what actually ran.
+                "resolved_model": resp.model,
+                # The RENDERED prefix, markers included: caching keys on
+                # literal bytes, which the neutral prefix_sha cannot see.
+                "wire_prefix_sha": digest({"tools": tool_json,
+                                           "system": messages[0]}),
+            },
         )
 
 
@@ -104,7 +166,7 @@ class AnthropicMessagesClient:
         self.name = model
         self.max_tokens = max_tokens
         self.client = AsyncAnthropic(api_key=api_key,
-                                     timeout=REQUEST_TIMEOUT_S)
+                                     timeout=REQUEST_TIMEOUT_S, max_retries=0)
 
     @staticmethod
     def _tools(specs) -> list[dict]:
@@ -136,13 +198,33 @@ class AnthropicMessagesClient:
                     out.append({"role": "user", "content": [block]})
         return out
 
-    async def complete(self, system: str, history, tools) -> Turn:
+    @classmethod
+    def render(cls, system: str, history, cache: CachePlan | None):
+        """(system, messages) as sent. Native Anthropic always caches
+        explicitly, so a plan is rendered whenever one is given."""
+        messages = cls._messages(history)
+        if not cache:
+            return system, messages
+        sys_blocks = [_part(l.text, l.breakpoint) for l in cache.layers if l.text]
+        if cache.rolling and messages:
+            last = messages[-1]
+            if isinstance(last["content"], str):
+                last["content"] = [_part(last["content"], True)]
+            elif last["content"]:
+                last["content"][-1] = {**last["content"][-1],
+                                       "cache_control": {"type": "ephemeral"}}
+        return (sys_blocks or system), messages
+
+    async def complete(self, system: str, history, tools, *,
+                       cache: CachePlan | None = None) -> Turn:
+        sys_payload, messages = self.render(system, history, cache)
+        tool_json = self._tools(tools)
         resp = await self.client.messages.create(
             model=self.name,
             max_tokens=self.max_tokens,
-            system=system,                       # top-level, not a message
-            messages=self._messages(history),
-            tools=self._tools(tools),
+            system=sys_payload,                  # top-level, not a message
+            messages=messages,
+            tools=tool_json,
         )
         text = "".join(b.text for b in resp.content if b.type == "text")
         calls = tuple(
@@ -151,9 +233,21 @@ class AnthropicMessagesClient:
                      raw_args=json.dumps(b.input))
             for b in resp.content if b.type == "tool_use"
         )
+        u = resp.usage
+        read = getattr(u, "cache_read_input_tokens", 0) or 0
+        write = getattr(u, "cache_creation_input_tokens", 0) or 0
         return Turn(
             text=text,
             tool_calls=calls,
             finish_reason=resp.stop_reason or "stop",
-            usage=Usage(resp.usage.input_tokens, resp.usage.output_tokens),
+            # Native input_tokens counts only what came AFTER the last cache
+            # hit. Normalise to the protocol's meaning -- all input -- or
+            # cache_hit is meaningless and tokens/solved appears to collapse.
+            # UNVERIFIED LIVE: this client has never run against the API.
+            usage=Usage(input_tokens=u.input_tokens + read + write,
+                        output_tokens=u.output_tokens,
+                        cached_tokens=read, cache_write_tokens=write),
+            meta={"served_by": "anthropic", "resolved_model": resp.model,
+                  "wire_prefix_sha": digest({"tools": tool_json,
+                                             "system": sys_payload})},
         )

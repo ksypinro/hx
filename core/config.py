@@ -60,3 +60,18 @@ def require_key(provider: str) -> str:
 # report per backend, because a row that says 20/20 without naming the
 # backend is a number that gets quoted without its caveat.
 SANDBOX = os.getenv("HX_SANDBOX", "host").strip().lower()
+
+# Pin OpenRouter to one upstream provider (e.g. "Wafer"). Implicit caches
+# (Gemma, DeepSeek) live on whichever provider served the previous turn, and
+# default routing moved conversations between providers mid-session and
+# missed. Pinning buys cache hits and costs failover: an outage fails the
+# call instead of rerouting. Empty means "let OpenRouter route". Recorded in
+# every snapshot, because a pinned and an unpinned run are different
+# experiments.
+ROUTE_PROVIDER = os.getenv("HX_ROUTE_PROVIDER", "").strip()
+
+# Deliberately breaks the cache: a fresh timestamp ahead of the system prompt
+# on every turn. Skips the prefix lint and the replay gate, and stamps the
+# snapshot so the run can never be mistaken for a real one. For the M4
+# experiment only.
+UNSAFE_PREFIX_EXPERIMENT = os.getenv("HX_UNSAFE_PREFIX_EXPERIMENT", "") == "1"

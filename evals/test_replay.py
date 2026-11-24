@@ -5,6 +5,7 @@ of failing -- which is the only thing that makes the positive ones mean
 anything.
 """
 import asyncio
+from dataclasses import replace
 import sys
 import tempfile
 from pathlib import Path
@@ -87,9 +88,9 @@ def test_replay_catches_changed_dispatch():
     different context and asks for something the recording never contained."""
     original = loop.assemble
 
-    def amnesia(state):
-        system, history = original(state)
-        return system, history[:1]        # forget everything after the task
+    def amnesia(state, env, cfg):
+        a = original(state, env, cfg)
+        return replace(a, history=a.history[:1])   # forget all but the task
     loop.assemble = amnesia
     try:
         res = asyncio.run(replay(G1))

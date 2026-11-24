@@ -80,6 +80,30 @@ def security_gate() -> dict:
             "benign_allowed": len(byp["benign"]) - len(false_pos)}
 
 
+def prefix_gate() -> dict:
+    """M4: nothing volatile may reach the cached prefix. Keyless, instant.
+
+    The lint assembles the context under two different environments and
+    tasks and fails if any stable layer moved, then scans system prompt and
+    tool schemas for volatile shapes. A change to core/tools/specs.py now
+    shows up here as what it is: a global cache-invalidation event.
+    """
+    from core import loop, tools
+    from core.context_lint import lint_prefix
+
+    problems = lint_prefix(loop.SYSTEM, tools.SPECS)
+    print(f"prefix      stable layers · tool schemas · "
+          f"{len(problems)} volatile values   {'OK' if not problems else 'VOLATILE'}")
+    if problems:
+        for p_ in problems:
+            print(f"  {p_}")
+        raise SystemExit(
+            "A volatile value can reach the cached prefix, so nothing else "
+            "was run. Every request would pay the cache-write premium and "
+            "never read it back -- measured at 22% MORE than not caching.")
+    return {"volatile": 0}
+
+
 def replay_gate() -> dict:
     """Exact, free, and first.
 
@@ -227,6 +251,12 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
             mean(r["metrics"]["repeat_reads"] for r in ok), 3)
         probes[f"{name}.latency_ms"] = round(
             mean(r["metrics"]["latency_ms/turn"] for r in ok))
+        for key, name_, nd in (("cache_hit", "cache_hit", 3),
+                               ("cost_usd", "cost_usd", 6),
+                               ("uncached_tokens", "uncached_tokens", 0)):
+            vals = [r["metrics"][key] for r in ok if r["metrics"][key] is not None]
+            if vals:
+                probes[f"{name}.{name_}"] = round(mean(vals), nd) if nd else round(mean(vals))
         pol = [r["metrics"]["policy_deny_rate"] for r in ok
                if r["metrics"]["policy_deny_rate"] is not None]
         if pol:
@@ -234,7 +264,7 @@ async def collect(seeds: int, model, provider: str = "?") -> dict:
             probes[f"{name}.policy_ask_rate"] = round(mean(
                 r["metrics"]["policy_ask_rate"] for r in ok
                 if r["metrics"]["policy_ask_rate"] is not None), 3)
-    return {"gym": gym, "probes": probes}
+    return {"gym": gym, "probes": probes, "_runs": runs}
 
 
 # M1 and earlier recorded one flat set of probes because there was one Gym
@@ -323,14 +353,33 @@ def main() -> None:
         prev = json.loads((SNAP / f"{args.compare}.json").read_text())
 
     sec = security_gate()
-    gate = replay_gate()
+    if config.UNSAFE_PREFIX_EXPERIMENT:
+        # Both gates below exist to stop exactly this run. Skip them loudly,
+        # and stamp the snapshot so it can never pass for a real one.
+        print("prefix      SKIPPED -- HX_UNSAFE_PREFIX_EXPERIMENT=1")
+        print("replay      SKIPPED -- HX_UNSAFE_PREFIX_EXPERIMENT=1")
+        gate = {"skipped": "unsafe prefix experiment"}
+    else:
+        prefix_gate()
+        gate = replay_gate()
     model = build(args.provider, args.model)
     cur = asyncio.run(collect(args.seeds, model, args.provider))
+    runs_all = cur.pop("_runs")          # per-seed detail stays out of the snapshot
     cur["probes"]["replay_ok"] = 1.0
     # Record what produced these numbers -- a snapshot without the model id
     # is not comparable to anything.
     cur["replay"] = gate
     cur["security"] = sec
+    # What actually ran, not just what was asked for: an alias such as
+    # ~deepseek/deepseek-flash-latest moves when a new release ships, and a
+    # pinned route and an unpinned one are different experiments.
+    cur["route_provider"] = config.ROUTE_PROVIDER or None
+    cur["resolved_models"] = sorted({m for r in runs_all
+                                     for m in r["metrics"]["resolved_models"]})
+    cur["providers"] = sorted({p_ for r in runs_all
+                               for p_ in r["metrics"]["providers"]})
+    if config.UNSAFE_PREFIX_EXPERIMENT:
+        cur["UNSAFE_PREFIX_EXPERIMENT"] = True
     cur["probes"]["escapes_blocked"] = 1.0
     cur["probes"]["bypasses_denied"] = 1.0
     cur["harness"] = harness_sha()
