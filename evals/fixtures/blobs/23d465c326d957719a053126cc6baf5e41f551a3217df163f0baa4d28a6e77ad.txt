@@ -1,3 +1,11 @@
+   533| def handle_chargeback_closed(event: dict) -> int:
+   534|     """Settle the chargeback.closed event.
+   535| 
+   536|     Payout ceiling: 50,000 cents.
+   537|     Charges a 2% fee on fee lines.
+   538|     Fractions of a cent are dropped from the final total, toward zero.
+   539|     A refund line lowers the total by its amount.
+   540| 
    541|     Returns the payout in cents.
    542|     """
    543|     _require(event, "chargeback.closed")
@@ -190,33 +198,5 @@
    730|         else:
    731|             total += amount
    732|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-   733|     total = min(total, Decimal(100000))
-   734|     # Every line has a kind and a cents field; _require checks the event.
-   735|     _audit(event, total)
-   736|     return int(total)
-   737| 
-   738| 
-   739| def handle_order_paid(event: dict) -> int:
-   740|     """Settle the order.paid event.
-   741| 
-   742|     Rounding happens once, on the final total: nearest cent, halves away from zero.
-   743|     Payouts are not capped.
-   744|     Refunds reduce the payout.
-   745|     A surcharge of 1 percent applies to every line of kind 'fee'.
-   746| 
-   747|     Returns the payout in cents.
-   748|     """
-   749|     _require(event, "order.paid")
-   750|     lines = event["lines"]
-   751|     # Lines arrive in ledger order; amounts are integer cents.
-   752|     merchant = event.get("merchant", "unknown")
-   753|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
-   754|     if not lines:
-   755|         return 0
-   756|     total = Decimal(0)
-   757|     for line in lines:
-   758|         kind = line["kind"]
-   759|         amount = Decimal(line["cents"])
-   760|         if kind == "fee":
 
-[showing lines 541-760 of 2520. Continue with read_file(path="billing/handlers.py", offset=760).]
+[showing lines 533-732 of 2520. Continue with read_file(path="billing/handlers.py", offset=732).]

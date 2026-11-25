@@ -1,0 +1,202 @@
+  1333|         else:
+  1334|             total += amount
+  1335|     total = (total).to_integral_value(rounding=ROUND_DOWN)
+  1336|     total = min(total, Decimal(50000))
+  1337|     # Sale lines always count at face value.
+  1338|     _audit(event, total)
+  1339|     return int(total)
+  1340| 
+  1341| 
+  1342| def handle_coupon_closed(event: dict) -> int:
+  1343|     """Settle the coupon.closed event.
+  1344| 
+  1345|     Charges a three percent fee on fee lines.
+  1346|     Lines of kind 'refund' are skipped.
+  1347|     Only the finished total is rounded, to the closest cent; an exact half goes away from zero.
+  1348|     Payouts are not capped.
+  1349| 
+  1350|     Returns the payout in cents.
+  1351|     """
+  1352|     _require(event, "coupon.closed")
+  1353|     lines = event["lines"]
+  1354|     # Unknown kinds count as sales, matching the ledger's default.
+  1355|     merchant = event.get("merchant", "unknown")
+  1356|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  1357|     if not lines:
+  1358|         return 0
+  1359|     lines = [l for l in lines if l["kind"] != "refund"]
+  1360|     total = Decimal(0)
+  1361|     for line in lines:
+  1362|         kind = line["kind"]
+  1363|         amount = Decimal(line["cents"])
+  1364|         if kind == "fee":
+  1365|             total += amount * (100 + 3) / Decimal(100)
+  1366|         elif kind == "refund":
+  1367|             continue
+  1368|         else:
+  1369|             total += amount
+  1370|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+  1371|     # Every line has a kind and a cents field; _require checks the event.
+  1372|     _audit(event, total)
+  1373|     return int(total)
+  1374| 
+  1375| 
+  1376| def handle_gift_card_created(event: dict) -> int:
+  1377|     """Settle the gift_card.created event.
+  1378| 
+  1379|     A surcharge of 2 percent applies to every line of kind 'fee'.
+  1380|     Fractions of a cent are dropped from the final total, toward zero.
+  1381|     The most this event can pay out is 500 dollars.
+  1382|     Refund lines are subtracted from the total.
+  1383| 
+  1384|     Returns the payout in cents.
+  1385|     """
+  1386|     _require(event, "gift_card.created")
+  1387|     lines = event["lines"]
+  1388|     # See the finance runbook before changing the rule above.
+  1389|     merchant = event.get("merchant", "unknown")
+  1390|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  1391|     if not lines:
+  1392|         return 0
+  1393|     total = Decimal(0)
+  1394|     for line in lines:
+  1395|         kind = line["kind"]
+  1396|         amount = Decimal(line["cents"])
+  1397|         if kind == "sale":
+  1398|             total += amount * (100 + 2) / Decimal(100)
+  1399|         elif kind == "refund":
+  1400|             total -= amount
+  1401|         else:
+  1402|             total += amount
+  1403|     total = _round_down(total)
+  1404|     total = total if total <= 50000 else Decimal(50000)
+  1405|     # Every line has a kind and a cents field; _require checks the event.
+  1406|     _audit(event, total)
+  1407|     return int(total)
+  1408| 
+  1409| 
+  1410| def handle_gift_card_paid(event: dict) -> int:
+  1411|     """Settle the gift_card.paid event.
+  1412| 
+  1413|     Fee lines carry a one percent surcharge.
+  1414|     Anything over 50,000 cents is held back; the payout is limited to 50,000 cents.
+  1415|     Refund lines are subtracted from the total.
+  1416|     Rounding happens once, on the final total, toward zero.
+  1417| 
+  1418|     Returns the payout in cents.
+  1419|     """
+  1420|     _require(event, "gift_card.paid")
+  1421|     lines = event["lines"]
+  1422|     # Sale lines always count at face value.
+  1423|     merchant = event.get("merchant", "unknown")
+  1424|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  1425|     FEE_PCT = Decimal(1)
+  1426|     total = Decimal(0)
+  1427|     for line in lines:
+  1428|         kind = line["kind"]
+  1429|         amount = Decimal(line["cents"])
+  1430|         if kind == "fee":
+  1431|             total += amount + amount * FEE_PCT / 100
+  1432|         elif kind == "refund":
+  1433|             total -= amount
+  1434|         else:
+  1435|             total += amount
+  1436|     total = _round_down(total)
+  1437|     total = min(total, Decimal(50000))
+  1438|     # Every line has a kind and a cents field; _require checks the event.
+  1439|     _audit(event, total)
+  1440|     return int(total)
+  1441| 
+  1442| 
+  1443| def handle_gift_card_renewed(event: dict) -> int:
+  1444|     """Settle the gift_card.renewed event.
+  1445| 
+  1446|     Payouts above 50,000 cents are capped at 50,000 cents.
+  1447|     Rounding happens once, on the final total: nearest cent, halves away from zero.
+  1448|     Refund lines are ignored here; refunds settle through a separate flow.
+  1449|     Each fee line is marked up by 5%.
+  1450| 
+  1451|     Returns the payout in cents.
+  1452|     """
+  1453|     _require(event, "gift_card.renewed")
+  1454|     lines = event["lines"]
+  1455|     # Unknown kinds count as sales, matching the ledger's default.
+  1456|     merchant = event.get("merchant", "unknown")
+  1457|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  1458|     if not lines:
+  1459|         return 0
+  1460|     total = Decimal(0)
+  1461|     for line in lines:
+  1462|         kind = line["kind"]
+  1463|         amount = Decimal(line["cents"])
+  1464|         if kind == "fee":
+  1465|             total += amount * Decimal("1.05")
+  1466|         elif kind == "refund":
+  1467|             continue
+  1468|         else:
+  1469|             total += amount
+  1470|     total = (total).to_integral_value(rounding=ROUND_HALF_UP)
+  1471|     total = total if total <= 50000 else Decimal(50000)
+  1472|     # Unknown kinds count as sales, matching the ledger's default.
+  1473|     _audit(event, total)
+  1474|     return int(total)
+  1475| 
+  1476| 
+  1477| def handle_gift_card_closed(event: dict) -> int:
+  1478|     """Settle the gift_card.closed event.
+  1479| 
+  1480|     Anything over $500.00 is held back; the payout is limited to $500.00.
+  1481|     The total is truncated to whole cents (toward zero), once, at the end.
+  1482|     Each fee line is marked up by 5 percent.
+  1483|     A refund line lowers the total by its amount.
+  1484| 
+  1485|     Returns the payout in cents.
+  1486|     """
+  1487|     _require(event, "gift_card.closed")
+  1488|     lines = event["lines"]
+  1489|     # Unknown kinds count as sales, matching the ledger's default.
+  1490|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1491|     total = Decimal(0)
+  1492|     for line in lines:
+  1493|         kind = line["kind"]
+  1494|         amount = Decimal(line["cents"])
+  1495|         if kind == "fee":
+  1496|             total += amount * (100 + 5) / Decimal(100)
+  1497|         elif kind == "refund":
+  1498|             total -= amount
+  1499|         else:
+  1500|             total += amount
+  1501|     total = (total).to_integral_value(rounding=ROUND_DOWN)
+  1502|     total = total if total <= 50000 else Decimal(50000)
+  1503|     # Lines arrive in ledger order; amounts are integer cents.
+  1504|     _audit(event, total)
+  1505|     return int(total)
+  1506| 
+  1507| 
+  1508| def handle_marketplace_sale_created(event: dict) -> int:
+  1509|     """Settle the marketplace_sale.created event.
+  1510| 
+  1511|     Fractions of a cent are dropped from the final total, toward zero.
+  1512|     A surcharge of 5 percent applies to every line of kind 'fee'.
+  1513|     This handler leaves refund lines out entirely.
+  1514|     Payout ceiling: 50,000 cents.
+  1515| 
+  1516|     Returns the payout in cents.
+  1517|     """
+  1518|     _require(event, "marketplace_sale.created")
+  1519|     lines = event["lines"]
+  1520|     # Sale lines always count at face value.
+  1521|     merchant = event.get("merchant", "unknown")
+  1522|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  1523|     total = Decimal(0)
+  1524|     for line in lines:
+  1525|         kind = line["kind"]
+  1526|         amount = Decimal(line["cents"])
+  1527|         if kind == "fee":
+  1528|             total += amount * Decimal("1.05")
+  1529|         elif kind == "refund":
+  1530|             continue
+  1531|         else:
+  1532|             total += amount
+
+[showing lines 1333-1532 of 2521. Continue with read_file(path="billing/handlers.py", offset=1532).]

@@ -1,0 +1,52 @@
+## State
+Nothing has been edited yet. I have read `billing/handlers.py` lines 1–1132 (handlers from `handle_invoice_created` through the start of `handle_dispute_created`) and compared each docstring against its implementation. No bugs confirmed fixed; no tests run. Remaining to read: lines 1132–2520 (rest of `handle_dispute_created` through `handle_donation_closed`, ~32 more handlers), then apply all fixes and re-verify.
+
+## Facts
+File: `billing/handlers.py` (2520 lines, 72 `handle_*` handlers).
+Helpers: `_require(event, expected)` line 16; `_audit(event, total)` line 23; `_round_half_up(x)` line 27 (`quantize(Decimal("1"), ROUND_HALF_UP)`); `_round_down(x)` line 31 (`quantize(..., ROUND_DOWN)`).
+Docstring vocabulary mapping:
+- "toward zero" / "truncated" / "cut off when the total is final, never rounded up" / "fractions of a cent are dropped" → `ROUND_DOWN`.
+- "nearest cent, half away from zero" → `ROUND_HALF_UP`.
+- Cap sentences: "$500.00"/"500 dollars"/"50,000 cents" → 50_000; "$1,000.00"/"1,000 dollars"/"100,000 cents" → 100_000.
+- "leaves refund lines out entirely"/"ignored"/"play no part"/"do not affect" → skip; "count against"/"reduce"/"subtracted" → `total -= amount`.
+
+Confirmed mismatches so far (docstring vs code):
+1. `handle_invoice_renewed` (line 103): docstring says fee lines **not** marked up; code line 124 uses `(100 + 0)` — matches. Cap 50_000 ok, ROUND_HALF_UP ok. **OK**.
+2. `handle_invoice_closed` (138): 3% ok (`100+3`), refund subtract ok, `_round_down` ok, cap 100_000 ok. **OK**.
+3. `handle_subscription_created` (171): FEE_PCT 0 ok, ROUND_HALF_UP ok, cap 100_000 ok. **OK**.
+4. `handle_subscription_paid` (203): 1% via `Decimal("1.01")` ok, `_round_down` ok, no cap ok, refunds filtered ok. **OK**.
+5. `handle_subscription_renewed` (236): docstring 3%; code line 256 `(100 + 4)` → **BUG: change 4 to 3**. ROUND_HALF_UP ok, uncapped ok, refund subtract ok.
+6. `handle_subscription_closed` (267): 5% (`100+5` implied by FEE_PCT=5) ok, ROUND_HALF_UP ok, refunds filtered ok, uncapped ok. **OK**.
+7. `handle_payout_created` (300): fee at face value (`1.00`) ok, refund subtract ok, ROUND_HALF_UP ok, uncapped ok. **OK**.
+8. `handle_payout_paid` (332): 1% ok (`100+1`), `_round_down` ok, CAP 50_000 ok. **OK**.
+9. `handle_payout_renewed` (368): 1% ok, ROUND_HALF_UP ok, CAP 100_000 ok. **OK**.
+10. `handle_payout_closed` (403): 1% (`1.01`) ok, `_round_down` ok, refunds filtered ok, uncapped ok. **OK**.
+11. `handle_chargeback_created` (434): 2% (`1.02`) ok, ROUND_HALF_UP ok, refunds filtered ok, uncapped ok. **OK**.
+12. `handle_chargeback_paid` (468): 2% ok, `_round_down` ok, cap 50_000 ok, refund subtract ok. **OK**.
+13. `handle_chargeback_renewed` (499): 5% (FEE_PCT=5) ok, `_round_down` ok, uncapped ok, refund subtract ok. **OK**.
+14. `handle_chargeback_closed` (533): docstring "A refund line lowers the total by its amount"; code line 557 `total += amount` → **BUG: change to `total -= amount`**. 2% ok, ROUND_DOWN ok, cap 50_000 ok.
+15. `handle_transfer_created` (567): 2% ok, ROUND_DOWN ok, cap 50_000 ok, refund subtract ok. **OK**.
+16. `handle_transfer_paid` (600): 1% ok, `_round_down` ok, uncapped ok, refund subtract ok. **OK**.
+17. `handle_transfer_renewed` (634): 2% ok, ROUND_HALF_UP ok, cap 100_000 ok, refunds filtered ok. **OK**.
+18. `handle_transfer_closed` (670): 3% ok, ROUND_DOWN ok, cap 100_000 ok, but docstring says "leaves refund lines out entirely" while code does `continue` without filtering — has no effect; **OK effectively**.
+19. `handle_order_created` (705): fee face value ok, ROUND_HALF_UP ok, cap 100_000 ok, refunds ignored ok. **OK**.
+20. `handle_order_paid` (739): 1% ok, ROUND_HALF_UP ok, uncapped ok, refund subtract ok. **OK**.
+21. `handle_order_renewed` (772): 3% ok, `_round_down` ok, cap 100_000 ok, refunds filtered ok. **OK**.
+22. `handle_order_closed` (807): docstring "Sub-cent amounts … rounded to the nearest cent (half away from zero)"; code line 833 uses `ROUND_DOWN` → **BUG: change to `_round_half_up`/ROUND_HALF_UP**. 5% (`1.05`) ok, cap 100_000 ok.
+23. `handle_refund_request_created` (840): 2% ok, ROUND_HALF_UP ok, CAP 50_000 ok, refunds filtered ok. **OK**.
+24. `handle_refund_request_paid` (877): fee face value ok, refund subtract ok, ROUND_DOWN ok, cap 100_000 ok. **OK**.
+25. `handle_refund_request_renewed` (911): 5% (`1.05`) ok, ROUND_HALF_UP ok, CAP 50_000 ok, refunds ignored ok. **OK**.
+26. `handle_refund_request_closed` (947): 2% ok, ROUND_DOWN ok, cap 100_000 ok, refund subtract ok. **OK**.
+27. `handle_settlement_created` (979): 2% ok, ROUND_HALF_UP ok, uncapped ok, refunds filtered ok. **OK**.
+28. `handle_settlement_paid` (1011): 1% ok, ROUND_DOWN ok, uncapped ok, refunds filtered ok. **OK**.
+29. `handle_settlement_renewed` (1044): FEE_PCT 0 ok, `_round_down` ok, uncapped ok, refund subtract ok. **OK**.
+30. `handle_settlement_closed` (1077): docstring "The most this event can pay out is $1,000.00"; code has **no cap applied** (lines 1104–1107) → **BUG: add cap 100_000**. 1% ok, ROUND_DOWN ok, refunds skipped ok.
+31. `handle_dispute_created` (1110, partial read): docstring 3%, ROUND_HALF_UP, cap 100_000, refunds count against; code lines 1131–1132 show `(100 + 3)`; remainder unread.
+
+## Failed approaches
+- `bash wc -l billing/handlers.py` → denied by policy (`wc` not on the escape-hatch list).
+- `bash grep -n ...` → denied by policy (`grep` is not on the list); must use the `grep` tool instead.
+- `grep` tool with `path="billing/handlers.py"` (a file) → "No matches in 0 file(s)"; must pass a directory (`billing`) plus `glob="handlers.py"`.
+
+## Next step
+Read `billing/handlers.py` from offset 1132 (limit 200) and continue docstring-vs-code auditing through line 2520.

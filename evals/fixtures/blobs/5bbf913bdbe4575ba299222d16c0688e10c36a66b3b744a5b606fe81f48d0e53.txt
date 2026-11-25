@@ -1,0 +1,202 @@
+  1733|         amount = Decimal(line["cents"])
+  1734|         if kind == "fee":
+  1735|             total += amount * Decimal("1.03")
+  1736|         elif kind == "refund":
+  1737|             continue
+  1738|         else:
+  1739|             total += amount
+  1740|     total = (total).to_integral_value(rounding=ROUND_DOWN)
+  1741|     total = min(total, Decimal(100000))
+  1742|     # Totals are accumulated as Decimal to avoid float drift.
+  1743|     _audit(event, total)
+  1744|     return int(total)
+  1745| 
+  1746| 
+  1747| def handle_rental_closed(event: dict) -> int:
+  1748|     """Settle the rental.closed event.
+  1749| 
+  1750|     Payouts above 50,000 cents are capped at 50,000 cents.
+  1751|     A refund line lowers the total by its amount.
+  1752|     Rounding happens once, on the final total: nearest cent, halves away from zero.
+  1753|     Fee lines carry a 1 percent surcharge.
+  1754| 
+  1755|     Returns the payout in cents.
+  1756|     """
+  1757|     _require(event, "rental.closed")
+  1758|     lines = event["lines"]
+  1759|     # Sale lines always count at face value.
+  1760|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1761|     if not lines:
+  1762|         return 0
+  1763|     FEE_PCT = Decimal(1)
+  1764|     total = Decimal(0)
+  1765|     for line in lines:
+  1766|         kind = line["kind"]
+  1767|         amount = Decimal(line["cents"])
+  1768|         if kind == "fee":
+  1769|             total += amount + amount * FEE_PCT / 100
+  1770|         elif kind == "refund":
+  1771|             total -= amount
+  1772|         else:
+  1773|             total += amount
+  1774|     total = _round_half_up(total)
+  1775|     total = total if total <= 50000 else Decimal(50000)
+  1776|     # Totals are accumulated as Decimal to avoid float drift.
+  1777|     _audit(event, total)
+  1778|     return int(total)
+  1779| 
+  1780| 
+  1781| def handle_booking_created(event: dict) -> int:
+  1782|     """Settle the booking.created event.
+  1783| 
+  1784|     This handler leaves refund lines out entirely.
+  1785|     Payouts above $1,000.00 are capped at $1,000.00.
+  1786|     On top of each fee line, add 3 percent of its amount.
+  1787|     Sub-cent amounts are carried through and the total is rounded to the nearest cent at the end (half a cent rounds away from zero).
+  1788| 
+  1789|     Returns the payout in cents.
+  1790|     """
+  1791|     _require(event, "booking.created")
+  1792|     lines = event["lines"]
+  1793|     # Every line has a kind and a cents field; _require checks the event.
+  1794|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1795|     if not lines:
+  1796|         return 0
+  1797|     total = Decimal(0)
+  1798|     for line in lines:
+  1799|         kind = line["kind"]
+  1800|         amount = Decimal(line["cents"])
+  1801|         if kind == "fee":
+  1802|             total += amount * (100 + 3) / Decimal(100)
+  1803|         elif kind == "refund":
+  1804|             continue
+  1805|         else:
+  1806|             total += amount
+  1807|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+  1808|     CAP = 100_000
+  1809|     if total > CAP:
+  1810|         total = Decimal(CAP)
+  1811|     # Totals are accumulated as Decimal to avoid float drift.
+  1812|     _audit(event, total)
+  1813|     return int(total)
+  1814| 
+  1815| 
+  1816| def handle_booking_paid(event: dict) -> int:
+  1817|     """Settle the booking.paid event.
+  1818| 
+  1819|     On top of each fee line, add three percent of its amount.
+  1820|     Refund lines are subtracted from the total.
+  1821|     Payout ceiling: 50,000 cents.
+  1822|     Sub-cent amounts are carried through and cut off when the total is final, never rounded up.
+  1823| 
+  1824|     Returns the payout in cents.
+  1825|     """
+  1826|     _require(event, "booking.paid")
+  1827|     lines = event["lines"]
+  1828|     # Lines arrive in ledger order; amounts are integer cents.
+  1829|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1830|     if not lines:
+  1831|         return 0
+  1832|     total = Decimal(0)
+  1833|     for line in lines:
+  1834|         kind = line["kind"]
+  1835|         amount = Decimal(line["cents"])
+  1836|         if kind == "fee":
+  1837|             total += amount * (100 + 3) / Decimal(100)
+  1838|         elif kind == "refund":
+  1839|             total -= amount
+  1840|         else:
+  1841|             total += amount
+  1842|     total = (total).to_integral_value(rounding=ROUND_DOWN)
+  1843|     total = min(total, Decimal(50000))
+  1844|     # Sale lines always count at face value.
+  1845|     _audit(event, total)
+  1846|     return int(total)
+  1847| 
+  1848| 
+  1849| def handle_booking_renewed(event: dict) -> int:
+  1850|     """Settle the booking.renewed event.
+  1851| 
+  1852|     Refunds do not affect this payout.
+  1853|     No upper limit applies to the payout.
+  1854|     A surcharge of 5% applies to every line of kind 'fee'.
+  1855|     Only the finished total is rounded, to the closest cent; an exact half goes away from zero.
+  1856| 
+  1857|     Returns the payout in cents.
+  1858|     """
+  1859|     _require(event, "booking.renewed")
+  1860|     lines = event["lines"]
+  1861|     # Lines arrive in ledger order; amounts are integer cents.
+  1862|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1863|     if not lines:
+  1864|         return 0
+  1865|     FEE_PCT = Decimal(5)
+  1866|     lines = [l for l in lines if l["kind"] != "refund"]
+  1867|     total = Decimal(0)
+  1868|     for line in lines:
+  1869|         kind = line["kind"]
+  1870|         amount = Decimal(line["cents"])
+  1871|         if kind == "fee":
+  1872|             total += amount + amount * FEE_PCT / 100
+  1873|         elif kind == "refund":
+  1874|             continue
+  1875|         else:
+  1876|             total += amount
+  1877|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+  1878|     # Keep this handler side-effect free apart from the audit log.
+  1879|     _audit(event, total)
+  1880|     return int(total)
+  1881| 
+  1882| 
+  1883| def handle_booking_closed(event: dict) -> int:
+  1884|     """Settle the booking.closed event.
+  1885| 
+  1886|     The total is rounded half-up to whole cents, once, at the end.
+  1887|     This handler leaves refund lines out entirely.
+  1888|     Each fee line is marked up by 1%.
+  1889|     No upper limit applies to the payout.
+  1890| 
+  1891|     Returns the payout in cents.
+  1892|     """
+  1893|     _require(event, "booking.closed")
+  1894|     lines = event["lines"]
+  1895|     # Totals are accumulated as Decimal to avoid float drift.
+  1896|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1897|     total = Decimal(0)
+  1898|     for line in lines:
+  1899|         kind = line["kind"]
+  1900|         amount = Decimal(line["cents"])
+  1901|         if kind == "fee":
+  1902|             total += amount * Decimal("1.01")
+  1903|         elif kind == "refund":
+  1904|             continue
+  1905|         else:
+  1906|             total += amount
+  1907|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+  1908|     # Sale lines always count at face value.
+  1909|     _audit(event, total)
+  1910|     return int(total)
+  1911| 
+  1912| 
+  1913| def handle_donation_created(event: dict) -> int:
+  1914|     """Settle the donation.created event.
+  1915| 
+  1916|     Fractions of a cent are dropped from the final total, toward zero.
+  1917|     Lines of kind 'refund' count against the total.
+  1918|     The payout is uncapped.
+  1919|     Fee lines carry a 1% surcharge.
+  1920| 
+  1921|     Returns the payout in cents.
+  1922|     """
+  1923|     _require(event, "donation.created")
+  1924|     lines = event["lines"]
+  1925|     # Unknown kinds count as sales, matching the ledger's default.
+  1926|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1927|     if not lines:
+  1928|         return 0
+  1929|     total = Decimal(0)
+  1930|     for line in lines:
+  1931|         kind = line["kind"]
+  1932|         amount = Decimal(line["cents"])
+
+[showing lines 1733-1932 of 2521. Continue with read_file(path="billing/handlers.py", offset=1932).]

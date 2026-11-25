@@ -118,5 +118,25 @@
    118|         return 0
    119|     total = Decimal(0)
    120|     for line in lines:
+   121|         kind = line["kind"]
+   122|         amount = Decimal(line["cents"])
+   123|         if kind == "fee":
+   124|             total += amount * (100 + 0) / Decimal(100)
+   125|         elif kind == "refund":
+   126|             total -= amount
+   127|         else:
+   128|             total += amount
+   129|     total = _round_half_up(total)
+   130|     CAP = 50_000
+   131|     if total > CAP:
+   132|         total = Decimal(CAP)
+   133|     # Lines arrive in ledger order; amounts are integer cents.
+   134|     _audit(event, total)
+   135|     return int(total)
+   136| 
+   137| 
+   138| def handle_invoice_closed(event: dict) -> int:
+   139|     """Settle the invoice.closed event.
+   140| 
 
-[showing lines 1-120 of 2520. Continue with read_file(path="billing/handlers.py", offset=120).]
+[showing lines 1-140 of 2520. Continue with read_file(path="billing/handlers.py", offset=140).]

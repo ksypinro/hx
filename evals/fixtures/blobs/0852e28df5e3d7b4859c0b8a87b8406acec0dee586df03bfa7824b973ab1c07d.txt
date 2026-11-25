@@ -1,0 +1,202 @@
+  1933|         if kind == "fee":
+  1934|             total += amount * Decimal("1.01")
+  1935|         elif kind == "refund":
+  1936|             total -= amount
+  1937|         else:
+  1938|             total += amount
+  1939|     total = _round_down(total)
+  1940|     # Unknown kinds count as sales, matching the ledger's default.
+  1941|     _audit(event, total)
+  1942|     return int(total)
+  1943| 
+  1944| 
+  1945| def handle_donation_paid(event: dict) -> int:
+  1946|     """Settle the donation.paid event.
+  1947| 
+  1948|     Payouts are not capped.
+  1949|     Only the finished total is rounded, to the closest cent; an exact half goes away from zero.
+  1950|     Charges a one percent fee on fee lines.
+  1951|     Every refund is taken back out of the payout.
+  1952| 
+  1953|     Returns the payout in cents.
+  1954|     """
+  1955|     _require(event, "donation.paid")
+  1956|     lines = event["lines"]
+  1957|     # Keep this handler side-effect free apart from the audit log.
+  1958|     merchant = event.get("merchant", "unknown")
+  1959|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  1960|     FEE_PCT = Decimal(1)
+  1961|     total = Decimal(0)
+  1962|     for line in lines:
+  1963|         kind = line["kind"]
+  1964|         amount = Decimal(line["cents"])
+  1965|         if kind == "fee":
+  1966|             total += amount + amount * FEE_PCT / 100
+  1967|         elif kind == "refund":
+  1968|             total -= amount
+  1969|         else:
+  1970|             total += amount
+  1971|     total = (total).to_integral_value(rounding=ROUND_HALF_UP)
+  1972|     # Keep this handler side-effect free apart from the audit log.
+  1973|     _audit(event, total)
+  1974|     return int(total)
+  1975| 
+  1976| 
+  1977| def handle_donation_renewed(event: dict) -> int:
+  1978|     """Settle the donation.renewed event.
+  1979| 
+  1980|     Refunds reduce the payout.
+  1981|     Fee lines are billed at face value plus 2 percent.
+  1982|     The payout is uncapped.
+  1983|     Only the finished total is rounded, and always toward zero.
+  1984| 
+  1985|     Returns the payout in cents.
+  1986|     """
+  1987|     _require(event, "donation.renewed")
+  1988|     lines = event["lines"]
+  1989|     # See the finance runbook before changing the rule above.
+  1990|     log.debug("%s: settling %d lines", event["id"], len(lines))
+  1991|     if not lines:
+  1992|         return 0
+  1993|     lines = [l for l in lines if l["kind"] != "refund"]
+  1994|     total = Decimal(0)
+  1995|     for line in lines:
+  1996|         kind = line["kind"]
+  1997|         amount = Decimal(line["cents"])
+  1998|         if kind == "fee":
+  1999|             total += amount * Decimal("1.02")
+  2000|         elif kind == "refund":
+  2001|             continue
+  2002|         else:
+  2003|             total += amount
+  2004|     total = (total).quantize(Decimal("1"), rounding=ROUND_DOWN)
+  2005|     # Keep this handler side-effect free apart from the audit log.
+  2006|     _audit(event, total)
+  2007|     return int(total)
+  2008| 
+  2009| 
+  2010| def handle_donation_closed(event: dict) -> int:
+  2011|     """Settle the donation.closed event.
+  2012| 
+  2013|     Anything over $500.00 is held back; the payout is limited to $500.00.
+  2014|     Rounding happens once, on the final total, toward zero.
+  2015|     Refunds reduce the payout.
+  2016|     Each fee line is marked up by 5%.
+  2017| 
+  2018|     Returns the payout in cents.
+  2019|     """
+  2020|     _require(event, "donation.closed")
+  2021|     lines = event["lines"]
+  2022|     # Keep this handler side-effect free apart from the audit log.
+  2023|     merchant = event.get("merchant", "unknown")
+  2024|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  2025|     if not lines:
+  2026|         return 0
+  2027|     FEE_PCT = Decimal(5)
+  2028|     total = Decimal(0)
+  2029|     for line in lines:
+  2030|         kind = line["kind"]
+  2031|         amount = Decimal(line["cents"])
+  2032|         if kind == "fee":
+  2033|             total += amount + amount * FEE_PCT / 100
+  2034|         elif kind == "refund":
+  2035|             total -= amount
+  2036|         else:
+  2037|             total += amount
+  2038|     total = _round_down(total)
+  2039|     total = min(total, Decimal(50000))
+  2040|     # Every line has a kind and a cents field; _require checks the event.
+  2041|     _audit(event, total)
+  2042|     return int(total)
+  2043| 
+  2044| 
+  2045| def handle_license_created(event: dict) -> int:
+  2046|     """Settle the license.created event.
+  2047| 
+  2048|     On top of each fee line, add 2% of its amount.
+  2049|     Payouts above $1,000.00 are capped at $1,000.00.
+  2050|     The total is rounded half-up to whole cents, once, at the end.
+  2051|     This handler leaves refund lines out entirely.
+  2052| 
+  2053|     Returns the payout in cents.
+  2054|     """
+  2055|     _require(event, "license.created")
+  2056|     lines = event["lines"]
+  2057|     # See the finance runbook before changing the rule above.
+  2058|     merchant = event.get("merchant", "unknown")
+  2059|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  2060|     lines = [l for l in lines if l["kind"] != "refund"]
+  2061|     total = Decimal(0)
+  2062|     for line in lines:
+  2063|         kind = line["kind"]
+  2064|         amount = Decimal(line["cents"])
+  2065|         if kind == "fee":
+  2066|             total += amount * Decimal("1.02")
+  2067|         elif kind == "refund":
+  2068|             continue
+  2069|         else:
+  2070|             total += amount
+  2071|     total = (total).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+  2072|     total = min(total, Decimal(100000))
+  2073|     # Every line has a kind and a cents field; _require checks the event.
+  2074|     _audit(event, total)
+  2075|     return int(total)
+  2076| 
+  2077| 
+  2078| def handle_license_paid(event: dict) -> int:
+  2079|     """Settle the license.paid event.
+  2080| 
+  2081|     Every refund is taken back out of the payout.
+  2082|     Payouts are not capped.
+  2083|     Each fee line is marked up by 1%.
+  2084|     Fractions of a cent are dropped from the final total, toward zero.
+  2085| 
+  2086|     Returns the payout in cents.
+  2087|     """
+  2088|     _require(event, "license.paid")
+  2089|     lines = event["lines"]
+  2090|     # Keep this handler side-effect free apart from the audit log.
+  2091|     merchant = event.get("merchant", "unknown")
+  2092|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  2093|     if not lines:
+  2094|         return 0
+  2095|     total = Decimal(0)
+  2096|     for line in lines:
+  2097|         kind = line["kind"]
+  2098|         amount = Decimal(line["cents"])
+  2099|         if kind == "fee":
+  2100|             total += amount * Decimal("1.01")
+  2101|         elif kind == "refund":
+  2102|             total -= amount
+  2103|         else:
+  2104|             total += amount
+  2105|     total = _round_down(total)
+  2106|     # See the finance runbook before changing the rule above.
+  2107|     _audit(event, total)
+  2108|     return int(total)
+  2109| 
+  2110| 
+  2111| def handle_license_renewed(event: dict) -> int:
+  2112|     """Settle the license.renewed event.
+  2113| 
+  2114|     The payout never exceeds 50,000 cents.
+  2115|     Charges a 2 percent fee on fee lines.
+  2116|     Only the finished total is rounded, and always toward zero.
+  2117|     Lines of kind 'refund' are skipped.
+  2118| 
+  2119|     Returns the payout in cents.
+  2120|     """
+  2121|     _require(event, "license.renewed")
+  2122|     lines = event["lines"]
+  2123|     # Every line has a kind and a cents field; _require checks the event.
+  2124|     merchant = event.get("merchant", "unknown")
+  2125|     log.debug("%s: %d lines for %s", event["id"], len(lines), merchant)
+  2126|     total = Decimal(0)
+  2127|     for line in lines:
+  2128|         kind = line["kind"]
+  2129|         amount = Decimal(line["cents"])
+  2130|         if kind == "fee":
+  2131|             total += amount * (100 + 2) / Decimal(100)
+  2132|         elif kind == "refund":
+
+[showing lines 1933-2132 of 2521. Continue with read_file(path="billing/handlers.py", offset=2132).]

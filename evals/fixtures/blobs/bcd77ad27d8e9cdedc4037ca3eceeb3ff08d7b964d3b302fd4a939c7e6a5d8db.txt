@@ -1,0 +1,26 @@
+## State
+Nothing verified by tests (none exist/run). Four fixes applied and saved to `billing/handlers.py`:
+1. `handle_subscription_renewed`: `(100 + 4)` → `(100 + 3)` (docstring 3%).
+2. `handle_chargeback_closed`: `total += amount` for refund → `total -= amount`.
+3. `handle_order_closed`: `ROUND_DOWN` → `ROUND_HALF_UP` (nearest, half away from zero).
+4. `handle_settlement_closed`: added `total = total if total <= 100000 else Decimal(100000)` (docstring $1,000.00 cap).
+
+Audited vs docstring and found OK: all handlers lines 1–1132 per earlier summary, plus dispute.created (1110), dispute.paid (1145), dispute.renewed (1178), dispute.closed (1210), coupon.created (1244), coupon.paid (1277), coupon.renewed (1310), coupon.closed (1342), gift_card.created (1376), gift_card.paid (1410), gift_card.renewed (1443), gift_card.closed (1477), marketplace_sale.created (1508), marketplace_sale.paid (1542), marketplace_sale.renewed (1577), marketplace_sale.closed (1615), rental.created (1647).
+
+**Possible remaining bug spotted but NOT fixed:** `handle_rental_paid` (line 1682) docstring says "Payout ceiling: 500 dollars" (= 50,000 cents) but code line 1709 caps at `Decimal(49999)` — looks like an off-by-one; needs confirmation/decision and fix to `50000`.
+
+Remaining unread/unverified: lines 1732–2521 (~18 handlers: end of rental.renewed through donation_closed).
+
+## Facts
+- File: `billing/handlers.py`, now 2521 lines, 72 `handle_*` handlers.
+- Helpers: `_require(event, expected)` line 16; `_audit(event, total)` line 23; `_round_half_up(x)` line 27; `_round_down(x)` line 31.
+- Docstring→code vocabulary: "toward zero"/"truncated"/"fractions dropped"/"never rounded up" → `ROUND_DOWN`; "nearest cent, half away from zero"/"ties away from zero" → `ROUND_HALF_UP`; caps: "$500.00"/"500 dollars"/"50,000 cents" → 50_000, "$1,000.00"/"100,000 cents" → 100_000; "leaves refund lines out"/"ignored"/"play no part" → skip; "count against"/"reduce"/"subtracted"/"lowers" → `total -= amount`.
+- Common bug patterns seen: wrong percentage constant, refund added instead of subtracted, wrong rounding mode, missing/wrong cap value.
+
+## Failed approaches
+- `bash wc -l billing/handlers.py` → denied by policy (`wc` not on escape-hatch list).
+- `bash grep -n ...` → denied by policy (`grep` not on the list); use the `grep`/`read_file` tools.
+- `grep` tool with `path="billing/handlers.py"` (a file) → "No matches in 0 file(s)"; must pass a directory (`billing`) plus `glob="handlers.py"`.
+
+## Next step
+Read `billing/handlers.py` from offset 1732, limit 200, and continue the docstring-vs-code audit to line 2521; first re-check and fix `handle_rental_paid` line 1709 (`49999` → `50000`).
