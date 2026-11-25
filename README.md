@@ -209,6 +209,13 @@ was found by a live run and is in its commit message.
   tokens include reasoning, which no adapter re-sends -- one turn
   over-projected by 16.5%. `CHARS_PER_TOKEN` is **2.85**, not 3.0: without
   reasoning padding the anchor, 3.0 under-estimated a bash table of numbers.
+  *Later replaced* (`ceb7968`): the paired-fork traces held dense analysis
+  tables at ~2.5 chars/token, the single ratio ran 3.7% under, and no single
+  ratio held both bounds (2.6 put 60 turns over 15%). `estimate()` now costs
+  text per character class -- letters 3.8, digits 1.0, punctuation 1.6,
+  whitespace 8 chars/token -- fitted on the 3,718 recorded DeepSeek turns:
+  worst -1.1%, none over 15%. That moved compaction cuts, so the G4 fixture
+  was re-recorded (`fc54713`).
 - *The over-estimate bound is a rate.* "Never > 15% over" became "at most
   0.1% of turns"; the under bound stays absolute. Recalibrating to absorb
   two harmless outliers (reads of deeply indented code) would push the
