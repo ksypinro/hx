@@ -8,20 +8,18 @@ the loop does, and compare with turn t's reported input_tokens.
     more than 15% over on at most 0.1% of turns
                                -- over-estimating only compacts a turn early
 
-The second bound was "never" in the walkthrough. On 2,384 recorded DeepSeek
-turns the projection was never under by more than 1.7%, and over by more
-than 15% on two turns (+15.0%, +16.0%): both turn-4 reads of deeply
-indented code, where runs of spaces tokenise at well over 4 chars/token.
-Recalibrating CHARS_PER_TOKEN to absorb them would move the under side
-toward the bound that actually protects the budget, so the asymmetry is
-written into the test instead: the dangerous side stays absolute.
+The second bound was "never" in the walkthrough, and became a rate when two
+turns of deeply indented code ran +15.0% and +16.0% over a single 2.85
+chars/token ratio. The under bound stays absolute: it is the side that
+protects the budget.
 
-Relative to the whole request, because that is the quantity the budget
-bounds. The constant was calibrated on deepseek-v4.1-flash, so the bound is
-ASSERTED only for traces that model produced; other models are reported, not
-gated. The ratio is model-specific (the curriculum's third law, applied to a
-single constant): re-run this whenever HX_MODEL changes, and if it fails,
-recalibrate CHARS_PER_TOKEN rather than widening the bound.
+Then M5's paired forks recorded agents writing and re-reading dense analysis
+tables (~2.5 chars/token), and the single ratio ran 3.7% UNDER; no single
+ratio held both bounds (2.6 fixed the under side and put 60 turns over 15%).
+compact.estimate() now costs text per character class -- letters, digits,
+punctuation, whitespace -- fitted against these bounds on the 3,718 turns:
+worst -1.1%, none over 15%. If this fails, re-fit the class costs; do not
+widen the bound.
 """
 import sys
 from pathlib import Path

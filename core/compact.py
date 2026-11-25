@@ -78,22 +78,45 @@ class Budget:
 
 # ---------- projection ------------------------------------------------------
 
-# Measured on deepseek-v4.1-flash (M5 walkthrough, section 04): read_file
-# output 3.42 chars per token, Python 3.71, prose 5.04 -- and, found by
-# evals/test_estimator.py on the first live G4 runs, 2.5 for a bash table
-# of numbers. The walkthrough's 3.0 under-estimated that table by 2.5% once
-# reasoning stopped padding the anchor (see reply_size). 2.85 is the largest
-# value that keeps every recorded turn inside [-2%, +15%]: 180 turns, -1.6%
-# to +13.1%. Over-estimating compacts a turn early; under-estimating sends a
-# request over budget. Recorded in session_start, because the ratio is
-# model-specific and a change to it moves every compaction.
-CHARS_PER_TOKEN = 2.85
+# How many tokens a piece of text costs, estimated from what it is MADE of.
+#
+# History: the M5 walkthrough assumed 3.0 chars/token; the first live G4 runs
+# moved that to 2.85 (a bash table of numbers ran at 2.5). Then M5's paired
+# forks recorded agents writing and re-reading their own analysis tables --
+# dicts, quotes, digits -- and a single ratio could no longer hold both of
+# test_estimator's bounds on the 3,718 recorded DeepSeek turns: at 2.85 the
+# projection ran up to 3.7% UNDER; at 2.6 the under side was fixed but 60
+# turns ran more than 15% over. Dense symbolic text and prose simply do not
+# tokenise alike, so no one number fits both.
+#
+# So the cost is per character CLASS, fitted by grid search on those same
+# 3,718 turns against the test's own criteria (never more than 2% under; over
+# by more than 15% on at most 0.1% of turns): worst under -1.1%, zero turns
+# over 15%, mean absolute error 1.1% (the single 2.85 ratio: -3.7%, 2, 1.8%).
+# Digits at ~1 char/token, punctuation at 1.6, letters at 3.8, whitespace
+# runs nearly free. Non-ASCII letters count as punctuation -- the expensive,
+# conservative side. Over-estimating compacts a turn early; under-estimating
+# sends a request over budget. Model-specific: re-fit when HX_MODEL changes.
+CPT_ALPHA, CPT_DIGIT, CPT_PUNCT, CPT_SPACE = 3.8, 1.0, 1.6, 8.0
+ESTIMATOR = "char-classes-v1"      # recorded in session_start beside...
+CHARS_PER_TOKEN = 2.85             # ...the nominal ratio, which clamp() still uses
 MSG_OVERHEAD = 16          # role markers and framing per message, rounded up
 CALL_OVERHEAD = 16         # id, type and name around each tool call's args
 
+_NOT_ALPHA = re.compile(r"[^A-Za-z]+")
+_NOT_DIGIT = re.compile(r"[^0-9]+")
+_NOT_SPACE = re.compile(r"[^ \t\n\r]+")
+
 
 def estimate(text: str) -> int:
-    return math.ceil(len(text) / CHARS_PER_TOKEN) + MSG_OVERHEAD
+    """Tokens for one message's text, plus its framing. Counted with regex
+    substitutions (C loops), because this runs over whole histories."""
+    a = len(_NOT_ALPHA.sub("", text))
+    d = len(_NOT_DIGIT.sub("", text))
+    w = len(_NOT_SPACE.sub("", text))
+    p = len(text) - a - d - w
+    return math.ceil(a / CPT_ALPHA + d / CPT_DIGIT + p / CPT_PUNCT
+                     + w / CPT_SPACE) + MSG_OVERHEAD
 
 
 def reply_size(turn) -> int:

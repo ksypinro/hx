@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import config, memory, policy, sandbox, tools
-from .compact import (CHARS_PER_TOKEN, Budget, Facts, Ledger, NothingToCompact,
+from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Summarizer, clamp, compact, project, reply_size)
 from .context import ContextConfig, Env, assemble
 from .model import ContextExceeded, ModelError
@@ -127,6 +127,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                route_provider=config.ROUTE_PROVIDER or None,
                unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None,
                budget=budget.to_json(), chars_per_token=CHARS_PER_TOKEN,
+               estimator=ESTIMATOR,
                max_tokens=getattr(model, "max_tokens", None),
                fork_of=fork_of)
 
