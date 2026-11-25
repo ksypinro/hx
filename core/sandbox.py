@@ -46,6 +46,25 @@ HOST_GAPS = (
 
 PINNED_IMAGE = os.getenv("HX_SANDBOX_IMAGE", "python:3.12-slim")
 
+# What a host-backend command gets from the harness's environment, and
+# nothing else. Until this list existed, `_run_host` passed no env= at all, so
+# every command inherited the harness's whole environment -- including the
+# OPENROUTER_API_KEY that core/config.py's load_dotenv puts there. The gate
+# denies `python -c`, but a three-line script run with `python3 probe.py`
+# could read the key into the model's context. Trace redaction (M1) kept it
+# out of the trace file, not out of the context. The docker backend never
+# had the problem: `docker run` passes no environment unless told to.
+# evals/security/escape_suite.py's env_inherits_secret is the permanent row.
+SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
+
+
+def safe_env(workspace: Path) -> dict[str, str]:
+    """The whole environment a host-backend command runs with. HOME points
+    at the workspace, so tools that read ~/.config or ~/.netrc find nothing
+    of the operator's."""
+    env = {k: os.environ[k] for k in SAFE_ENV_KEYS if k in os.environ}
+    return env | {"HOME": str(workspace), "PYTHONDONTWRITEBYTECODE": "1"}
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -188,6 +207,7 @@ class Sandbox:
     async def _run_host(self, cmd: str, cwd: Path | None) -> Completed:
         proc = await asyncio.create_subprocess_shell(
             cmd, cwd=str(cwd or self.workspace),
+            env=safe_env(self.workspace),         # see SAFE_ENV_KEYS
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,               # setsid -> a killable group
