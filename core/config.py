@@ -86,8 +86,8 @@ CONTEXT_BUDGET = int(os.getenv("HX_CONTEXT_BUDGET", "131072"))
 # M5. The model's output allowance per call. 4,096 was M0's number and
 # reasoning models outgrew it: on G4's oracle arm (no budget, ~34k-token
 # context) DeepSeek V4.1 Flash spent all 4,096 tokens reasoning and returned
-# nothing on 11 of its turns, across both seeds measured -- while under the
-# 24k budget it did so once in ~400 turns. Recorded in session_start and the
+# nothing on 11 turns across the three seeds measured -- while under the
+# 24k budget it did so once in 1,695 turns. Recorded in session_start and the
 # snapshot: an output cap is part of the configuration a number was measured
 # under.
 MAX_TOKENS = int(os.getenv("HX_MAX_TOKENS", "16384"))

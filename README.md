@@ -190,7 +190,7 @@ with the compaction and twice without:
 puts the one compacted failure on an on-track pair. That continuation
 compacted 5 times with 0 fallbacks and 0 ledger repeats, made its first
 edit at turn 48, and never fixed the cap-off-by-one handler before the
-80-turn cap. The pattern from the arms holds when paired: 6 of 10 oracle
+80-turn cap. The pattern from the arms holds when paired: 5 of 10 oracle
 continuations stopped on their own, while all 10 compacted ones ran to the
 cap. The fork run cost $1.04.
 
@@ -219,8 +219,8 @@ was found by a live run and is in its commit message.
   edits. Now: one nudge, and `output_limit` after three in a row.
 - *`max_tokens` is 16,384* (`HX_MAX_TOKENS`). With the truncation fix the
   oracle still stopped on `output_limit`: at ~34k tokens of context the
-  model truncated on 11 turns across both seeds measured, against once in
-  ~400 turns under the budget.
+  model truncated on 11 turns across the three seeds measured, against
+  once in 1,695 turns under the budget.
 - *The stress arm forces compaction at fixed turns* (`force_turns`). The
   walkthrough's token budgets thrashed on G1 -- compactions per seed
   [3, 11, 0, 0, 0] -- because the fixed head (1,852 tokens) plus the block
