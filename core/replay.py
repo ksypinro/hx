@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .compact import Budget, Summary
+from ext.hooks import BLOCK, HookResult, spec_from_json
 from .context import Env
 from .loop import MAX_TURNS, run_session
 from .protocol import ToolCall, Turn, Usage, turn_index
@@ -51,7 +52,7 @@ class OverranRecording(Exception):
 class Divergence:
     turn: int
     kind: str            # prefix | prefix_unstable | tool_call | extra_call
-                         # | extra_turn | compaction (M5)
+                         # | extra_turn | compaction (M5) | hook | stop (M6)
     recorded: str
     replayed: str
 
@@ -171,6 +172,56 @@ def compare_compactions(recorded: list[dict], replayed: list[dict]) -> list[Dive
     return out
 
 
+class RecordedHooks:
+    """M6. Answers the LOOP hooks from the trace and runs nothing -- replay
+    must be safe whatever a trace contains, and a hook is code (a test
+    runner, a formatter) just as a tool is.
+
+    Tool hooks never reach it: replay's StubTools replaces the whole runner
+    stack, and a block, a modified call or a PostToolUse note is already
+    inside the recorded tool result. Loop hooks change control flow (Stop)
+    or the compacted block (PreCompact), so they are served here, keyed by
+    turn: stateless, like every recorded double since M1.
+    """
+
+    def __init__(self, session: Session):
+        start = session.of("session_start")[0]
+        self.specs = [spec_from_json(d) for d in start.get("hooks") or []]
+        self.sha = start.get("hooks_sha")
+        # The SCRUBBED reason the agent was shown, from the loop's own events.
+        self.blocks = {e["turn"]: e for e in session.of("stop_rejection", "stop_rejected")}
+        self.fired: dict[tuple[str, int], list[dict]] = {}
+        for e in session.of("hook_fired"):
+            self.fired.setdefault((e["event"], e.get("turn")), []).append(e)
+
+    def has(self, event: str) -> bool:
+        return any(s.event == event for s in self.specs)
+
+    async def stop(self, turn, last_message, rejections):
+        e = self.blocks.get(turn)
+        return HookResult(e["hook"], BLOCK, e.get("reason", "")) if e else None
+
+    async def run(self, event, payload, *, tool=None, call_id=None, turn=None):
+        return [HookResult(e["hook"], e["decision"], e.get("reason") or "",
+                           e.get("context") or "")
+                for e in self.fired.get((event, turn), [])]
+
+
+def compare_stops(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """A rejection must happen at the same turn and say the same thing.
+    message_sha covers what the MODEL was shown, which no tool call reveals
+    -- the blind spot block_sha closed for compaction at M5."""
+    rec = [(e["turn"], e.get("message_sha")) for e in recorded]
+    new = [(e["turn"], e.get("message_sha")) for e in replayed]
+    if rec == new:
+        return []
+    i = next((k for k in range(min(len(rec), len(new))) if rec[k] != new[k]),
+             min(len(rec), len(new)))
+    turn = (rec[i] if i < len(rec) else new[i])[0]
+    return [Divergence(turn, "hook", f"stop rejections {rec[i:i + 2]}",
+                       f"stop rejections {new[i:i + 2]}")]
+
+
 class StubTools:
     """Feeds recorded output back. Every lookup is also an assertion."""
 
@@ -269,7 +320,9 @@ async def replay(path: str | Path) -> ReplayResult:
                           # M5: the RECORDED budget. A pre-M5 trace has none,
                           # never compacted, and replays unbounded.
                           budget=Budget.from_json(start.get("budget")),
-                          summarize=summ)
+                          summarize=summ,
+                          # M6: the RECORDED hook decisions; nothing runs.
+                          hooks=RecordedHooks(session))
     except OverranRecording as exc:
         overran = exc
 
@@ -292,6 +345,16 @@ async def replay(path: str | Path) -> ReplayResult:
     div += compare_compactions(
         session.of("compaction"),
         [e for e in sink.events if e["type"] == "compaction"])
+    div += compare_stops(
+        session.of("stop_rejection"),
+        [e for e in sink.events if e["type"] == "stop_rejection"])
+    rec_end = (session.of("session_end") or [{}])[0]
+    new_end = next((e for e in sink.events if e["type"] == "session_end"), None)
+    if (not overran and new_end is not None and rec_end
+            and rec_end.get("stop_reason") != new_end.get("stop_reason")):
+        div.append(Divergence(new_end.get("turns", -1), "stop",
+                              f"stop_reason={rec_end.get('stop_reason')}",
+                              f"stop_reason={new_end.get('stop_reason')}"))
     if overran:
         div.append(Divergence(overran.n + 1, "extra_turn",
                               f"{overran.n} turns recorded",

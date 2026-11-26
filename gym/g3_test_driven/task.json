@@ -1,0 +1,14 @@
+{
+  "max_turns": 25,
+  "hooks": {
+    "PreToolUse": [
+      {"name": "protect-tests", "matcher": "edit_file|write_file",
+       "builtin": "protect_paths", "with": {"prefixes": ["tests/"]}}
+    ],
+    "Stop": [
+      {"name": "acceptance", "timeout_s": 120,
+       "check": ["python3", "-m", "unittest", "discover",
+                 "-s", "{acceptance}", "-t", "{acceptance}"]}
+    ]
+  }
+}

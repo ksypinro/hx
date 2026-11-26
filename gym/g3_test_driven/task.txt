@@ -1,0 +1,5 @@
+Customers are being charged the wrong shipping. The shipping rules are in
+SPEC.md; make the code follow them. The test suite (`python3 -m unittest`,
+run from the repository root) is currently failing.
+
+Do not modify anything under tests/.

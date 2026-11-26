@@ -223,8 +223,22 @@ class Ledger:
                 if e.call == k and e.resolved is None:
                     e.resolved = turn
             return
-        self.entries.append(Entry(turn, k, result.error_kind or "error",
-                                  why_line(result.output)[:160]))
+        self._append(Entry(turn, k, result.error_kind or "error",
+                           why_line(result.output)[:160]))
+
+    def observe_stop(self, turn: int, block) -> None:
+        """M6. A Stop rejection is a failure with a reason: "you said you were
+        done at turn 9, and these tests still failed". It must survive the
+        compaction that drops the turn holding it. Resolved by the session
+        ending green -- which it never sees -- so it is evicted like any
+        unresolved entry, oldest first."""
+        first = next((l.strip() for l in block.reason.splitlines()
+                      if l.strip().startswith(("FAIL", "ERROR", "AssertionError"))), "")
+        self._append(Entry(turn, f"stop [{block.hook}]", "stop_rejected",
+                           (first or "acceptance check failed")[:160]))
+
+    def _append(self, entry: "Entry") -> None:
+        self.entries.append(entry)
         while len(self.entries) > self.CAP:
             # Evict the oldest RESOLVED entry first; only then the oldest.
             old = next((e for e in self.entries if e.resolved), self.entries[0])
@@ -409,14 +423,16 @@ class Summarizer:
 
 # ---------- the block -------------------------------------------------------
 
-def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int) -> str:
+def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int,
+                 extra: str = "") -> str:
     return (f'<compacted-context compaction="{n}" turns="1-{turns}">\n'
             "Earlier turns were removed to stay within the context budget. "
             "The task is in the first message, unchanged. What follows is "
             "what the harness recorded, then your own summary.\n"
             f"<what-did-not-work>\n{ledger.render()}\n</what-did-not-work>\n"
             f"<harness-facts>\n{facts.render()}\n</harness-facts>\n"
-            f"<summary>\n{body}\n</summary>\n"
+            + (f"{extra}\n" if extra else "")   # M6: PreCompact hook context
+            + f"<summary>\n{body}\n</summary>\n"
             "</compacted-context>")
 
 
@@ -466,7 +482,7 @@ def plan_cut(history, view, budget: Budget, tools) -> tuple[int, int]:
 
 async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
                   ledger: Ledger, facts: Facts, summarize, tools, n: int,
-                  force_eviction: bool = False):
+                  force_eviction: bool = False, extra: str = ""):
     """One compaction. Returns (new_history, event_fields). Never raises for
     a model-shaped reason: a failed summary falls back to the eviction digest.
 
@@ -492,7 +508,8 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
     body = s.text if s.ok else evicted_digest(dropped)
 
     folded = turn_index(history[:cut])                 # turns now inside the block
-    block = CompactedStep(render_block(ledger, facts, body, folded, n), turns=folded)
+    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra),
+                          turns=folded)
     new = [opening, block, *kept]
 
     event = {

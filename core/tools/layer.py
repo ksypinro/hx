@@ -111,6 +111,28 @@ class ToolLayer:
         except ValueError:
             return str(p)
 
+    # ---------- M6: a hook changed a file after the agent did ---------------
+
+    def fingerprint(self, call) -> str | None:
+        """Hash of the file a write call targets, or None for any other call."""
+        if call.name not in ("edit_file", "write_file") or not isinstance(
+                (call.args or {}).get("path"), str):
+            return None
+        p, bad = self._resolve(call.args["path"], write=True)
+        if bad or not p.is_file():
+            return None
+        return _sha(p.read_text(encoding="utf-8", errors="replace"))
+
+    def note_external_write(self, call) -> None:
+        """The HARNESS changed this file after the agent's edit (a PostToolUse
+        hook did). Without this the agent's next edit fails as `stale` --
+        measured in the M6 walkthrough, Finding 5. Read-before-edit guards
+        against edits built on stale beliefs; the hook's note to the model
+        handles the belief, this handles the record."""
+        p, bad = self._resolve((call.args or {}).get("path", ""), write=True)
+        if not bad and p.is_file():
+            self.read_at[p] = _sha(p.read_text(encoding="utf-8", errors="replace"))
+
     def _resolve(self, path: str, *, write: bool = False
                  ) -> tuple[Path, ToolResult | None]:
         """Scope a path via the sandbox: resolve first, then check.

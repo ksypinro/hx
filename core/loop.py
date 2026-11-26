@@ -28,6 +28,12 @@ from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
 from .tools import ToolResult
 from .trace import digest
 
+# M6. Hooks live in ext/ (Plane 2) and import only core leaf modules, so this
+# import cannot cycle.
+from ext.hooks import (WORKSPACE_CONFIGS, HookCtx, HookedRunner, Hooks,
+                       rejection_message)
+from ext.hooks import spec_json as hook_spec_json
+
 _AUTO = object()   # "capture it yourself" -- distinct from env=None
 
 # The seam replay needs. Replay passes a stub; M3 will pass a policy-wrapped
@@ -44,6 +50,12 @@ MAX_TURNS = 25
 
 # M5. A reply that hit max_tokens before calling a tool or answering.
 MAX_TRUNCATED = 2
+
+# M6. Rejections a Stop hook may issue before the session ends as
+# stop_rejected: the third red attempt to stop ends it. Every premature stop
+# the M6 walkthrough injected recovered after exactly one. M8's long loop
+# replaces the count with a no-progress breaker.
+MAX_STOP_REJECTIONS = 2
 TRUNCATED_NUDGE = ("Your last reply reached the output limit before you called a "
                    "tool or gave an answer, so nothing happened. Do not work out "
                    "the whole task in one reply. Take the next single step now: "
@@ -85,7 +97,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                       max_turns: int = MAX_TURNS, env=_AUTO,
                       project_memory: str | None = None,
                       budget: Budget | None = None, summarize=None,
-                      fork_of: dict | None = None) -> dict:
+                      fork_of: dict | None = None, hook_specs=(),
+                      places: dict | None = None, hooks=None) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -95,13 +108,21 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     # read-before-edit state must not outlive the session: a read from a
     # session that ended an hour ago cannot be allowed to authorise an edit
     # now.
-    if tool_runner is None:
-        # The default stack, outermost first: policy gate -> tool layer ->
-        # sandbox. The gate is a runner wrapping a runner, which is why
-        # nothing else in this function changed when M3 landed.
+    box = layer = None
+    if tool_runner is None or hooks is None:
         box = sandbox.Sandbox(workspace, backend=config.SANDBOX)
         layer = tools.ToolLayer(workspace, sandbox=box)
-        tool_runner = policy.PolicyGate(layer.run, box, trace)
+    if hooks is None:
+        # M6. Replay passes RecordedHooks instead: it never runs a hook. With
+        # no specs this is inert -- M5 behaviour, exactly.
+        hooks = Hooks(list(hook_specs), HookCtx(workspace, box, layer, places or {}),
+                      trace)
+    if tool_runner is None:
+        # The default stack, outermost first: hooks -> policy gate -> tool
+        # layer -> sandbox. Each is a runner wrapping a runner, which is why
+        # nothing else in this function changed when M3 or M6 landed.
+        tool_runner = HookedRunner(policy.PolicyGate(layer.run, box, trace),
+                                   hooks, layer)
     # Captured ONCE, here -- the caller's job, never assemble()'s -- and
     # recorded, so replay rebuilds the identical opening message. Replay
     # passes the recorded env explicitly, which is None for pre-M4 traces:
@@ -129,10 +150,18 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                budget=budget.to_json(), chars_per_token=CHARS_PER_TOKEN,
                estimator=ESTIMATOR,
                max_tokens=getattr(model, "max_tokens", None),
-               fork_of=fork_of)
+               fork_of=fork_of,
+               hooks=[hook_spec_json(h) for h in hooks.specs] or None,
+               hooks_sha=hooks.sha if hooks.specs else None)
+    # A hook config inside the workspace is never loaded -- it would be code
+    # execution by cloning a repository -- and never silently ignored either.
+    for rel in WORKSPACE_CONFIGS:
+        if (Path(workspace) / rel).exists():
+            trace.emit("hook_config_ignored", path=rel)
 
     stop_reason = "max_turns"
     truncated_in_a_row = 0
+    rejections = 0
     turn = 0
     tok_in = tok_out = 0
     spec_json = [asdict(t) for t in tools.SPECS]
@@ -148,10 +177,19 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                          force_eviction: bool = False) -> dict:
         nonlocal n_compactions, summary_cost
         n_compactions += 1
+        # M6: PreCompact -- "persist state that must survive". Fails open: the
+        # budget binds, and compaction cannot wait on a broken hook. Its
+        # context goes INTO the block, so replay serves it from the trace.
+        pre = await hooks.run("PreCompact", {"trigger": trigger,
+                                             "projected": projected,
+                                             "ledger": ledger.render()}, turn=turn)
+        extra = "\n".join(f'<hook-context name="{r.hook}">\n{r.context}\n</hook-context>'
+                          for r in pre if r.context)
         state["history"], ev = await compact(
             state["history"], view, turn=turn, trigger=trigger, budget=budget,
             ledger=ledger, facts=facts, summarize=summarize,
-            tools=tools.SPECS, n=n_compactions, force_eviction=force_eviction)
+            tools=tools.SPECS, n=n_compactions, force_eviction=force_eviction,
+            extra=extra)
         summary_cost += ev["summary_cost_usd"] or 0.0
         trace.emit("compaction", turn=turn, projected=projected,
                    budget=budget.tokens,
@@ -277,6 +315,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
             cache_write_tokens=reply.usage.cache_write_tokens,
             cost_usd=reply.usage.cost_usd,
             served_by=reply.meta.get("served_by"),
+            # M6: a fault-injection arm's scripted reply, never the model's.
+            injected=reply.meta.get("injected") or None,
             resolved_model=reply.meta.get("resolved_model"),
             wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
             latency_ms=latency_ms,
@@ -314,6 +354,26 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                     break
                 state["history"].append(UserStep(TRUNCATED_NUDGE))
                 appended.append(TRUNCATED_NUDGE)
+                continue
+            # M6 -- the Stop gate. A reply with no tool calls is a CLAIM that
+            # the task is done; a Stop hook checks it. Placed after M5's
+            # length branch on purpose: a truncated empty reply is not an
+            # attempt to stop, and must not spend a rejection.
+            block = await hooks.stop(turn, reply.text, rejections)
+            if block is not None:
+                if rejections >= MAX_STOP_REJECTIONS:
+                    trace.emit("stop_rejected", turn=turn, rejections=rejections,
+                               hook=block.hook, reason=block.reason)
+                    stop_reason = "stop_rejected"
+                    break
+                rejections += 1
+                msg = rejection_message(block, rejections, MAX_STOP_REJECTIONS)
+                trace.emit("stop_rejection", turn=turn, n=rejections,
+                           hook=block.hook, reason=block.reason,
+                           message_sha=digest(msg))
+                ledger.observe_stop(turn, block)   # survives compaction
+                state["history"].append(UserStep(msg))
+                appended.append(msg)               # M5's projection counts it
                 continue
             stop_reason = "end_turn"
             break
@@ -357,13 +417,16 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
 
     trace.emit("session_end", stop_reason=stop_reason, turns=turn,
                input_tokens=tok_in, output_tokens=tok_out,
-               compactions=n_compactions)
+               compactions=n_compactions, stop_rejections=rejections)
+    # Observe-only, fail-open: the session is already over.
+    await hooks.run("SessionEnd", {"stop_reason": stop_reason, "turns": turn})
     return {
         "stop_reason": stop_reason,
         "turns": turn,
         "input_tokens": tok_in,
         "output_tokens": tok_out,
         "compactions": n_compactions,
+        "stop_rejections": rejections,
         "summary_cost_usd": round(summary_cost, 6),
         "history": state["history"],
         "session": trace.session_id,

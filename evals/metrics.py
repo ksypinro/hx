@@ -178,6 +178,19 @@ def session_metrics(s: Session) -> dict:
         "policy_deny_rate": round(deny / npol, 3) if pol else None,
         "stop_reason": end.get("stop_reason"),
         "passed": verdict[0].get("passed") if verdict else None,
+        # M6. Appendix B's false-completion rate, per session: the session
+        # ended because the agent said it was done (end_turn) and nothing
+        # refused it -- and the grader disagrees. stop_rejected is NOT one:
+        # the harness refused the claim, an honest failure with a name.
+        "false_completion": ((end.get("stop_reason") == "end_turn"
+                              and verdict[0].get("passed") is False)
+                             if verdict else None),
+        "stop_rejections": len(s.of("stop_rejection")),
+        "stop_rejected": end.get("stop_reason") == "stop_rejected",
+        "hook_blocked": sum(1 for e in calls if e.get("error_kind") == "hook_blocked"),
+        "hook_errors": sum(1 for e in s.of("hook_fired") if e.get("error")),
+        "hook_ms": sum(e.get("ms") or 0 for e in s.of("hook_fired")),
+        "injected": sum(1 for e in resp if e.get("injected")),
     }
 
 
@@ -248,6 +261,7 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
     ends = {e["id"]: e for e in s.of("tool_call_end")}
     ws = start.get("workspace", "")
     comps = {e["turn"]: e for e in s.of("compaction")}
+    rejections = {e["turn"]: e for e in s.of("stop_rejection", "stop_rejected")}
     for resp in s.of("model_response"):
         t = resp["turn"]
         if turn is not None and t != turn:
@@ -286,6 +300,14 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
                 flags.append("TRUNCATED")
             out.append(f"     {' · '.join(flags)}")
             for line in _preview(s, e.get("output", ""), 200 if full else 5):
+                out.append(f"     {line}")
+        r = rejections.get(t)
+        if r:
+            # M6: the agent tried to stop and a Stop hook said no.
+            what = ("STOP REJECTED -- cap reached, session ends"
+                    if r["type"] == "stop_rejected" else f"stop rejected ({r.get('n')})")
+            out.append(f"  x {what} by [{r.get('hook')}]")
+            for line in _preview(s, r.get("reason", ""), 40 if full else 4):
                 out.append(f"     {line}")
 
     if turn is None:

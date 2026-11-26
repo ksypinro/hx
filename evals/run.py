@@ -25,6 +25,9 @@ sys.path.insert(0, str(ROOT))
 from core import config                    # noqa: E402
 from core.compact import Budget            # noqa: E402
 from core.loop import MAX_TURNS, run_session  # noqa: E402
+from ext.hooks import load as load_hooks   # noqa: E402
+from ext.hooks import spec_json            # noqa: E402
+from evals.inject import InjectStop        # noqa: E402
 from core.model import build               # noqa: E402
 from core import sandbox                   # noqa: E402
 from core.replay import replay             # noqa: E402
@@ -126,8 +129,9 @@ def replay_gate() -> dict:
     turns = sum(r.turns for r in results)
     calls = sum(r.calls for r in results)
     comps = sum(len(read(p).of("compaction")) for p in paths)
+    stops = sum(len(read(p).of("stop_rejection")) for p in paths)
     print(f"replay      {len(paths)} fixtures · {turns} turns · "
-          f"{calls} tool calls · {comps} compactions (block_sha verified)"
+          f"{calls} tool calls · {comps} compactions · {stops} stop rejections"
           f"   {'OK' if not bad else 'DIVERGED'}")
     for r in bad:
         print("\n" + r.report() + "\n")
@@ -138,7 +142,7 @@ def replay_gate() -> dict:
             "purpose and say so in the commit), or the fixture is stale --\n"
             f"compare its harness sha against {harness_sha()}.")
     return {"fixtures": len(paths), "turns": turns, "calls": calls,
-            "compactions": comps}
+            "compactions": comps, "stop_rejections": stops}
 
 
 def discover(only: list[str] | None = None) -> list[Path]:
@@ -159,6 +163,19 @@ class Arm:
     budget: str = "task"        # "task" (task.json or the default) | "none" | an int
     compact: bool = True
     stress: bool = False
+    hooks: bool = True          # M6: operator + task hooks; off = none at all
+    inject_stop: int | None = None   # M6: script a premature stop at this reply
+
+    def hooks_for(self, task_dir: Path) -> tuple[list, dict]:
+        """(specs, places). Operator hooks.json, then the task's task.json --
+        never the workspace."""
+        if not self.hooks:
+            return [], {}
+        acc = task_dir / "acceptance"
+        places = {"acceptance": acc} if acc.exists() else {}
+        specs = load_hooks(ROOT / "hooks.json", task_config(task_dir),
+                           {"acceptance": str(acc), "task": str(task_dir)})
+        return specs, places
 
     def for_task(self, task_dir: Path) -> tuple[Budget, int]:
         cfg = task_config(task_dir)
@@ -218,8 +235,12 @@ async def run_once(task_dir: Path, model, provider: str = "?",
         trace = Trace(root=str(ROOT / "traces"), provider=provider,
                       model=model.name, task_id=task_dir.name)
         budget, max_turns = arm.for_task(task_dir)
+        specs, places = arm.hooks_for(task_dir)
+        if arm.inject_stop:
+            model = InjectStop(model, arm.inject_stop)
         res = await run_session(task, ws, model, trace, budget=budget,
-                                max_turns=max_turns)
+                                max_turns=max_turns, hook_specs=specs,
+                                places=places)
         res.pop("history", None)
         res["passed"] = grade(task_dir, ws)
         # The verdict goes into the trace itself. A session that does not
@@ -268,11 +289,13 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
         # error into the denominator would report a network blip as a
         # capability regression.
         budget, max_turns = arm.for_task(task_dir)
+        specs, _ = arm.hooks_for(task_dir)
         gym[task_dir.name] = {"passed": sum(r["passed"] for r in results),
                               "seeds": len(results), "requested": seeds,
                               "errors": errors,
                               "stops": dict(Counter(r["stop_reason"] for r in results)),
-                              "budget": budget.to_json(), "max_turns": max_turns}
+                              "budget": budget.to_json(), "max_turns": max_turns,
+                              "hooks": [spec_json(h) for h in specs]}
         if arm.stress:
             # A stress seed that never compacted tested nothing -- counting it
             # as a pass is M2's 0/0 bug again. More than three is thrash: the
@@ -322,6 +345,12 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
         # fires and fails is a property of the run, not of its successes.
         for key in ("compactions", "fallbacks", "ledger_repeats", "rereads_after"):
             probes[f"{name}.{key}"] = round(mean(r["metrics"][key] for r in rs), 2)
+        # M6. Over ALL seeds: a false completion IS a failing seed, so a mean
+        # over passing seeds only would read 0 by construction.
+        probes[f"{name}.false_completion"] = round(
+            mean(bool(r["metrics"]["false_completion"]) for r in rs), 2)
+        for key in ("stop_rejections", "stop_rejected", "hook_blocked", "hook_errors"):
+            probes[f"{name}.{key}"] = round(mean(float(r["metrics"][key]) for r in rs), 2)
         sc = [r["metrics"]["summary_cost_usd"] for r in ok
               if r["metrics"]["summary_cost_usd"] is not None]
         if sc and any(sc):
@@ -437,10 +466,17 @@ def main() -> None:
     ap.add_argument("--stress", action="store_true",
                     help="use each task's stress budget from task.json; every "
                          "seed must compact 1-3 times or the run is invalid")
+    ap.add_argument("--hooks", default="on", choices=["on", "off"],
+                    help="off = no hooks at all, operator or task (G3's "
+                         "capability control)")
+    ap.add_argument("--inject-stop", type=int, default=None, metavar="N",
+                    help="fault injection: replace the agent's N-th reply with "
+                         "a scripted premature 'done' (evals/inject.py)")
     ap.add_argument("--tasks", default=None,
                     help="comma-separated task names (default: every task)")
     args = ap.parse_args()
-    arm = Arm(budget=args.budget, compact=args.compact == "on", stress=args.stress)
+    arm = Arm(budget=args.budget, compact=args.compact == "on", stress=args.stress,
+              hooks=args.hooks == "on", inject_stop=args.inject_stop)
     only = args.tasks.split(",") if args.tasks else None
 
     SNAP.mkdir(parents=True, exist_ok=True)
