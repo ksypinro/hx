@@ -301,12 +301,32 @@ def test_a_workspace_hook_config_is_ignored_and_reported():
     assert not events(tr, "hook_fired")
 
 
+def test_recorded_hook_specs_carry_no_host_paths():
+    """{acceptance} stays a placeholder in the spec (and so in session_start
+    and hooks_sha); it is filled only when the hook runs."""
+    acc = Path(tempfile.mkdtemp()) / "acceptance"
+    acc.mkdir()
+    (acc / "test_ok.py").write_text("import unittest\n"
+                                    "class T(unittest.TestCase):\n"
+                                    "    def test_ok(self): pass\n")
+    specs = load(None, {"hooks": {"Stop": [{"name": "acceptance", "check": [
+        "python3", "-m", "unittest", "discover", "-s", "{acceptance}",
+        "-t", "{acceptance}"]}]}}, {"acceptance": acc})
+    ws = workspace({"calc.py": BUGGY})
+    res, tr = session(FakeModel([says("Done.")]), ws, specs,
+                      places={"acceptance": acc})
+    start = events(tr, "session_start")[0]
+    assert "{acceptance}" in json.dumps(start["hooks"])
+    assert str(acc) not in json.dumps(start) and "/Users/" not in json.dumps(start)
+    assert res["stop_reason"] == "end_turn", res   # ...and the check really ran green
+
+
 def test_load_rejects_what_it_cannot_run():
     for bad in ({"Stopp": [{"name": "x", "check": ["true"]}]},
                 {"Stop": [{"name": "x"}]},
                 {"Stop": [{"name": "x", "builtin": "nope"}]}):
         try:
-            load(None, {"hooks": bad}, {})
+            load(None, {"hooks": bad})
             raise AssertionError(f"loaded {bad}")
         except ValueError:
             pass

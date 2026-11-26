@@ -124,9 +124,19 @@ class HookCtx:
 WORKSPACE_CONFIGS = ("hooks.json", ".hx/hooks.json")
 
 
-def load(operator: Path | None, task: dict, subst: dict[str, str]) -> list[HookSpec]:
+def load(operator: Path | None, task: dict, places: dict | None = None
+         ) -> list[HookSpec]:
     """Operator hooks first, then the task's. Never anything from the
-    workspace (see run_session's hook_config_ignored)."""
+    workspace (see run_session's hook_config_ignored).
+
+    Placeholders such as {acceptance} stay in the spec and are filled from
+    HookCtx.places when the hook RUNS. Substituting here put this machine's
+    absolute task path -- home directory and username included -- into every
+    recorded session_start and made hooks_sha differ per machine: M4's
+    volatile-value rule, broken. (`places` is accepted for symmetry with
+    run_session and unused: braces are legitimate in commands -- a python -c
+    f-string, a shell ${VAR} -- so a placeholder cannot be told from one
+    here, and fill() substitutes only names it actually has.)"""
     cfgs = []
     if operator is not None and operator.exists():
         cfgs.append(json.loads(operator.read_text()))
@@ -144,14 +154,24 @@ def load(operator: Path | None, task: dict, subst: dict[str, str]) -> list[HookS
                 if e.get("builtin") and e["builtin"] not in _builtins():
                     raise ValueError(f"hook {e['name']!r}: no builtin {e['builtin']!r}")
 
-                def sub(argv):
-                    return tuple(a.format(**subst) for a in argv) if argv else None
                 specs.append(HookSpec(
                     event=event, name=e["name"], matcher=e.get("matcher", ".*"),
-                    builtin=e.get("builtin"), command=sub(e.get("command")),
-                    check=sub(e.get("check")), with_=e.get("with", {}),
-                    timeout_s=e.get("timeout_s")))
+                    builtin=e.get("builtin"),
+                    command=tuple(e["command"]) if e.get("command") else None,
+                    check=tuple(e["check"]) if e.get("check") else None,
+                    with_=e.get("with", {}), timeout_s=e.get("timeout_s")))
     return specs
+
+
+def fill(argv, places: dict) -> tuple[str, ...]:
+    """{acceptance} -> the real path, at run time only, for the names in
+    `places` and nothing else: every other brace is left exactly as written,
+    because commands contain braces of their own."""
+    def one(a: str) -> str:
+        for name, path in places.items():
+            a = a.replace("{" + name + "}", str(path))
+        return a
+    return tuple(one(a) for a in argv)
 
 
 def _builtins() -> dict:
@@ -198,7 +218,7 @@ async def call_hook(spec: HookSpec, payload: dict, ctx: HookCtx) -> HookResult:
             d = await asyncio.wait_for(
                 _builtins()[spec.builtin](payload, ctx, **spec.with_), timeout)
             return HookResult.from_answer(spec.name, d or {}, ms())
-        argv = spec.check or spec.command
+        argv = fill(spec.check or spec.command, ctx.places)
         # Host only. On the docker backend a check would run in the container
         # with its extra directories mounted read-only; not wired at M6.
         code, out, err, error = await run_process(

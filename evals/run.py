@@ -173,8 +173,7 @@ class Arm:
             return [], {}
         acc = task_dir / "acceptance"
         places = {"acceptance": acc} if acc.exists() else {}
-        specs = load_hooks(ROOT / "hooks.json", task_config(task_dir),
-                           {"acceptance": str(acc), "task": str(task_dir)})
+        specs = load_hooks(ROOT / "hooks.json", task_config(task_dir), places)
         return specs, places
 
     def for_task(self, task_dir: Path) -> tuple[Budget, int]:
