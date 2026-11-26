@@ -77,7 +77,13 @@ def harness_sha() -> str:
         return r.stdout.strip()
     try:
         sha = git("rev-parse", "--short", "HEAD") or "unknown"
-        return sha + ("-dirty" if git("status", "--porcelain") else "")
+        # Outputs are not code. A snapshot one arm writes while another arm
+        # is still running made every later trace "-dirty" at M4 and M5 with
+        # no code changed; excluding exactly the two output directories keeps
+        # "-dirty" meaning what it says.
+        status = git("status", "--porcelain", "--", ".",
+                     ":(exclude)evals/snapshots", ":(exclude)traces")
+        return sha + ("-dirty" if status else "")
     except Exception:
         return "unknown"
 
