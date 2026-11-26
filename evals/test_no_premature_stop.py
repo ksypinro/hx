@@ -276,6 +276,20 @@ def test_format_hook_refuses_to_change_a_string_literal():
     assert (ws / "m.py").read_text() == src
 
 
+def test_format_hook_leaves_an_emptied_file_alone():
+    """Found live on G2: with rm denied, the agent erased scratch files by
+    writing them empty; formatting "" into "\\n" told it the file had
+    changed, and it spent a turn re-reading it."""
+    ws = workspace({})
+    fmt = load(None, {"hooks": {"PostToolUse": [
+        {"name": "format", "matcher": "write_file", "builtin": "format_python"}]}}, {})
+    script = [says("", call("w", "write_file", path="scratch.py", content="")),
+              says("Done.")]
+    res, tr = session(FakeModel(script), ws, fmt)
+    assert (ws / "scratch.py").read_text() == ""
+    assert "[" not in read_output(tr, "w"), read_output(tr, "w")
+
+
 # ---------- configuration and security (section 14) --------------------------------
 
 def test_a_workspace_hook_config_is_ignored_and_reported():
@@ -341,6 +355,42 @@ def test_replay_catches_a_cap_with_no_room():
             loop.MAX_STOP_REJECTIONS = real
     kinds = {d.kind for d in res.divergences}
     assert not res.ok and {"hook", "stop"} <= kinds, res.report()
+
+
+LONG_CHECK = ("import os, sys\n"
+              "p = os.path.join(os.getcwd(), 'calc.py')\n"
+              "for i in range(400):\n"
+              "    print(f'  File \"{p}\", line {i}, in check', file=sys.stderr)\n"
+              "sys.exit(1)\n")
+
+
+def test_a_long_rejection_is_scrubbed_after_it_is_cut():
+    """Found live: cutting the output to 3,000 chars BEFORE scrubbing split a
+    host path, and the half that survived reached the model."""
+    ws = workspace({"calc.py": BUGGY})
+    long_check = HookSpec(event="Stop", name="acceptance",
+                          check=("python3", "-c", LONG_CHECK))
+    res, tr = session(FakeModel([says("Done.")]), ws, [long_check])
+    told = res["history"][2].text
+    root = str(ws.resolve().parent.parent)
+    assert root not in told and str(ws) not in told and "/var/" not in told, told[:300]
+    assert "earlier chars omitted" in told
+    assert len(told) < 3_600
+
+
+def test_a_long_rejection_replays():
+    """Its reason is longer than the trace's inline limit, so it is stored
+    as a blob; replay must read it back, not hand the loop a reference."""
+    with tempfile.TemporaryDirectory() as td:
+        ws = workspace({"calc.py": BUGGY})
+        trace = Trace(root=td, provider="fake", model="fake/scripted")
+        long_check = HookSpec(event="Stop", name="acceptance",
+                              check=("python3", "-c", LONG_CHECK))
+        session(FakeModel([says("Done.")]), ws, [long_check], trace=trace)
+        e = read(trace.path).of("stop_rejection")[0]
+        assert isinstance(e["reason"], dict) and "ref" in e["reason"]
+        res = asyncio.run(replay(trace.path))
+    assert res.ok, res.report()
 
 
 def test_no_hooks_means_no_change():

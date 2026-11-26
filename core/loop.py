@@ -332,7 +332,15 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         )
 
         state["history"].append(AssistantStep(reply))
-        last, last_reply, appended = reply.usage, reply_size(reply), []
+        if reply.usage.input_tokens:
+            last, last_reply, appended = reply.usage, reply_size(reply), []
+        else:
+            # No reported size: a reply that was never sent (M6's fault
+            # injection), or a provider that omits usage. Anchoring on 0 would
+            # project the next request as nearly empty and delay a compaction
+            # the budget needs. Keep the last real anchor; count this reply
+            # as new content on top of it.
+            appended.append(reply.text + "".join(c.raw_args for c in reply.tool_calls))
         if since is not None:
             since += 1
 

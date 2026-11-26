@@ -89,21 +89,28 @@ class Budget:
 # turns ran more than 15% over. Dense symbolic text and prose simply do not
 # tokenise alike, so no one number fits both.
 #
-# So the cost is per character CLASS, fitted by grid search on those same
-# 3,718 turns against the test's own criteria (never more than 2% under; over
-# by more than 15% on at most 0.1% of turns): worst under -1.1%, zero turns
-# over 15%, mean absolute error 1.1% (the single 2.85 ratio: -3.7%, 2, 1.8%).
-# Digits at ~1 char/token, punctuation at 1.6, letters at 3.8, whitespace
-# runs nearly free. Non-ASCII letters count as punctuation -- the expensive,
-# conservative side. Over-estimating compacts a turn early; under-estimating
-# sends a request over budget. Model-specific: re-fit when HX_MODEL changes.
-CPT_ALPHA, CPT_DIGIT, CPT_PUNCT, CPT_SPACE = 3.8, 1.0, 1.6, 8.0
-ESTIMATOR = "char-classes-v1"      # recorded in session_start beside...
+# So the cost is per character CLASS, fitted by grid search against the
+# test's own criteria (never more than 2% under; over by more than 15% on at
+# most 0.1% of turns).
+#
+# v1 (letters 3.8, digits 1.0, punctuation 1.6, whitespace 8) was fitted on
+# 3,718 turns and broke on the very next run: an M6 G4 agent wrote a table of
+# UPPERCASE abbreviations ("FEE:pct5 | REF:DROP | RND:DOWN") that tokenises
+# at ~2.4 chars/token, and the projection ran 2.6% under. A fit is only as
+# good as the content it saw. v2 splits letters by case and is chosen for
+# MARGIN on the dangerous side, not for the smallest mean error: on 4,328
+# turns, worst under -0.4% (v1: -2.6%), one turn over 15% (allowed 4), mean
+# absolute error 1.8%. It over-estimates a little more, which only means
+# compacting a little earlier. Non-ASCII counts as punctuation -- the
+# expensive, conservative side. Model-specific: re-fit when HX_MODEL changes.
+CPT_LOWER, CPT_UPPER, CPT_DIGIT, CPT_PUNCT, CPT_SPACE = 3.4, 2.2, 1.0, 1.5, 8.0
+ESTIMATOR = "char-classes-v2"      # recorded in session_start beside...
 CHARS_PER_TOKEN = 2.85             # ...the nominal ratio, which clamp() still uses
 MSG_OVERHEAD = 16          # role markers and framing per message, rounded up
 CALL_OVERHEAD = 16         # id, type and name around each tool call's args
 
-_NOT_ALPHA = re.compile(r"[^A-Za-z]+")
+_NOT_LOWER = re.compile(r"[^a-z]+")
+_NOT_UPPER = re.compile(r"[^A-Z]+")
 _NOT_DIGIT = re.compile(r"[^0-9]+")
 _NOT_SPACE = re.compile(r"[^ \t\n\r]+")
 
@@ -111,12 +118,13 @@ _NOT_SPACE = re.compile(r"[^ \t\n\r]+")
 def estimate(text: str) -> int:
     """Tokens for one message's text, plus its framing. Counted with regex
     substitutions (C loops), because this runs over whole histories."""
-    a = len(_NOT_ALPHA.sub("", text))
+    lo = len(_NOT_LOWER.sub("", text))
+    up = len(_NOT_UPPER.sub("", text))
     d = len(_NOT_DIGIT.sub("", text))
     w = len(_NOT_SPACE.sub("", text))
-    p = len(text) - a - d - w
-    return math.ceil(a / CPT_ALPHA + d / CPT_DIGIT + p / CPT_PUNCT
-                     + w / CPT_SPACE) + MSG_OVERHEAD
+    p = len(text) - lo - up - d - w
+    return math.ceil(lo / CPT_LOWER + up / CPT_UPPER + d / CPT_DIGIT
+                     + p / CPT_PUNCT + w / CPT_SPACE) + MSG_OVERHEAD
 
 
 def reply_size(turn) -> int:

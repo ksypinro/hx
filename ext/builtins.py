@@ -50,6 +50,12 @@ async def format_python(payload: dict, ctx) -> dict:
     if refusal or not real.is_file():
         return {}
     before = real.read_text(encoding="utf-8")
+    if not before.strip():
+        # Found live: with `rm` denied, agents erase scratch files by writing
+        # them EMPTY -- and "formatting" an empty file into a newline told the
+        # agent its file had changed, which cost a re-read. An empty or
+        # blank file is already formatted.
+        return {}
     after = "\n".join(l.rstrip() for l in before.splitlines()).rstrip("\n") + "\n"
     if after == before:
         return {}

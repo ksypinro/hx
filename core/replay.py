@@ -186,6 +186,7 @@ class RecordedHooks:
 
     def __init__(self, session: Session):
         start = session.of("session_start")[0]
+        self.session = session            # long reasons are stored as blobs
         self.specs = [spec_from_json(d) for d in start.get("hooks") or []]
         self.sha = start.get("hooks_sha")
         # The SCRUBBED reason the agent was shown, from the loop's own events.
@@ -199,11 +200,13 @@ class RecordedHooks:
 
     async def stop(self, turn, last_message, rejections):
         e = self.blocks.get(turn)
-        return HookResult(e["hook"], BLOCK, e.get("reason", "")) if e else None
+        text = self.session.text
+        return HookResult(e["hook"], BLOCK, text(e.get("reason"))) if e else None
 
     async def run(self, event, payload, *, tool=None, call_id=None, turn=None):
-        return [HookResult(e["hook"], e["decision"], e.get("reason") or "",
-                           e.get("context") or "")
+        text = self.session.text
+        return [HookResult(e["hook"], e["decision"], text(e.get("reason")),
+                           text(e.get("context")))
                 for e in self.fired.get((event, turn), [])]
 
 

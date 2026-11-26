@@ -202,6 +202,29 @@ def test_projection_ignores_reasoning_tokens():
     assert 10_000 < p < 10_100, p
 
 
+def test_a_reply_without_usage_keeps_the_anchor():
+    """M6's fault injection returns a scripted reply that was never sent, so
+    it reports 0 tokens. Anchoring on that would project the next request as
+    nearly empty and delay a compaction the budget needs. The loop keeps the
+    previous anchor and counts the reply as new content instead."""
+    from dataclasses import replace as _replace
+
+    turns = lambda tr: [c["turn"] for c in events(tr, "compaction")]
+    _, plain = session(SizedFake(reads(12)), SMALL)
+    assert turns(plain), "nothing compacted -- the test proves nothing"
+    first = turns(plain)[0]
+
+    class NoUsageBeforeFirst(SizedFake):
+        # Zero the reply whose usage the first compaction's trigger reads.
+        async def complete(self, system, history, tools, *, cache=None):
+            t = await super().complete(system, history, tools, cache=cache)
+            return (_replace(t, usage=Usage(0, 0))
+                    if turn_index(history) == first - 2 else t)
+
+    _, zeroed = session(NoUsageBeforeFirst(reads(12)), SMALL)
+    assert turns(zeroed) == turns(plain), (turns(zeroed), turns(plain))
+
+
 # ---------- 4. the cut reaches low water ------------------------------------
 
 def test_next_request_fits_under_low_water_after_compaction():

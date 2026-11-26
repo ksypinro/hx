@@ -105,8 +105,10 @@ class HookResult:
         decision = d.get("decision", ALLOW)
         if decision not in (ALLOW, BLOCK, MODIFY):
             raise ValueError(f"unknown decision {decision!r}")
-        return cls(hook, decision, str(d.get("reason", ""))[:MAX_REASON],
-                   str(d.get("context", ""))[:MAX_REASON], d.get("args"), None, ms)
+        # Not truncated here: Hooks.run scrubs host paths FIRST, then fits
+        # the text -- cutting first can split a path so the scrub misses it.
+        return cls(hook, decision, str(d.get("reason", ""))[:MAX_STDOUT],
+                   str(d.get("context", ""))[:MAX_STDOUT], d.get("args"), None, ms)
 
 
 @dataclass(frozen=True)
@@ -206,11 +208,9 @@ async def call_hook(spec: HookSpec, payload: dict, ctx: HookCtx) -> HookResult:
         if spec.check:                         # the exit status is the verdict
             if code == 0:
                 return HookResult(spec.name, ms=ms())
-            return HookResult(spec.name, BLOCK, (out + err).strip()[-MAX_REASON:],
-                              ms=ms())
+            return HookResult(spec.name, BLOCK, (out + err).strip(), ms=ms())
         if code == 2:                          # Claude Code's "block"
-            return HookResult(spec.name, BLOCK, err.strip()[-MAX_REASON:] or "blocked",
-                              ms=ms())
+            return HookResult(spec.name, BLOCK, err.strip() or "blocked", ms=ms())
         if code != 0:
             return HookResult(spec.name, error=f"exit {code}: {err.strip()[-200:]}",
                               ms=ms())
@@ -232,6 +232,18 @@ def apply_failure_policy(spec: HookSpec, r: HookResult) -> HookResult:
         return replace(r, decision=BLOCK,
                        reason=f"The hook failed ({r.error}), so {what}.")
     return replace(r, decision=ALLOW)          # fail open, but traced
+
+
+def fit(text: str, limit: int = MAX_REASON) -> str:
+    """The LAST `limit` chars (a test runner's summary is at the end), cut at
+    a line boundary and saying what was dropped. Always after scrub()."""
+    if len(text) <= limit:
+        return text
+    tail = text[-limit:]
+    nl = tail.find("\n")
+    if 0 <= nl < limit // 2:
+        tail = tail[nl + 1:]
+    return f"[... {len(text) - len(tail)} earlier chars omitted]\n{tail}"
 
 
 def scrub(text: str, workspace: Path, places: dict) -> str:
@@ -269,6 +281,12 @@ class Hooks:
             full = {"event": event, "session": self.trace.session_id, "cwd": ".",
                     "turn": turn, **payload}
             r = apply_failure_policy(spec, await call_hook(spec, full, self.ctx))
+            # Everything a hook says may reach the model (a block reason, a
+            # note): host paths out first, THEN cut to size -- a cut first
+            # once split a path and leaked half of it into the context.
+            ws, places = self.ctx.workspace, self.ctx.places
+            r = replace(r, reason=fit(scrub(r.reason, ws, places)),
+                        context=fit(scrub(r.context, ws, places)))
             self.trace.emit("hook_fired", event=event, hook=spec.name, turn=turn,
                             call_id=call_id, tool=tool, decision=r.decision,
                             reason=r.reason, context=r.context, error=r.error,
@@ -282,10 +300,7 @@ class Hooks:
         rs = await self.run("Stop", {"last_message": last_message[-2_000:],
                                      "rejections_so_far": rejections,
                                      "stop_hook_active": rejections > 0}, turn=turn)
-        b = next((r for r in rs if r.decision == BLOCK), None)
-        if b is None:
-            return None
-        return replace(b, reason=scrub(b.reason, self.ctx.workspace, self.ctx.places))
+        return next((r for r in rs if r.decision == BLOCK), None)   # scrubbed in run()
 
 
 # ---------- the tool runner ---------------------------------------------------------

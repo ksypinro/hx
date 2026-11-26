@@ -16,10 +16,13 @@ protects the budget.
 Then M5's paired forks recorded agents writing and re-reading dense analysis
 tables (~2.5 chars/token), and the single ratio ran 3.7% UNDER; no single
 ratio held both bounds (2.6 fixed the under side and put 60 turns over 15%).
-compact.estimate() now costs text per character class -- letters, digits,
-punctuation, whitespace -- fitted against these bounds on the 3,718 turns:
-worst -1.1%, none over 15%. If this fails, re-fit the class costs; do not
-widen the bound.
+compact.estimate() now costs text per character class, fitted against
+these bounds. v1 (letters/digits/punctuation/whitespace, 3,718 turns) broke
+on the next run's uppercase tables; v2 splits letters by case and is chosen
+for margin on the under side: 4,328 turns, worst -0.4%. If this fails,
+re-fit the class costs on the larger corpus; do not widen the bound.
+Pairs whose anchor reply reported no usage (M6's injected replies) are
+skipped: the loop keeps the previous anchor there.
 """
 import sys
 from pathlib import Path
@@ -52,7 +55,10 @@ def errors(path: Path) -> tuple[str, list[float]]:
     errs = []
     for t, e in sorted(by_turn.items()):
         prev = by_turn.get(t - 1)
-        if prev is None or t in compacted or not e.get("input_tokens"):
+        # A reply with no reported size (M6's injected replies) is no anchor;
+        # the loop keeps the previous one, so there is no pair to check.
+        if (prev is None or t in compacted or not e.get("input_tokens")
+                or not prev.get("input_tokens")):
             continue
         sent = Turn(text=s.text(prev.get("text", "")),
                     tool_calls=tuple(ToolCall(c["id"], c["name"], c["args"],
