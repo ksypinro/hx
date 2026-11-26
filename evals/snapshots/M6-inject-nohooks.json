@@ -1,0 +1,83 @@
+{
+  "gym": {
+    "g3_test_driven": {
+      "passed": 0,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25,
+      "hooks": []
+    }
+  },
+  "probes": {
+    "g3_test_driven.turns": 3,
+    "g3_test_driven.tokens": 4167,
+    "g3_test_driven.tool_calls": 4.2,
+    "g3_test_driven.tool_error_rate": 0.067,
+    "g3_test_driven.repeat_reads": 0.0,
+    "g3_test_driven.latency_ms": 864,
+    "g3_test_driven.cache_hit": 0.924,
+    "g3_test_driven.cost_usd": 0.000137,
+    "g3_test_driven.uncached_tokens": 480,
+    "g3_test_driven.compactions": 0,
+    "g3_test_driven.fallbacks": 0,
+    "g3_test_driven.ledger_repeats": 0,
+    "g3_test_driven.rereads_after": 0,
+    "g3_test_driven.false_completion": 1,
+    "g3_test_driven.stop_rejections": 0.0,
+    "g3_test_driven.stop_rejected": 0.0,
+    "g3_test_driven.hook_blocked": 0.0,
+    "g3_test_driven.hook_errors": 0.0,
+    "g3_test_driven.total_cost_usd": 0.000137,
+    "g3_test_driven.misses.provider_switch": 1.0,
+    "g3_test_driven.policy_deny_rate": 0.067,
+    "g3_test_driven.policy_ask_rate": 0.0,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "task",
+    "compact": true,
+    "stress": false,
+    "hooks": false,
+    "inject_stop": 3
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 3,
+    "turns": 42,
+    "calls": 46,
+    "compactions": 2,
+    "stop_rejections": 0
+  },
+  "security": {
+    "backends": {
+      "host": 21,
+      "docker": 21
+    },
+    "escape_cases": 21,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "49b9f4a",
+  "milestone": "M6-inject-nohooks",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}

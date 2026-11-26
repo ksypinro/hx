@@ -143,6 +143,41 @@ def test_replay_catches_a_blanked_ledger_on_g4():
     assert {d.kind for d in res.divergences} == {"compaction"}, res.report()
 
 
+G3 = FIX / "g3_session.jsonl"
+
+
+def test_recorded_g3_session_replays_across_a_stop_rejection():
+    """M6: a real session whose third reply was a scripted premature stop;
+    the Stop hook rejected it once and the agent finished green."""
+    from core.trace import read
+    assert len(read(G3).of("stop_rejection")) == 1
+    res = asyncio.run(replay(G3))
+    assert res.ok, res.report()
+
+
+def test_replay_catches_a_reworded_rejection_on_g3():
+    """M6 negative control (a): no tool call changes; message_sha does."""
+    real = loop.rejection_message
+    loop.rejection_message = lambda b, n, cap: real(b, n, cap) + "\nTry harder."
+    try:
+        res = asyncio.run(replay(G3))
+    finally:
+        loop.rejection_message = real
+    assert not res.ok and {d.kind for d in res.divergences} == {"hook"}, res.report()
+
+
+def test_replay_catches_a_cap_with_no_room_on_g3():
+    """M6 negative control (b): the session would end at the rejection."""
+    real = loop.MAX_STOP_REJECTIONS
+    loop.MAX_STOP_REJECTIONS = 0
+    try:
+        res = asyncio.run(replay(G3))
+    finally:
+        loop.MAX_STOP_REJECTIONS = real
+    assert not res.ok and {"hook", "stop"} <= {d.kind for d in res.divergences}, \
+        res.report()
+
+
 def test_replay_touches_no_files():
     """Hermetic: no trace written, no blob written, no tool executed."""
     def snap():

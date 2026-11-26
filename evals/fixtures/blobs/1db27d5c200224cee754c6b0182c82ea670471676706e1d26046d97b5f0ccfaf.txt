@@ -1,0 +1,70 @@
+[... 1938 earlier chars omitted]
+AssertionError: 0 != 1299
+
+======================================================================
+FAIL: test_just_over_three_kilos (test_rates.WeightTests.test_just_over_three_kilos)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<acceptance>/test_rates.py", line 22, in test_just_over_three_kilos
+    self.assertEqual(shipping_cost("M14 5AA", 3.01, 2000), 549 + 240)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 669 != 789
+
+======================================================================
+FAIL: test_part_kilo_counts_as_a_kilo (test_rates.WeightTests.test_part_kilo_counts_as_a_kilo)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<acceptance>/test_rates.py", line 19, in test_part_kilo_counts_as_a_kilo
+    self.assertEqual(shipping_cost("M14 5AA", 2.1, 2000), 549 + 120)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 549 != 669
+
+======================================================================
+FAIL: test_islands (test_zones.ZoneTests.test_islands)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<acceptance>/test_zones.py", line 19, in test_islands
+    self.assertEqual(zone_for("ZE1 0AA"), "D")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'B' != 'D'
+- B
++ D
+
+
+======================================================================
+FAIL: test_london (test_zones.ZoneTests.test_london)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<acceptance>/test_zones.py", line 8, in test_london
+    self.assertEqual(zone_for("SW1A 1AA"), "A")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'B' != 'A'
+- B
++ A
+
+
+======================================================================
+FAIL: test_three_character_prefix (test_zones.ZoneTests.test_three_character_prefix)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<acceptance>/test_zones.py", line 15, in test_three_character_prefix
+    self.assertEqual(zone_for("SW3 4AB"), "A")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'B' != 'A'
+- B
++ A
+
+
+======================================================================
+FAIL: test_unknown_prefix_is_an_error (test_zones.ZoneTests.test_unknown_prefix_is_an_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<acceptance>/test_zones.py", line 22, in test_unknown_prefix_is_an_error
+    with self.assertRaises(UnknownPostcode):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: UnknownPostcode not raised
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.002s
+
+FAILED (failures=10)

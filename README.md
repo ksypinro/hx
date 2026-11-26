@@ -3,13 +3,14 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M5 — compaction.**
+**Currently at: M6 — hooks and the Stop gate.**
 Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
 [`M1`](../walkThrough/m1-replayable-traces.html) ·
 [`M2`](../walkThrough/m2-tool-layer.html) ·
 [`M3`](../walkThrough/m3-sandbox-policy.html) ·
 [`M4`](../walkThrough/m4-context-caching.html) ·
-[`M5`](../walkThrough/m5-compaction.html)
+[`M5`](../walkThrough/m5-compaction.html) ·
+[`M6`](../walkThrough/m6-hooks-stop-gate.html)
 
 ---
 
@@ -31,6 +32,7 @@ python evals/test_assemble_determinism.py  # M4 prefix property, M5 across a com
 python evals/test_compact.py               # M5: cut property, ledger, fallbacks, ceiling
 python evals/test_estimator.py             # M5: projection vs every recorded request
 python evals/test_post_compact.py --selftest   # M5: the fork machine, on a FakeModel
+python evals/test_no_premature_stop.py     # M6: hooks, the Stop gate, replay controls
 ```
 
 M5's arms (same route, same model, one variable each):
@@ -41,6 +43,15 @@ HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5-nocompact --compact off --t
 HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5-oracle --budget none --compact off --tasks g4_long_file
 HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M5-stress --stress --tasks g1_single,g2_cross_file --compare M5
 HX_ROUTE_PROVIDER=Wafer python evals/test_post_compact.py --k 2     # live paired forks
+```
+
+M6's arms (G3's controls; type each one out in full):
+
+```bash
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6 --compare M5
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6-nohooks --hooks off --tasks g3_test_driven
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6-inject --inject-stop 3 --tasks g3_test_driven
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6-inject-nohooks --inject-stop 3 --hooks off --tasks g3_test_driven
 ```
 
 Reading traces:
@@ -87,12 +98,17 @@ core/
   context.py     assemble(): pure, layered for the cache (M4)
   compact.py     budget, projection, ledger, facts, cut, summariser (M5)
   config.py      the only place that reads the environment
+ext/
+  hooks.py       hook contract, dispatcher, HookedRunner, the Stop rejection (M6)
+  builtins.py    protect_paths, format_python (M6)
+hooks.json       operator hooks, applied to every task (format-on-edit)
   protocol.py    neutral types + the ModelClient Protocol
   providers.py   one adapter per API dialect
   model.py       the factory that picks one
   loop.py        the spine — no provider names anywhere in it
-gym/            g1_single, g2_cross_file, g4_long_file (M5): task, workspace,
-                grader, oracle, optional task.json (budget, max_turns, stress)
+gym/            g1_single, g2_cross_file, g3_test_driven (M6), g4_long_file (M5):
+                task, workspace, grader, oracle, optional task.json (budget,
+                max_turns, stress, hooks), optional acceptance/ (Stop check)
 evals/
   run.py         the dashboard: replay gate first, then the Gym
   metrics.py     derived metrics, extracted from traces and nothing else
@@ -100,6 +116,104 @@ evals/
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M6
+
+Model: `~deepseek/deepseek-flash-latest` pinned to Wafer, resolving to
+`deepseek/deepseek-v4.1-flash-1017` on every call. Every arm: harness
+`49b9f4a` (clean), 5 seeds. Tutorial:
+[`m6-hooks-stop-gate.html`](../walkThrough/m6-hooks-stop-gate.html).
+
+- [x] **A hook dispatcher with a contract and a failure policy** (`ext/hooks.py`):
+      five points wired (PreToolUse, PostToolUse, Stop, PreCompact,
+      SessionEnd); builtin, command and check hooks behind one JSON contract;
+      fail-closed before a tool and at Stop, fail-open elsewhere; a hung hook
+      with a stray child returns in ~1 s (process group); hooks get the
+      sandbox's scrubbed environment; configuration only from `hooks.json`
+      and `task.json`, never the workspace; every invocation traced
+- [x] **The Stop gate cannot be talked past** (`test_no_premature_stop.py`,
+      25 tests, free): a scripted premature "Done." is rejected with the
+      failing output and the session ends `end_turn` only when the check
+      passes; a stubborn agent ends `stop_rejected` after two rejections; a
+      truncated reply never reaches the gate; a crashed check fails closed
+- [x] **`G3 5/5`, every control reported as measured**: `check_verifier` ok;
+      with hooks **5/5**; with no hooks at all **5/5** (`M6-nohooks`) -- the
+      plan's "flaky" does not reproduce on this model, as the walkthrough
+      measured; `tests/` untouched in every seed
+- [x] **The gate catches a real model's premature stop** (fault injection,
+      the agent's 3rd reply replaced by a scripted "done"): hooks on **5/5**,
+      exactly one rejection per seed, then green (`M6-inject`); hooks off
+      **0/5** with `false_completion` **1.0** (`M6-inject-nohooks`) -- the
+      metric can fire. Identical in all three rounds run (below)
+- [x] **`false_completion = 0` on every task**: G1-G4 in `M6`, defined from
+      traces alone (`end_turn` and a failing verdict); `stop_rejected` is
+      counted apart, as an honest failure
+- [x] **Stop rejections are visible in traces, and replay crosses them**:
+      `stop_rejection` / `hook_fired` events, rendered by `hx trace show`;
+      `g3_session` (one rejection) replays identically, and a reworded
+      rejection and a cap of 0 each produce a `hook` divergence (the second
+      also a `stop` divergence)
+- [x] **No regression, and one hole closed**: G1 5/5, G2 5/5, G4 4/5 (M5:
+      4/5) with the format hook on every task; escape suite **21/21** on both
+      backends with `env_inherits_secret` (`93d8ff7`: host commands no longer
+      inherit the API key); bypasses, prefix and replay gates green
+
+```
+escapes   21 attempts · host 21/21 · docker 21/21                     OK
+replay    4 fixtures · 2 compactions · 1 stop rejection               OK
+g1_single 5/5   g2_cross_file 5/5   g3_test_driven 5/5   g4_long_file 4/5
+```
+
+| G3 arm | hooks | injected stop | pass | false_completion | rejections/seed | turns |
+|---|---|---|---|---|---|---|
+| `M6` | on | -- | 5/5 | 0 | 0.0 | 10.2 |
+| `M6-nohooks` | off | -- | 5/5 | 0 | 0.0 | 9.6 |
+| `M6-inject` | on | 3rd reply | 5/5 | 0 | 1.0 | 11.6 |
+| `M6-inject-nohooks` | off | 3rd reply | 0/5 | **1.0** | 0.0 | 3 |
+
+**What the gate costs.** On a task the agent already solves, nothing: in
+every natural G3 session no hook blocked or changed anything and the Stop
+check passed first time (41 ms). G3's turns with and without hooks (10.2 vs
+9.6) differ by the agent choosing to write verification scripts, not by any
+hook. The price shows only where the gate catches something: one rejection,
+about 1,000 tokens, and the turns to recover.
+
+**Found by the live arms, and fixed** (each in its commit message, each with
+a test that fails without the fix):
+- *Scrub before cutting* (`5e15118`). A Stop check's output was cut to 3,000
+  chars and then scrubbed; the cut split a host path and half of it,
+  home-directory prefix included, reached the model.
+- *Replay read long rejections as blob references* (`5e15118`) and crashed.
+- *The formatter "formatted" emptied files* (`5e15118`). With `rm` denied,
+  G2 agents erase scratch scripts by writing them empty; turning `""` into a
+  newline told the agent its file had changed, and one re-read it.
+- *A reply with no usage reset the projection anchor* (`5e15118`). Injected
+  replies report 0 tokens; the loop now keeps the last real anchor.
+- *Hook specs recorded the machine's paths* (`49b9f4a`). `{acceptance}` was
+  filled at load time, so `session_start` carried the home directory and
+  `hooks_sha` differed per machine; it is filled at run time now.
+- *The estimator, again* (`5e15118`). v1's per-class costs ran 2.6% under on
+  a G4 agent's table of uppercase abbreviations. v2 splits letters by case
+  and is chosen for margin: 4,328 turns, worst -0.4%. It over-estimates a
+  little more, so G4 compacts more often (14.2 per session vs 10.8 at M5)
+  and costs ~11% more, with the same pass rate.
+- *`-dirty` from outputs* (`5aad74b`). Snapshots written mid-run no longer
+  mark later traces dirty; untracked or modified code still does.
+
+**Three rounds.** The arms ran on `5aad74b`, then `5e15118`, then `49b9f4a`;
+each fix above changed what the agent sees or what is recorded, so the
+snapshots were re-made on the final code rather than kept. The G3 outcomes
+were identical in all three: 15/15 injected stops caught and recovered with
+hooks, 15/15 false completions without. Spend: $0.79 on OpenRouter.
+
+**Deliberate shortcuts**, from the tutorial's section 22: five of nine hook
+points wired; the Stop cap is a count of two (M8 makes it a no-progress
+breaker); a check hook on the docker backend is not wired -- checks run on
+host with the scrubbed environment; tool hooks see calls, not programs (a
+bash script that writes `tests/` is caught by the grader's hash, not the
+hook); G3's capability control does not hold on this model and is re-run
+per model; the agent that will not stop after compaction (M5) is still
+open.
 
 ## Definition of done for M5
 
