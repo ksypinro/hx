@@ -198,6 +198,9 @@ async def run_process(argv, payload: dict | None, cwd: Path, timeout: float):
     data = json.dumps(payload).encode() if payload is not None else b""
     try:
         out, err = await asyncio.wait_for(proc.communicate(data), timeout)
+    except asyncio.CancelledError:
+        kill_group(proc.pid)               # M7: a cancelled hook dies with its caller
+        raise
     except asyncio.TimeoutError:
         kill_group(proc.pid)               # pgid == pid: start_new_session
         await proc.wait()                  # returns: nothing holds the pipes now

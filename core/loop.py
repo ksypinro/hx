@@ -12,6 +12,7 @@ compacting (or with compaction off).
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
 import time
 from dataclasses import asdict
@@ -197,231 +198,240 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                    low=budget.low_water if budget.tokens else None, **ev)
         return ev
 
-    for turn in range(1, max_turns + 1):
-        system_text = SYSTEM
-        if config.UNSAFE_PREFIX_EXPERIMENT:
-            # The plan's deliberate experiment: a fresh timestamp ahead of
-            # everything, every turn. It is injected HERE, by the caller --
-            # assemble() stays pure even while being fed poison.
-            system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
-                           f"\n\n{SYSTEM}")
-        cfg = ContextConfig(system=system_text, memory=project_memory)
+    try:
+        for turn in range(1, max_turns + 1):
+            system_text = SYSTEM
+            if config.UNSAFE_PREFIX_EXPERIMENT:
+                # The plan's deliberate experiment: a fresh timestamp ahead of
+                # everything, every turn. It is injected HERE, by the caller --
+                # assemble() stays pure even while being fed poison.
+                system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
+                               f"\n\n{SYSTEM}")
+            cfg = ContextConfig(system=system_text, memory=project_memory)
 
-        # M5 -- the trigger. Top of the turn: every result of the previous
-        # turn is appended and no call is in flight, which is the only point
-        # at which the history is a sequence of complete exchanges. Turn 1
-        # has no anchor and nothing to compact.
-        if (budget.force_turns and turn in budget.force_turns
-                and budget.enabled and last is not None):
-            # The stress arm (M5): compact at a fixed turn, whatever the
-            # size. The token trigger cannot force exactly one compaction on
-            # a task whose fixed head is most of its peak context.
-            try:
-                ev = await do_compact(assemble(state, env, cfg), "forced",
-                                      projected=project(last, appended,
-                                                        reply=last_reply))
-                since = 0
-            except NothingToCompact:
-                pass
-        if budget.tokens and last is not None:
-            projected = project(last, appended, reply=last_reply)
-            if budget.enabled and projected > budget.high_water:
+            # M5 -- the trigger. Top of the turn: every result of the previous
+            # turn is appended and no call is in flight, which is the only point
+            # at which the history is a sequence of complete exchanges. Turn 1
+            # has no anchor and nothing to compact.
+            if (budget.force_turns and turn in budget.force_turns
+                    and budget.enabled and last is not None):
+                # The stress arm (M5): compact at a fixed turn, whatever the
+                # size. The token trigger cannot force exactly one compaction on
+                # a task whose fixed head is most of its peak context.
                 try:
-                    ev = await do_compact(assemble(state, env, cfg), "projected",
-                                          projected=projected)
-                    projected, since = ev["after_tokens"], 0
+                    ev = await do_compact(assemble(state, env, cfg), "forced",
+                                          projected=project(last, appended,
+                                                            reply=last_reply))
+                    since = 0
                 except NothingToCompact:
-                    pass                       # the ceiling below decides
-            if projected > budget.tokens:
-                # The token ceiling (curriculum 1.1). What makes the ablation
-                # arm fail honestly, instead of sending a request the budget
-                # forbids.
-                trace.emit("budget_stop", turn=turn, projected=projected,
-                           budget=budget.tokens, enabled=budget.enabled)
-                stop_reason = "context_budget"
-                turn -= 1                      # this turn never happened
-                break
+                    pass
+            if budget.tokens and last is not None:
+                projected = project(last, appended, reply=last_reply)
+                if budget.enabled and projected > budget.high_water:
+                    try:
+                        ev = await do_compact(assemble(state, env, cfg), "projected",
+                                              projected=projected)
+                        projected, since = ev["after_tokens"], 0
+                    except NothingToCompact:
+                        pass                       # the ceiling below decides
+                if projected > budget.tokens:
+                    # The token ceiling (curriculum 1.1). What makes the ablation
+                    # arm fail honestly, instead of sending a request the budget
+                    # forbids.
+                    trace.emit("budget_stop", turn=turn, projected=projected,
+                               budget=budget.tokens, enabled=budget.enabled)
+                    stop_reason = "context_budget"
+                    turn -= 1                      # this turn never happened
+                    break
 
-        assembled = assemble(state, env, cfg)
-        system, history = assembled.system, list(assembled.history)
-        trace.emit(
-            "context_assembled", turn=turn, n_steps=len(history),
-            # The stable head of the context: identical every turn until a
-            # prompt or a tool description changes. M4 adds the rendered-wire
-            # hash beside it, for cache breakpoints, and keeps this one --
-            # hashing the neutral form is what lets a trace recorded against
-            # one provider replay against another.
-            prefix_sha=digest({"system": system, "tools": spec_json}),
-            context_sha=digest([step_json(s) for s in history]),
-        )
+            assembled = assemble(state, env, cfg)
+            system, history = assembled.system, list(assembled.history)
+            trace.emit(
+                "context_assembled", turn=turn, n_steps=len(history),
+                # The stable head of the context: identical every turn until a
+                # prompt or a tool description changes. M4 adds the rendered-wire
+                # hash beside it, for cache breakpoints, and keeps this one --
+                # hashing the neutral form is what lets a trace recorded against
+                # one provider replay against another.
+                prefix_sha=digest({"system": system, "tools": spec_json}),
+                context_sha=digest([step_json(s) for s in history]),
+            )
 
-        # One call, one normalised Turn. Whatever the provider actually sent
-        # over the wire was translated by the adapter, not by us.
-        t0 = time.perf_counter()
-        try:
+            # One call, one normalised Turn. Whatever the provider actually sent
+            # over the wire was translated by the adapter, not by us.
+            t0 = time.perf_counter()
             try:
-                reply = await model.complete(system, history, tools.SPECS,
-                                             cache=assembled.plan)
-            except ContextExceeded as exc:
-                # The provider's real window disagreed with our estimate. One
-                # emergency compaction -- eviction only, since a continuation
-                # summary would be the same oversized request -- then ONE
-                # retry. A second ContextExceeded re-raises: compaction that
-                # triggers a call that triggers compaction is an infinite
-                # loop with a bill attached.
+                try:
+                    reply = await model.complete(system, history, tools.SPECS,
+                                                 cache=assembled.plan)
+                except ContextExceeded as exc:
+                    # The provider's real window disagreed with our estimate. One
+                    # emergency compaction -- eviction only, since a continuation
+                    # summary would be the same oversized request -- then ONE
+                    # retry. A second ContextExceeded re-raises: compaction that
+                    # triggers a call that triggers compaction is an infinite
+                    # loop with a bill attached.
+                    for a in exc.attempts:
+                        trace.emit("model_retry", turn=turn, **a)
+                    trace.emit("model_error", turn=turn, kind=exc.kind,
+                               error=str(exc.cause)[:300])
+                    try:
+                        await do_compact(assembled, "context_length",
+                                         projected=project(last, appended,
+                                                           reply=last_reply),
+                                         force_eviction=True)
+                    except NothingToCompact:
+                        raise exc from None
+                    since = 0
+                    assembled = assemble(state, env, cfg)
+                    system, history = assembled.system, list(assembled.history)
+                    trace.emit(
+                        "context_assembled", turn=turn, n_steps=len(history),
+                        prefix_sha=digest({"system": system, "tools": spec_json}),
+                        context_sha=digest([step_json(s) for s in history]))
+                    reply = await model.complete(system, history, tools.SPECS,
+                                                 cache=assembled.plan)
+            except ModelError as exc:
+                # Record every attempt before the error leaves the session, so a
+                # failed seed's trace says WHY -- the eval runner only sees the
+                # exception.
                 for a in exc.attempts:
                     trace.emit("model_retry", turn=turn, **a)
                 trace.emit("model_error", turn=turn, kind=exc.kind,
                            error=str(exc.cause)[:300])
-                try:
-                    await do_compact(assembled, "context_length",
-                                     projected=project(last, appended,
-                                                       reply=last_reply),
-                                     force_eviction=True)
-                except NothingToCompact:
-                    raise exc from None
-                since = 0
-                assembled = assemble(state, env, cfg)
-                system, history = assembled.system, list(assembled.history)
-                trace.emit(
-                    "context_assembled", turn=turn, n_steps=len(history),
-                    prefix_sha=digest({"system": system, "tools": spec_json}),
-                    context_sha=digest([step_json(s) for s in history]))
-                reply = await model.complete(system, history, tools.SPECS,
-                                             cache=assembled.plan)
-        except ModelError as exc:
-            # Record every attempt before the error leaves the session, so a
-            # failed seed's trace says WHY -- the eval runner only sees the
-            # exception.
-            for a in exc.attempts:
+                raise
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            for a in reply.meta.get("retries", []):
                 trace.emit("model_retry", turn=turn, **a)
-            trace.emit("model_error", turn=turn, kind=exc.kind,
-                       error=str(exc.cause)[:300])
-            raise
-        latency_ms = round((time.perf_counter() - t0) * 1000)
-        for a in reply.meta.get("retries", []):
-            trace.emit("model_retry", turn=turn, **a)
 
-        tok_in += reply.usage.input_tokens
-        tok_out += reply.usage.output_tokens
-        trace.emit(
-            "model_response",
-            turn=turn,
-            finish_reason=reply.finish_reason,
-            input_tokens=reply.usage.input_tokens,
-            output_tokens=reply.usage.output_tokens,
-            # M4. All additive, so by M2's rule there is no schema bump.
-            cached_tokens=reply.usage.cached_tokens,
-            cache_write_tokens=reply.usage.cache_write_tokens,
-            cost_usd=reply.usage.cost_usd,
-            served_by=reply.meta.get("served_by"),
-            # M6: a fault-injection arm's scripted reply, never the model's.
-            injected=reply.meta.get("injected") or None,
-            resolved_model=reply.meta.get("resolved_model"),
-            wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
-            latency_ms=latency_ms,
-            # M5: 0 on the first turn after a compaction, then 1, 2...; null
-            # before any. Curriculum 1.4's "flag post-compaction turns", so
-            # any metric splits into before/after without re-deriving where
-            # the boundaries were.
-            since_compaction=since,
-            text=reply.text,
-            # The calls belong to the response, not only to their execution.
-            # A call that is never executed -- M3 denies it -- still happened.
-            tool_calls=[call_json(c) for c in reply.tool_calls],
-        )
+            tok_in += reply.usage.input_tokens
+            tok_out += reply.usage.output_tokens
+            trace.emit(
+                "model_response",
+                turn=turn,
+                finish_reason=reply.finish_reason,
+                input_tokens=reply.usage.input_tokens,
+                output_tokens=reply.usage.output_tokens,
+                # M4. All additive, so by M2's rule there is no schema bump.
+                cached_tokens=reply.usage.cached_tokens,
+                cache_write_tokens=reply.usage.cache_write_tokens,
+                cost_usd=reply.usage.cost_usd,
+                served_by=reply.meta.get("served_by"),
+                # M6: a fault-injection arm's scripted reply, never the model's.
+                injected=reply.meta.get("injected") or None,
+                resolved_model=reply.meta.get("resolved_model"),
+                wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
+                latency_ms=latency_ms,
+                # M5: 0 on the first turn after a compaction, then 1, 2...; null
+                # before any. Curriculum 1.4's "flag post-compaction turns", so
+                # any metric splits into before/after without re-deriving where
+                # the boundaries were.
+                since_compaction=since,
+                text=reply.text,
+                # The calls belong to the response, not only to their execution.
+                # A call that is never executed -- M3 denies it -- still happened.
+                tool_calls=[call_json(c) for c in reply.tool_calls],
+            )
 
-        state["history"].append(AssistantStep(reply))
-        if reply.usage.input_tokens:
-            last, last_reply, appended = reply.usage, reply_size(reply), []
-        else:
-            # No reported size: a reply that was never sent (M6's fault
-            # injection), or a provider that omits usage. Anchoring on 0 would
-            # project the next request as nearly empty and delay a compaction
-            # the budget needs. Keep the last real anchor; count this reply
-            # as new content on top of it.
-            appended.append(reply.text + "".join(c.raw_args for c in reply.tool_calls))
-        if since is not None:
-            since += 1
-
-        if not reply.tool_calls:
-            if reply.finish_reason == "length":
-                # M5, found by G4's oracle arm: a reply cut off at max_tokens
-                # with no tool call is NOT a finished session. Four of five
-                # seeds spent the whole 4,096-token allowance reasoning over
-                # a 30k-token file, returned nothing, and were scored as
-                # end_turn with zero edits. Say what happened and ask for one
-                # step; twice in a row, stop and say why.
-                truncated_in_a_row += 1
-                trace.emit("reply_truncated", turn=turn,
-                           output_tokens=reply.usage.output_tokens,
-                           text_chars=len(reply.text),
-                           in_a_row=truncated_in_a_row)
-                if truncated_in_a_row > MAX_TRUNCATED:
-                    stop_reason = "output_limit"
-                    break
-                state["history"].append(UserStep(TRUNCATED_NUDGE))
-                appended.append(TRUNCATED_NUDGE)
-                continue
-            # M6 -- the Stop gate. A reply with no tool calls is a CLAIM that
-            # the task is done; a Stop hook checks it. Placed after M5's
-            # length branch on purpose: a truncated empty reply is not an
-            # attempt to stop, and must not spend a rejection.
-            block = await hooks.stop(turn, reply.text, rejections)
-            if block is not None:
-                if rejections >= MAX_STOP_REJECTIONS:
-                    trace.emit("stop_rejected", turn=turn, rejections=rejections,
-                               hook=block.hook, reason=block.reason)
-                    stop_reason = "stop_rejected"
-                    break
-                rejections += 1
-                msg = rejection_message(block, rejections, MAX_STOP_REJECTIONS)
-                trace.emit("stop_rejection", turn=turn, n=rejections,
-                           hook=block.hook, reason=block.reason,
-                           message_sha=digest(msg))
-                ledger.observe_stop(turn, block)   # survives compaction
-                state["history"].append(UserStep(msg))
-                appended.append(msg)               # M5's projection counts it
-                continue
-            stop_reason = "end_turn"
-            break
-        truncated_in_a_row = 0
-
-        for call in reply.tool_calls:
-            trace.emit("tool_call_start", turn=turn, id=call.id,
-                       tool=call.name, args=call.args, raw_args=call.raw_args)
-            t1 = time.perf_counter()
-            if call.args is None:
-                # The adapter could not parse the arguments. Hand the failure
-                # back as tool output so the model can retry, rather than
-                # killing the turn.
-                result = ToolResult(
-                    output=("Error: arguments were not valid JSON. Re-issue "
-                            "the call with a valid JSON object. Got: "
-                            f"{call.raw_args[:200]}"),
-                    ok=False, error_kind="bad_args")
+            state["history"].append(AssistantStep(reply))
+            if reply.usage.input_tokens:
+                last, last_reply, appended = reply.usage, reply_size(reply), []
             else:
-                result = await tool_runner(call, workspace)
-            # M5: the protected evidence, kept as it happens -- from the
-            # ToolResult, so it never depends on a summary getting it right.
-            ledger.observe(turn, call, result)
-            facts.observe(turn, call, result)
-            seen = clamp(result.output, budget)
-            trace.emit("tool_call_end", turn=turn, id=call.id,
-                       output_chars=len(result.output), output=result.output,
-                       ok=result.ok, error_kind=result.error_kind,
-                       exit_code=result.exit_code,
-                       # Records that the MODEL saw a shortened result. The
-                       # trace itself is never lossy -- the full text goes to
-                       # a blob. Conflating those two is how you lose the
-                       # ability to explain what the agent reacted to.
-                       truncated=result.truncated or seen is not None,
-                       changed=result.changed,
-                       output_sha=digest(result.output),
-                       ms=round((time.perf_counter() - t1) * 1000))
-            seen = result.output if seen is None else seen
-            state["history"].append(ToolStep(call.id, call.name, seen))
-            appended.append(seen)
+                # No reported size: a reply that was never sent (M6's fault
+                # injection), or a provider that omits usage. Anchoring on 0 would
+                # project the next request as nearly empty and delay a compaction
+                # the budget needs. Keep the last real anchor; count this reply
+                # as new content on top of it.
+                appended.append(reply.text + "".join(c.raw_args for c in reply.tool_calls))
+            if since is not None:
+                since += 1
+
+            if not reply.tool_calls:
+                if reply.finish_reason == "length":
+                    # M5, found by G4's oracle arm: a reply cut off at max_tokens
+                    # with no tool call is NOT a finished session. Four of five
+                    # seeds spent the whole 4,096-token allowance reasoning over
+                    # a 30k-token file, returned nothing, and were scored as
+                    # end_turn with zero edits. Say what happened and ask for one
+                    # step; twice in a row, stop and say why.
+                    truncated_in_a_row += 1
+                    trace.emit("reply_truncated", turn=turn,
+                               output_tokens=reply.usage.output_tokens,
+                               text_chars=len(reply.text),
+                               in_a_row=truncated_in_a_row)
+                    if truncated_in_a_row > MAX_TRUNCATED:
+                        stop_reason = "output_limit"
+                        break
+                    state["history"].append(UserStep(TRUNCATED_NUDGE))
+                    appended.append(TRUNCATED_NUDGE)
+                    continue
+                # M6 -- the Stop gate. A reply with no tool calls is a CLAIM that
+                # the task is done; a Stop hook checks it. Placed after M5's
+                # length branch on purpose: a truncated empty reply is not an
+                # attempt to stop, and must not spend a rejection.
+                block = await hooks.stop(turn, reply.text, rejections)
+                if block is not None:
+                    if rejections >= MAX_STOP_REJECTIONS:
+                        trace.emit("stop_rejected", turn=turn, rejections=rejections,
+                                   hook=block.hook, reason=block.reason)
+                        stop_reason = "stop_rejected"
+                        break
+                    rejections += 1
+                    msg = rejection_message(block, rejections, MAX_STOP_REJECTIONS)
+                    trace.emit("stop_rejection", turn=turn, n=rejections,
+                               hook=block.hook, reason=block.reason,
+                               message_sha=digest(msg))
+                    ledger.observe_stop(turn, block)   # survives compaction
+                    state["history"].append(UserStep(msg))
+                    appended.append(msg)               # M5's projection counts it
+                    continue
+                stop_reason = "end_turn"
+                break
+            truncated_in_a_row = 0
+
+            for call in reply.tool_calls:
+                trace.emit("tool_call_start", turn=turn, id=call.id,
+                           tool=call.name, args=call.args, raw_args=call.raw_args)
+                t1 = time.perf_counter()
+                if call.args is None:
+                    # The adapter could not parse the arguments. Hand the failure
+                    # back as tool output so the model can retry, rather than
+                    # killing the turn.
+                    result = ToolResult(
+                        output=("Error: arguments were not valid JSON. Re-issue "
+                                "the call with a valid JSON object. Got: "
+                                f"{call.raw_args[:200]}"),
+                        ok=False, error_kind="bad_args")
+                else:
+                    result = await tool_runner(call, workspace)
+                # M5: the protected evidence, kept as it happens -- from the
+                # ToolResult, so it never depends on a summary getting it right.
+                ledger.observe(turn, call, result)
+                facts.observe(turn, call, result)
+                seen = clamp(result.output, budget)
+                trace.emit("tool_call_end", turn=turn, id=call.id,
+                           output_chars=len(result.output), output=result.output,
+                           ok=result.ok, error_kind=result.error_kind,
+                           exit_code=result.exit_code,
+                           # Records that the MODEL saw a shortened result. The
+                           # trace itself is never lossy -- the full text goes to
+                           # a blob. Conflating those two is how you lose the
+                           # ability to explain what the agent reacted to.
+                           truncated=result.truncated or seen is not None,
+                           changed=result.changed,
+                           output_sha=digest(result.output),
+                           ms=round((time.perf_counter() - t1) * 1000))
+                seen = result.output if seen is None else seen
+                state["history"].append(ToolStep(call.id, call.name, seen))
+                appended.append(seen)
+    except asyncio.CancelledError:
+        # M7. The caller gave up: a parent cancelled this subagent, a budget
+        # or the operator stopped the run. The trace still ends, or this
+        # session's tokens and cost vanish from every rollup (section 17).
+        trace.emit("session_end", stop_reason="cancelled", turns=turn,
+                   input_tokens=tok_in, output_tokens=tok_out,
+                   compactions=n_compactions, stop_rejections=rejections)
+        raise
 
     trace.emit("session_end", stop_reason=stop_reason, turns=turn,
                input_tokens=tok_in, output_tokens=tok_out,

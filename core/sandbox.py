@@ -221,6 +221,13 @@ class Sandbox:
         try:
             out, _ = await asyncio.wait_for(proc.communicate(),
                                             timeout=self.limits.wall_s)
+        except asyncio.CancelledError:
+            # M7. The caller gave up -- a parent cancelled its subagent, or
+            # the operator pressed Ctrl-C -- so the tree goes too. Before
+            # this, a cancelled `sleep 30 & sleep 31` left three survivors.
+            # Never swallow the cancellation itself.
+            kill_group(pgid)
+            raise
         except asyncio.TimeoutError:
             kill_group(pgid)
             # Reap, so a killed tree does not leak a zombie into a long run.
@@ -265,6 +272,9 @@ class Sandbox:
         try:
             out, _ = await asyncio.wait_for(proc.communicate(),
                                             timeout=self.limits.wall_s)
+        except asyncio.CancelledError:
+            kill_group(pgid_docker)          # M7: see _run_host
+            raise
         except asyncio.TimeoutError:
             kill_group(pgid_docker)
             return Completed(output="", exit_code=-1, killed=True,
