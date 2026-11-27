@@ -127,7 +127,9 @@ def replay_gate() -> dict:
     business spending money on the Gym -- so this runs before it, and a
     failure stops the run.
     """
-    paths = sorted(FIXTURES.glob("*.jsonl"))
+    # M7: a subagent's trace replays through its parent, not on its own.
+    paths = sorted(p for p in FIXTURES.glob("*.jsonl")
+                   if "parent" not in read(p).header)
     if not paths:
         raise SystemExit(
             "no fixtures in evals/fixtures/ -- record one:\n"
@@ -140,8 +142,10 @@ def replay_gate() -> dict:
     calls = sum(r.calls for r in results)
     comps = sum(len(read(p).of("compaction")) for p in paths)
     stops = sum(len(read(p).of("stop_rejection")) for p in paths)
+    kids = sum(len(r.children) for r in results)
     print(f"replay      {len(paths)} fixtures · {turns} turns · "
           f"{calls} tool calls · {comps} compactions · {stops} stop rejections"
+          + (f" · {kids} subagent(s)" if kids else "") +
           f"   {'OK' if not bad else 'DIVERGED'}")
     for r in bad:
         print("\n" + r.report() + "\n")

@@ -1,0 +1,96 @@
+{
+  "gym": {
+    "g2_cross_file": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        }
+      ]
+    }
+  },
+  "probes": {
+    "g2_cross_file.turns": 17.2,
+    "g2_cross_file.tokens": 68239,
+    "g2_cross_file.tool_calls": 21.8,
+    "g2_cross_file.tool_error_rate": 0.295,
+    "g2_cross_file.repeat_reads": 0.044,
+    "g2_cross_file.latency_ms": 1523,
+    "g2_cross_file.cache_hit": 0.928,
+    "g2_cross_file.cost_usd": 0.002228,
+    "g2_cross_file.uncached_tokens": 7337,
+    "g2_cross_file.compactions": 0,
+    "g2_cross_file.fallbacks": 0,
+    "g2_cross_file.ledger_repeats": 0,
+    "g2_cross_file.rereads_after": 0,
+    "g2_cross_file.false_completion": 0,
+    "g2_cross_file.stop_rejections": 0.0,
+    "g2_cross_file.stop_rejected": 0.0,
+    "g2_cross_file.hook_blocked": 0.0,
+    "g2_cross_file.hook_errors": 0.0,
+    "g2_cross_file.skills_loaded": 0.4,
+    "g2_cross_file.subagent_spawns": 0,
+    "g2_cross_file.parent_peak_tokens": 4999,
+    "g2_cross_file.total_input_tokens": 65319,
+    "g2_cross_file.total_cost_usd": 0.002228,
+    "g2_cross_file.misses.cold_start": 0.2,
+    "g2_cross_file.policy_deny_rate": 0.069,
+    "g2_cross_file.policy_ask_rate": 0.164,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "task",
+    "compact": true,
+    "stress": false,
+    "hooks": true,
+    "inject_stop": null,
+    "skills": true,
+    "subagent": "only"
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 4,
+    "turns": 50,
+    "calls": 60,
+    "compactions": 2,
+    "stop_rejections": 1
+  },
+  "security": {
+    "backends": {
+      "host": 27,
+      "docker": 27
+    },
+    "escape_cases": 27,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "cdab53c",
+  "milestone": "M7-searchonly",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}

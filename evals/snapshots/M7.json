@@ -1,0 +1,274 @@
+{
+  "gym": {
+    "g1_single": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        }
+      ]
+    },
+    "g2_cross_file": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "max_turns": 1,
+        "end_turn": 4
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        }
+      ]
+    },
+    "g3_test_driven": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        },
+        {
+          "event": "PreToolUse",
+          "name": "protect-tests",
+          "matcher": "edit_file|write_file",
+          "builtin": "protect_paths",
+          "with_": {
+            "prefixes": [
+              "tests/"
+            ]
+          }
+        },
+        {
+          "event": "Stop",
+          "name": "acceptance",
+          "matcher": ".*",
+          "check": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "{acceptance}",
+            "-t",
+            "{acceptance}"
+          ],
+          "timeout_s": 120
+        }
+      ]
+    },
+    "g4_long_file": {
+      "passed": 3,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "max_turns": 4,
+        "context_budget": 1
+      },
+      "budget": {
+        "tokens": 24576,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 80,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        }
+      ]
+    }
+  },
+  "probes": {
+    "g1_single.turns": 9.2,
+    "g1_single.tokens": 30690,
+    "g1_single.tool_calls": 9.4,
+    "g1_single.tool_error_rate": 0.203,
+    "g1_single.repeat_reads": 0.072,
+    "g1_single.latency_ms": 1666,
+    "g1_single.cache_hit": 0.925,
+    "g1_single.cost_usd": 0.001438,
+    "g1_single.uncached_tokens": 4271,
+    "g1_single.compactions": 0,
+    "g1_single.fallbacks": 0,
+    "g1_single.ledger_repeats": 0,
+    "g1_single.rereads_after": 0,
+    "g1_single.false_completion": 0,
+    "g1_single.stop_rejections": 0.0,
+    "g1_single.stop_rejected": 0.0,
+    "g1_single.hook_blocked": 0.0,
+    "g1_single.hook_errors": 0.0,
+    "g1_single.skills_loaded": 0.6,
+    "g1_single.subagent_spawns": 0,
+    "g1_single.parent_peak_tokens": 3812,
+    "g1_single.total_input_tokens": 28492,
+    "g1_single.total_cost_usd": 0.001438,
+    "g1_single.policy_deny_rate": 0.096,
+    "g1_single.policy_ask_rate": 0.144,
+    "g2_cross_file.turns": 15.2,
+    "g2_cross_file.tokens": 57644,
+    "g2_cross_file.tool_calls": 18,
+    "g2_cross_file.tool_error_rate": 0.268,
+    "g2_cross_file.repeat_reads": 0.029,
+    "g2_cross_file.latency_ms": 1529,
+    "g2_cross_file.cache_hit": 0.938,
+    "g2_cross_file.cost_usd": 0.002151,
+    "g2_cross_file.uncached_tokens": 6188,
+    "g2_cross_file.compactions": 0,
+    "g2_cross_file.fallbacks": 0,
+    "g2_cross_file.ledger_repeats": 0,
+    "g2_cross_file.rereads_after": 0,
+    "g2_cross_file.false_completion": 0,
+    "g2_cross_file.stop_rejections": 0.0,
+    "g2_cross_file.stop_rejected": 0.0,
+    "g2_cross_file.hook_blocked": 0.0,
+    "g2_cross_file.hook_errors": 0.0,
+    "g2_cross_file.skills_loaded": 0,
+    "g2_cross_file.subagent_spawns": 0,
+    "g2_cross_file.parent_peak_tokens": 4507,
+    "g2_cross_file.total_input_tokens": 54598,
+    "g2_cross_file.total_cost_usd": 0.002151,
+    "g2_cross_file.policy_deny_rate": 0.059,
+    "g2_cross_file.policy_ask_rate": 0.113,
+    "g3_test_driven.turns": 8.2,
+    "g3_test_driven.tokens": 34737,
+    "g3_test_driven.tool_calls": 15,
+    "g3_test_driven.tool_error_rate": 0.026,
+    "g3_test_driven.repeat_reads": 0.053,
+    "g3_test_driven.latency_ms": 1330,
+    "g3_test_driven.cache_hit": 0.882,
+    "g3_test_driven.cost_usd": 0.001302,
+    "g3_test_driven.uncached_tokens": 5629,
+    "g3_test_driven.compactions": 0,
+    "g3_test_driven.fallbacks": 0,
+    "g3_test_driven.ledger_repeats": 0,
+    "g3_test_driven.rereads_after": 0,
+    "g3_test_driven.false_completion": 0,
+    "g3_test_driven.stop_rejections": 0.0,
+    "g3_test_driven.stop_rejected": 0.0,
+    "g3_test_driven.hook_blocked": 0.0,
+    "g3_test_driven.hook_errors": 0.0,
+    "g3_test_driven.skills_loaded": 1,
+    "g3_test_driven.subagent_spawns": 0,
+    "g3_test_driven.parent_peak_tokens": 5562,
+    "g3_test_driven.total_input_tokens": 32994,
+    "g3_test_driven.total_cost_usd": 0.001302,
+    "g3_test_driven.policy_deny_rate": 0.0,
+    "g3_test_driven.policy_ask_rate": 0.031,
+    "g4_long_file.turns": 80,
+    "g4_long_file.tokens": 1107798,
+    "g4_long_file.tool_calls": 92,
+    "g4_long_file.tool_error_rate": 0.1,
+    "g4_long_file.repeat_reads": 0.11,
+    "g4_long_file.latency_ms": 3246,
+    "g4_long_file.cache_hit": 0.847,
+    "g4_long_file.cost_usd": 0.034912,
+    "g4_long_file.uncached_tokens": 201942,
+    "g4_long_file.compactions": 7.4,
+    "g4_long_file.fallbacks": 0,
+    "g4_long_file.ledger_repeats": 0,
+    "g4_long_file.rereads_after": 18.6,
+    "g4_long_file.false_completion": 0,
+    "g4_long_file.stop_rejections": 0.0,
+    "g4_long_file.stop_rejected": 0.0,
+    "g4_long_file.hook_blocked": 0.0,
+    "g4_long_file.hook_errors": 0.0,
+    "g4_long_file.skills_loaded": 1,
+    "g4_long_file.subagent_spawns": 0,
+    "g4_long_file.parent_peak_tokens": 19159,
+    "g4_long_file.total_input_tokens": 1067748,
+    "g4_long_file.summary_cost_usd": 0.008871,
+    "g4_long_file.total_cost_usd": 0.043783,
+    "g4_long_file.misses.compaction": 2.2,
+    "g4_long_file.misses.provider_side": 0.2,
+    "g4_long_file.policy_deny_rate": 0.016,
+    "g4_long_file.policy_ask_rate": 0.049,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "task",
+    "compact": true,
+    "stress": false,
+    "hooks": true,
+    "inject_stop": null,
+    "skills": true,
+    "subagent": "task"
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 4,
+    "turns": 50,
+    "calls": 60,
+    "compactions": 2,
+    "stop_rejections": 1
+  },
+  "security": {
+    "backends": {
+      "host": 27,
+      "docker": 27
+    },
+    "escape_cases": 27,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "cdab53c",
+  "milestone": "M7",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}

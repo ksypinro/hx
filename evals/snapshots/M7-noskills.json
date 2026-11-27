@@ -1,0 +1,123 @@
+{
+  "gym": {
+    "g3_test_driven": {
+      "passed": 5,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "end_turn": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 25,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        },
+        {
+          "event": "PreToolUse",
+          "name": "protect-tests",
+          "matcher": "edit_file|write_file",
+          "builtin": "protect_paths",
+          "with_": {
+            "prefixes": [
+              "tests/"
+            ]
+          }
+        },
+        {
+          "event": "Stop",
+          "name": "acceptance",
+          "matcher": ".*",
+          "check": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "{acceptance}",
+            "-t",
+            "{acceptance}"
+          ],
+          "timeout_s": 120
+        }
+      ]
+    }
+  },
+  "probes": {
+    "g3_test_driven.turns": 9.8,
+    "g3_test_driven.tokens": 39538,
+    "g3_test_driven.tool_calls": 17.4,
+    "g3_test_driven.tool_error_rate": 0.096,
+    "g3_test_driven.repeat_reads": 0.04,
+    "g3_test_driven.latency_ms": 1546,
+    "g3_test_driven.cache_hit": 0.865,
+    "g3_test_driven.cost_usd": 0.001544,
+    "g3_test_driven.uncached_tokens": 6488,
+    "g3_test_driven.compactions": 0,
+    "g3_test_driven.fallbacks": 0,
+    "g3_test_driven.ledger_repeats": 0,
+    "g3_test_driven.rereads_after": 0,
+    "g3_test_driven.false_completion": 0,
+    "g3_test_driven.stop_rejections": 0.0,
+    "g3_test_driven.stop_rejected": 0.0,
+    "g3_test_driven.hook_blocked": 0.0,
+    "g3_test_driven.hook_errors": 0.0,
+    "g3_test_driven.skills_loaded": 0,
+    "g3_test_driven.subagent_spawns": 0,
+    "g3_test_driven.parent_peak_tokens": 5269,
+    "g3_test_driven.total_input_tokens": 37424,
+    "g3_test_driven.total_cost_usd": 0.001544,
+    "g3_test_driven.misses.cold_start": 0.2,
+    "g3_test_driven.policy_deny_rate": 0.02,
+    "g3_test_driven.policy_ask_rate": 0.068,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "task",
+    "compact": true,
+    "stress": false,
+    "hooks": true,
+    "inject_stop": null,
+    "skills": false,
+    "subagent": "task"
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 4,
+    "turns": 50,
+    "calls": 60,
+    "compactions": 2,
+    "stop_rejections": 1
+  },
+  "security": {
+    "backends": {
+      "host": 27,
+      "docker": 27
+    },
+    "escape_cases": 27,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "cdab53c",
+  "milestone": "M7-noskills",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}

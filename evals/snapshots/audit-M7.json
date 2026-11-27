@@ -1,0 +1,159 @@
+{
+ "model": "~deepseek/deepseek-flash-latest",
+ "route": "Wafer",
+ "arms": {
+  "solo": {
+   "seeds": 3,
+   "recall": 0.667,
+   "precision": 1.0,
+   "exact": 2,
+   "tokens": 775483,
+   "cost_usd": 0.040531,
+   "wall_s": 221,
+   "compactions": 15.0
+  },
+  "orchestrated": {
+   "seeds": 3,
+   "recall": 0.792,
+   "precision": 0.95,
+   "exact": 1,
+   "tokens": 271812,
+   "cost_usd": 0.018355,
+   "wall_s": 55,
+   "compactions": 0.0
+  }
+ },
+ "rows": [
+  {
+   "arm": "solo",
+   "found": [
+    "handle_chargeback_closed",
+    "handle_donation_renewed",
+    "handle_gift_card_created",
+    "handle_order_closed",
+    "handle_rental_paid",
+    "handle_settlement_closed",
+    "handle_shipment_closed",
+    "handle_subscription_renewed"
+   ],
+   "tp": 8,
+   "fp": 0,
+   "fn": 0,
+   "exact": true,
+   "wall_s": 240,
+   "stop": "end_turn",
+   "turns": 80,
+   "compactions": 17,
+   "total_input_tokens": 953714,
+   "total_cost_usd": 0.04574,
+   "session": "1795799840-0c15a0"
+  },
+  {
+   "arm": "solo",
+   "found": [],
+   "tp": 0,
+   "fp": 0,
+   "fn": 8,
+   "exact": false,
+   "wall_s": 294,
+   "stop": "max_turns",
+   "turns": 80,
+   "compactions": 20,
+   "total_input_tokens": 925339,
+   "total_cost_usd": 0.053512,
+   "session": "1795799840-9a00fa"
+  },
+  {
+   "arm": "solo",
+   "found": [
+    "handle_chargeback_closed",
+    "handle_donation_renewed",
+    "handle_gift_card_created",
+    "handle_order_closed",
+    "handle_rental_paid",
+    "handle_settlement_closed",
+    "handle_shipment_closed",
+    "handle_subscription_renewed"
+   ],
+   "tp": 8,
+   "fp": 0,
+   "fn": 0,
+   "exact": true,
+   "wall_s": 130,
+   "stop": "end_turn",
+   "turns": 40,
+   "compactions": 8,
+   "total_input_tokens": 447396,
+   "total_cost_usd": 0.022341,
+   "session": "1795799840-1e2098"
+  },
+  {
+   "arm": "orchestrated",
+   "found": [
+    "handle_chargeback_closed",
+    "handle_donation_renewed",
+    "handle_gift_card_created",
+    "handle_order_closed",
+    "handle_rental_paid",
+    "handle_settlement_closed",
+    "handle_shipment_closed",
+    "handle_subscription_renewed"
+   ],
+   "tp": 8,
+   "fp": 0,
+   "fn": 0,
+   "exact": true,
+   "wall_s": 43,
+   "children": 6,
+   "problems": {},
+   "compactions": 0,
+   "total_input_tokens": 234938,
+   "total_cost_usd": 0.015591,
+   "session": "1795799971-469ec5"
+  },
+  {
+   "arm": "orchestrated",
+   "found": [
+    "handle_donation_renewed",
+    "handle_gift_card_created",
+    "handle_rental_paid",
+    "handle_shipment_closed",
+    "handle_subscription_renewed"
+   ],
+   "tp": 5,
+   "fp": 0,
+   "fn": 3,
+   "exact": false,
+   "wall_s": 64,
+   "children": 6,
+   "problems": {},
+   "compactions": 0,
+   "total_input_tokens": 269806,
+   "total_cost_usd": 0.020432,
+   "session": "1795800014-f885b3"
+  },
+  {
+   "arm": "orchestrated",
+   "found": [
+    "handle_donation_renewed",
+    "handle_gift_card_created",
+    "handle_payout_created",
+    "handle_rental_paid",
+    "handle_settlement_closed",
+    "handle_shipment_closed",
+    "handle_subscription_renewed"
+   ],
+   "tp": 6,
+   "fp": 1,
+   "fn": 2,
+   "exact": false,
+   "wall_s": 57,
+   "children": 6,
+   "problems": {},
+   "compactions": 0,
+   "total_input_tokens": 310692,
+   "total_cost_usd": 0.019043,
+   "session": "1795800078-0be27d"
+  }
+ ]
+}

@@ -71,6 +71,16 @@ def main() -> None:
     shutil.copy(src, dst)
     for ref in refs(dst):
         shutil.copy(TRACES / "blobs" / f"{ref}.txt", FIXTURES / "blobs")
+    # M7: a subagent's child is a session of its own, and replay looks for it
+    # beside the parent BY ITS SESSION ID -- so it keeps its name.
+    for e in session.of("subagent_return"):
+        child = src.parent / f"{e['child']}.jsonl"
+        if not child.exists():
+            raise SystemExit(f"{src.name} names subagent {e['child']}, whose trace "
+                             f"is missing: a fixture must carry its children")
+        shutil.copy(child, FIXTURES / child.name)
+        for ref in refs(child):
+            shutil.copy(TRACES / "blobs" / f"{ref}.txt", FIXTURES / "blobs")
 
     # Prove the copy stands on its own: resolve every payload from the new
     # location, so a missing blob fails here rather than in CI six weeks on.
