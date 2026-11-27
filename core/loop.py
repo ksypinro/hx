@@ -15,13 +15,14 @@ from __future__ import annotations
 import asyncio
 import datetime
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import config, memory, policy, sandbox, tools
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
-                      Summarizer, clamp, compact, project, reply_size)
+                      Summarizer, TurnClamp, clamp, compact, project, reply_size,
+                      turn_room)
 from .context import ContextConfig, Env, assemble
 from .extension import Extension, system_for
 from .model import ContextExceeded, ModelError
@@ -430,6 +431,15 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                 break
             truncated_in_a_row = 0
 
+            # M7 fix: the room ALL of this turn's results may fill, decided
+            # before any is appended. clamp() bounds one result; six parallel
+            # reads under it each still outgrew G4's whole budget together,
+            # and the compaction that followed had to keep them whole.
+            room = turn_room(state["history"], assembled, budget, session_specs,
+                             projected=project(last, appended, reply=last_reply),
+                             reply=reply_size(reply),
+                             compact_next=(turn + 1) in budget.force_turns)
+            fitter = TurnClamp(*room, len(reply.tool_calls)) if room else None
             for call in reply.tool_calls:
                 trace.emit("tool_call_start", turn=turn, id=call.id,
                            tool=call.name, args=call.args, raw_args=call.raw_args)
@@ -448,8 +458,13 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                 # M5: the protected evidence, kept as it happens -- from the
                 # ToolResult, so it never depends on a summary getting it right.
                 ledger.observe(turn, call, result)
-                facts.observe(turn, call, result)
                 seen = clamp(result.output, budget)
+                if fitter is not None:
+                    seen = fitter.fit(call, result.output if seen is None else seen) or seen
+                # Facts claim the lines the model was SHOWN: a turn-clamped
+                # read must not be recorded as covering its whole window.
+                facts.observe(turn, call,
+                              result if seen is None else replace(result, output=seen))
                 trace.emit("tool_call_end", turn=turn, id=call.id,
                            output_chars=len(result.output), output=result.output,
                            ok=result.ok, error_kind=result.error_kind,
@@ -467,6 +482,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                 appended.append(seen)
                 refused_in_a_row = (refused_in_a_row + 1
                                     if result.error_kind == "budget" else 0)
+            if fitter is not None and fitter.cut:
+                trace.emit("turn_clamp", turn=turn, **fitter.to_json())
             if refused_in_a_row >= MAX_BUDGET_REFUSALS:
                 # M7. A spawn cap that only returns an error is a trap, not a
                 # budget: the capped audit arm called a refused search 81

@@ -197,6 +197,157 @@ def clamp(output: str, budget: "Budget") -> str | None:
             f"{output[-half:]}")
 
 
+# ---------- the turn clamp: one turn's results, together --------------------
+#
+# clamp() bounds ONE result. M7's G4 seed 1795800797-8e1a15 found the gap: six
+# parallel reads of ~10k chars, each under the quarter cap, ~20k tokens
+# together against a 24,576 budget. The next compaction keeps the newest turn
+# whole, so it projected 26,435 after compacting and the ceiling ended the
+# session. The room a turn's results may fill is decided here, before they
+# are appended, and shared out first come, first served: earlier results
+# whole, later ones cut with a note saying how to read the rest. For reads of
+# consecutive windows that leaves one contiguous run and one continuation,
+# not six windows with holes in each.
+
+NOTE_RESERVE = 96      # tokens held back for each later call, so it still gets its note
+
+
+def head_size(view, tools) -> int:
+    """The part of every request no compaction touches: system, tool
+    schemas, the opening message as sent (env folded in)."""
+    return (estimate(view.system) + estimate(view.history[0].text)
+            + estimate(json.dumps([asdict(t) for t in tools])))
+
+
+def turn_room(history, view, budget: "Budget", tools, *, projected: int,
+              reply: int, compact_next: bool = False) -> tuple[int, str] | None:
+    """(tokens the results of the turn ending history[-1] may fill, basis),
+    or None when there is nothing to protect.
+
+    `projected` is the next request without those results; `reply` is
+    reply_size() of the reply that asked for them. Three cases:
+
+      projected   no earlier turn, so nothing can be compacted away: the
+                  next request IS this one plus the results.
+      high_water  the results fit under the trigger, so no compaction runs.
+      compacted   otherwise the next compaction keeps only this turn, beside
+                  the head and a block -- the room is what those leave.
+
+    The block is sized as BLOCK_RESERVE, or the current block if that is
+    bigger: the next block replaces it and is built from the same ledger and
+    facts. Off on the ablation arm (enabled=False), which must still fail
+    honestly on context_budget, and on an unbounded budget.
+    """
+    if not budget.tokens or not budget.enabled:
+        return None
+    if not any(isinstance(s, AssistantStep) for s in history[:-1]):
+        return budget.tokens - projected, "projected"
+    block = max([BLOCK_RESERVE, *(estimate(s.text) for s in history
+                                  if isinstance(s, CompactedStep))])
+    room = budget.tokens - (head_size(view, tools) + block + reply)
+    if not compact_next and budget.high_water - projected > room:
+        # A forced compaction (the stress arm) next turn would make this
+        # room unsafe, hence compact_next.
+        return budget.high_water - projected, "high_water"
+    return room, "compacted"
+
+
+def _continue_at(head: str, offset: int) -> int:
+    """The read_file offset that resumes after `head`: the end of its FIRST
+    contiguous run of line numbers. A result clamp() already cut has a hole
+    in the middle, and resuming after the tail would skip it."""
+    nums = [int(m) for m in _NUMBERED.findall(head)]
+    if not nums:
+        return offset
+    end = nums[0]
+    for n in nums[1:]:
+        if n != end + 1:
+            break
+        end = n
+    return end
+
+
+def cut_for_turn(call, text: str, *, allow: int) -> str:
+    """`text` cut until estimate() of it, note included, is within `allow`.
+
+    read_file keeps the head, cut at a line, and names the exact call that
+    reads the rest. Anything else keeps head and tail, like clamp() -- a
+    command's verdict is usually at the end. When even the note alone does
+    not fit, the note alone is returned: the model must still learn the call
+    ran and was withheld, or it will believe the file is shorter.
+    """
+    total = len(text)
+    a = call.args or {}
+    if call.name == "read_file":
+        path = a.get("path")
+        off = a.get("offset") if isinstance(a.get("offset"), int) else 0
+        limit = a.get("limit") if isinstance(a.get("limit"), int) else None
+
+        def make(c: int) -> str:
+            head = text[:c]
+            head = head[:head.rfind("\n") + 1]          # whole lines only
+            nxt = _continue_at(head, off)
+            rest = (f", limit={off + limit - nxt}"
+                    if limit is not None and off + limit > nxt else "")
+            note = (f"[{total - len(head)} of {total} chars of this result were cut: "
+                    "this turn's results together would not fit the context budget. "
+                    f'Continue with read_file(path="{path}", offset={nxt}{rest}) '
+                    "in a later turn, with fewer reads at once.]")
+            return f"{head}\n{note}" if head else note
+    else:
+        def make(c: int) -> str:
+            h = c // 2
+            tail = text[total - (c - h):] if c > h else ""
+            return (f"{text[:h]}\n\n... [{total - c} chars cut: this turn's results "
+                    "together would not fit the context budget. Re-run this call "
+                    "on its own, narrowed -- a tighter pattern, a smaller window, "
+                    f"less output.] ...\n\n{tail}")
+    # The largest c whose rendering fits. estimate() rises with c, so this
+    # bisects; the note's own digits make that only nearly monotone, which
+    # costs at most a few characters.
+    lo, hi, best = 1, total - 1, make(0)
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        s = make(mid)
+        if estimate(s) <= allow:
+            best, lo = s, mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+class TurnClamp:
+    """Shares one turn's room out across its calls, in call order."""
+
+    def __init__(self, room: int, basis: str, calls: int):
+        self.room, self.basis, self.left, self.calls = room, basis, room, calls
+        self.tokens = self.shown = 0
+        self.cut: list[dict] = []
+
+    def fit(self, call, text: str) -> str | None:
+        """What the model sees of `text`, or None when it fits whole."""
+        self.calls -= 1
+        # Once one result is cut, every later one is the note alone: leftover
+        # reserve would otherwise show a stray line or two past a withheld
+        # window -- a hole the model has to notice.
+        allow = 0 if self.cut else self.left - NOTE_RESERVE * self.calls
+        cost = estimate(text)
+        self.tokens += cost
+        shown = None if cost <= allow else cut_for_turn(call, text, allow=allow)
+        used = cost if shown is None else estimate(shown)
+        self.left -= used
+        self.shown += used
+        if shown is not None:
+            self.cut.append({"id": call.id, "tool": call.name,
+                             "chars": len(text), "shown_chars": len(shown),
+                             "tokens": cost, "shown_tokens": used})
+        return shown
+
+    def to_json(self) -> dict:
+        return {"room": self.room, "basis": self.basis, "tokens": self.tokens,
+                "shown_tokens": self.shown, "cut": self.cut}
+
+
 # ---------- the ledger: what did not work, and why --------------------------
 
 @dataclass
@@ -502,8 +653,7 @@ def plan_cut(history, view, budget: Budget, tools) -> tuple[int, int]:
     """(fixed head size, cut index). The head -- system, tool schemas, the
     opening -- is never cut, so the room for kept turns is what the low-water
     mark leaves after it and a reserve for the block."""
-    fixed = (estimate(view.system) + estimate(view.history[0].text)
-             + estimate(json.dumps([asdict(t) for t in tools])))
+    fixed = head_size(view, tools)
     # An unbounded budget compacts only on the emergency path, where the
     # provider has already refused: keep the newest turn and nothing else.
     low = budget.low_water if budget.tokens else 0

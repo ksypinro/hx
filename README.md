@@ -217,8 +217,8 @@ reads in ONE reply, and one turn's results (~20k tokens) cannot be
 compacted away -- compaction keeps the last turn whole -- so the projection
 stayed 1,859 tokens over the 24,576 budget. The skill listing adds ~350
 tokens to every call; without it the turn would still have been over. An M5
-edge seen for the first time, not an M7 change; flagged to fix (clamp one
-turn's outputs together). Every G4 seed loaded python-tests (G4's text says
+edge seen for the first time, not an M7 change; fixed after this run by
+clamping one turn's outputs together (see M5's departures; not re-run live). Every G4 seed loaded python-tests (G4's text says
 "do not create or modify any test files"), at ~470 tokens once, and three ran
 its script on a workspace with no tests. G4 compacted 7.4 times per seed
 (M6: 14.2) and cost 9% less; not explained, and 5 seeds is too few to claim it.
@@ -485,6 +485,34 @@ was found by a live run and is in its commit message.
 - *Forks need no `resume=` seam.* A model that is recorded before T and
   live from T rebuilds the ledger, facts and read-before-edit state by the
   same code that built them. M8's handoff still needs `resume=`.
+- *One turn's results are clamped together, not only one by one* (added
+  after M7). `clamp()` caps a single result at a quarter of the budget,
+  which M5 assumed was enough: the newest turn is always kept whole, so
+  nothing else bounded a turn. M7's G4 seed `1795800797-8e1a15` asked for
+  six ~10k-char reads in one reply, each under the cap, ~20k tokens together;
+  the compaction after it still projected 26,435 against 24,576, and the
+  ceiling ended the session at turn 10. Now the loop decides, before any
+  result is appended, how much room the whole turn has (`turn_room`): with
+  no earlier turn, the budget minus the projection; otherwise the budget
+  minus what the next compaction must keep beside this turn (the head, a
+  block sized as `BLOCK_RESERVE` or the current block if bigger, and the
+  reply), or more if the results stay under high water and no compaction
+  runs at all. Results fill it first come, first served; the first that
+  does not fit is cut at a line, and it and every later one end in a note
+  naming the exact `read_file(path, offset, limit)` that reads the rest. For
+  consecutive windows that leaves one contiguous run and one continuation.
+  Recorded as a `turn_clamp` event (room, basis, tokens before and after,
+  each cut call) beside the existing `truncated` flag on `tool_call_end`;
+  the trace keeps every full output. Harness facts now record the lines the
+  model was *shown*, so a cut read is not claimed as covered. Off on the
+  ablation arm, which must still fail on `context_budget`. Replaying the
+  failing seed under the fix: room 19,981 tokens against 21,546 asked for;
+  only the sixth read is cut (7,526 to 3,279 chars), and the next compaction
+  lands at 24,046 -- under the budget, so no `budget_stop`. (That replay
+  diverges at turn 11's `block_sha`, as it should: the model saw less.) All
+  six fixtures replay identically, because none had a turn that outgrew its
+  room. `test_compact.py` has six new tests; the main one stops on
+  `context_budget` without the fix. G4 has not been re-run live with it.
 
 Snapshots record `89b9e01-dirty`: no tracked file differed; the untracked
 files were a `traces/aside/` directory and the snapshot JSONs that

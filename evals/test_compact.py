@@ -423,6 +423,127 @@ def test_one_oversized_result_is_clamped_for_the_model_but_not_the_trace():
     assert "chars truncated" in shown.output
 
 
+# ---------- the turn clamp ----------------------------------------------------
+#
+# M7's G4 seed 1795800797-8e1a15: six parallel reads of ~10k chars, each under
+# the per-result clamp, ~20k tokens together against a 24,576 budget. The
+# compaction that followed kept that turn whole and still projected 26,435,
+# so the ceiling ended the session. One turn must never outgrow the budget.
+
+def parallel_reads(n: int, first: str = "") -> list[Turn]:
+    """Optionally one small read, then n parallel reads in ONE turn, then done."""
+    big = says("", *[call(f"p{i}", "read_file", path="big.py",
+                          offset=i * 200, limit=200) for i in range(n)])
+    head = [says("", call(first, "read_file", path="big.py", offset=5000))] if first else []
+    return head + [big, says("Done.")]
+
+
+def _the_turn(tr, prefix="p"):
+    return [e for e in events(tr, "tool_call_end") if e["id"].startswith(prefix)]
+
+
+def test_one_turn_of_parallel_reads_never_outgrows_the_budget():
+    rec = Recording(SizedFake(parallel_reads(8, first="r0")))
+    res, tr = session(rec, SMALL, tools=sized_tools(8_000, sizes={"r0": 2_000}))
+    ends = _the_turn(tr)
+    assert len(ends) == 8
+    # Each result alone is under the per-result clamp (quarter = 8,550 chars),
+    # so only the turn-level clamp can be what cut them.
+    assert all(8_000 <= e["output_chars"] < SMALL.tokens / 4 * C.CHARS_PER_TOKEN
+               for e in ends)
+    assert res["stop_reason"] == "end_turn", res["stop_reason"]
+    assert not events(tr, "budget_stop")
+    for e in events(tr, "model_response"):
+        assert e["input_tokens"] <= SMALL.tokens, "a request over the budget was sent"
+    for c in events(tr, "compaction"):
+        assert c["after_tokens"] <= SMALL.tokens, c
+
+    # Recorded: which calls were cut, against what room. The trace keeps the
+    # full text; only the model saw less.
+    tc = events(tr, "turn_clamp")
+    assert len(tc) == 1 and tc[0]["turn"] == 2, tc
+    assert tc[0]["basis"] == "compacted"
+    assert tc[0]["shown_tokens"] <= tc[0]["room"] < tc[0]["tokens"]
+    cut = {c["id"] for c in tc[0]["cut"]}
+    assert cut and cut == {e["id"] for e in ends if e["truncated"]}
+
+    # First come, first served: earlier windows whole, later ones cut. A whole
+    # contiguous run plus one continuation beats eight windows with holes.
+    flags = [e["truncated"] for e in ends]
+    assert flags == sorted(flags), flags
+
+    # What the model saw: whole results, then cut ones, each saying how to
+    # read the rest -- an exact offset, the arithmetic already done.
+    req = next(h for s, h in agent_requests(rec)
+               if any(isinstance(x, ToolStep) and x.call_id == "p0" for x in h))
+    shown = {x.call_id: x.output for x in req if isinstance(x, ToolStep)}
+    first_cut = min(cut, key=lambda i: int(i[1:]))
+    note = shown[first_cut]
+    nums = [int(m) for m in C._NUMBERED.findall(note)]
+    nxt = nums[-1] if nums else int(first_cut[1:]) * 200
+    assert f'read_file(path="big.py", offset={nxt}' in note, note[-400:]
+    assert "context budget" in note
+    # ...and every result after the first cut is the note alone: no stray
+    # lines past a withheld window.
+    for cid in cut - {first_cut}:
+        assert not C._NUMBERED.search(shown[cid]), shown[cid][:200]
+        assert "read_file(" in shown[cid]
+    assert sum(C.estimate(shown[e["id"]]) for e in ends) <= tc[0]["room"]
+
+
+def test_the_first_turn_is_clamped_against_the_projection():
+    """No earlier turn means nothing to compact away: the next request is
+    this one plus the results, so the room is what the projection leaves."""
+    res, tr = session(SizedFake(parallel_reads(8)), SMALL, tools=sized_tools(8_000))
+    tc = events(tr, "turn_clamp")
+    assert len(tc) == 1 and tc[0]["turn"] == 1 and tc[0]["basis"] == "projected", tc
+    assert res["stop_reason"] == "end_turn", res["stop_reason"]
+    for e in events(tr, "model_response"):
+        assert e["input_tokens"] <= SMALL.tokens
+
+
+def test_a_turn_that_fits_is_not_touched():
+    res, tr = session(SizedFake(parallel_reads(2, first="r0")), SMALL,
+                      tools=sized_tools(2_000))
+    assert not events(tr, "turn_clamp")
+    assert not any(e["truncated"] for e in events(tr, "tool_call_end"))
+
+
+def test_the_turn_clamp_leaves_the_ablation_arm_alone():
+    """Compaction off is the arm that must fail honestly on context_budget;
+    the turn clamp makes room only where compaction can use it, so it is off."""
+    off = Budget(tokens=12_000, enabled=False)
+    res, tr = session(SizedFake(parallel_reads(8, first="r0")), off,
+                      tools=sized_tools(8_000, sizes={"r0": 2_000}))
+    assert not events(tr, "turn_clamp")
+    assert res["stop_reason"] == "context_budget"
+
+
+def test_turn_clamped_session_replays_identically():
+    with tempfile.TemporaryDirectory() as td:
+        trace = Trace(root=td, provider="fake", model="fake/sized")
+        asyncio.run(run_session("audit big.py", Path(td),
+                                SizedFake(parallel_reads(8, first="r0")), trace,
+                                tool_runner=sized_tools(8_000, sizes={"r0": 2_000}),
+                                budget=SMALL))
+        assert read(trace.path).of("turn_clamp")
+        r = asyncio.run(replay(trace.path))
+    assert r.ok, r.report()
+
+
+def test_cut_note_continues_from_the_first_gap():
+    """A read already head-and-tail clamped has a hole in its numbering; the
+    continuation must start at the hole, not after the tail."""
+    lines = [f"{i:>6}| x = {i}" for i in range(1, 401)]
+    text = ("\n".join(lines[:100]) + "\n\n... [9 chars truncated] ...\n\n"
+            + "\n".join(lines[300:]))
+    c = call("q", "read_file", path="big.py", offset=0, limit=400)
+    shown = C.cut_for_turn(c, text, allow=C.estimate(text) - 1)
+    assert 'offset=100' in shown, shown[-300:]
+    nothing = C.cut_for_turn(c, text, allow=0)
+    assert 'offset=0' in nothing and not C._NUMBERED.search(nothing)
+
+
 # ---------- replay across a compaction ---------------------------------------
 
 def _record(root: Path, budget=SMALL) -> Path:
