@@ -23,6 +23,7 @@ from . import config, memory, policy, sandbox, tools
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Summarizer, clamp, compact, project, reply_size)
 from .context import ContextConfig, Env, assemble
+from .extension import Extension, system_for
 from .model import ContextExceeded, ModelError
 from .protocol import (AssistantStep, ModelClient, ToolCall, ToolStep,
                        UserStep, call_json, step_json)
@@ -34,6 +35,7 @@ from .trace import digest
 from ext.hooks import (WORKSPACE_CONFIGS, HookCtx, HookedRunner, Hooks,
                        rejection_message)
 from ext.hooks import spec_json as hook_spec_json
+from ext.skills import WORKSPACE_SKILL_DIRS
 
 _AUTO = object()   # "capture it yourself" -- distinct from env=None
 
@@ -57,6 +59,10 @@ MAX_TRUNCATED = 2
 # the M6 walkthrough injected recovered after exactly one. M8's long loop
 # replaces the count with a no-progress breaker.
 MAX_STOP_REJECTIONS = 2
+
+# M7. Consecutive tool results refused for budget (a spent spawn cap) before
+# the session ends as tool_budget.
+MAX_BUDGET_REFUSALS = 3
 TRUNCATED_NUDGE = ("Your last reply reached the output limit before you called a "
                    "tool or gave an answer, so nothing happened. Do not work out "
                    "the whole task in one reply. Take the next single step now: "
@@ -99,7 +105,11 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                       project_memory: str | None = None,
                       budget: Budget | None = None, summarize=None,
                       fork_of: dict | None = None, hook_specs=(),
-                      places: dict | None = None, hooks=None) -> dict:
+                      places: dict | None = None, hooks=None,
+                      system: str | None = None, specs=None,
+                      extensions: tuple[Extension, ...] = (),
+                      agent: str | None = None,
+                      wrap_up: str | None = None) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -118,12 +128,25 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         # no specs this is inert -- M5 behaviour, exactly.
         hooks = Hooks(list(hook_specs), HookCtx(workspace, box, layer, places or {}),
                       trace)
+    # M7. The tool list and the system text are CONFIGURATION, per session:
+    # a subagent brings its own base (`system`, `specs`); an extension adds a
+    # block and some schemas. Until M7 both were the module constants, sent
+    # and hashed on every turn -- and with no extensions they still are, byte
+    # for byte, so every M1-M6 fixture keeps its prefix_sha.
+    base_system = system or SYSTEM
+    session_specs = [*(specs if specs is not None else tools.SPECS),
+                     *(s for e in extensions for s in e.specs)]
+    session_system = system_for(extensions, base_system)
     if tool_runner is None:
-        # The default stack, outermost first: hooks -> policy gate -> tool
-        # layer -> sandbox. Each is a runner wrapping a runner, which is why
-        # nothing else in this function changed when M3 or M6 landed.
-        tool_runner = HookedRunner(policy.PolicyGate(layer.run, box, trace),
-                                   hooks, layer)
+        # The default stack, outermost first: hooks -> [extensions] -> policy
+        # gate -> tool layer -> sandbox. Each is a runner wrapping a runner,
+        # which is why nothing else in this function changed when M3, M6 or
+        # M7 landed. Hooks see every call, a skill or a search included.
+        inner = policy.PolicyGate(layer.run, box, trace)
+        for e in reversed(extensions):      # the first extension is outermost
+            if e.wrap:
+                inner = e.wrap(inner)
+        tool_runner = HookedRunner(inner, hooks, layer)
     # Captured ONCE, here -- the caller's job, never assemble()'s -- and
     # recorded, so replay rebuilds the identical opening message. Replay
     # passes the recorded env explicitly, which is None for pre-M4 traces:
@@ -153,19 +176,29 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                max_tokens=getattr(model, "max_tokens", None),
                fork_of=fork_of,
                hooks=[hook_spec_json(h) for h in hooks.specs] or None,
-               hooks_sha=hooks.sha if hooks.specs else None)
+               hooks_sha=hooks.sha if hooks.specs else None,
+               # M7. Replay rebuilds the prefix from these and TODAY's code,
+               # so a reworded skill description or subagent prompt diverges
+               # on `prefix`, as an edited SYSTEM always has.
+               agent=agent,
+               extensions=[e.to_json() for e in extensions] or None,
+               tools=[s.name for s in session_specs])
     # A hook config inside the workspace is never loaded -- it would be code
     # execution by cloning a repository -- and never silently ignored either.
     for rel in WORKSPACE_CONFIGS:
         if (Path(workspace) / rel).exists():
             trace.emit("hook_config_ignored", path=rel)
+    for rel in WORKSPACE_SKILL_DIRS:
+        if (Path(workspace) / rel).exists():
+            trace.emit("skill_config_ignored", path=rel)
 
     stop_reason = "max_turns"
     truncated_in_a_row = 0
     rejections = 0
+    refused_in_a_row = 0     # M7: tool results with error_kind "budget"
     turn = 0
     tok_in = tok_out = 0
-    spec_json = [asdict(t) for t in tools.SPECS]
+    spec_json = [asdict(t) for t in session_specs]
 
     last = None              # the anchor: the previous reply's reported usage
     last_reply = 0           # ...and that reply's size as it will be re-sent
@@ -189,7 +222,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         state["history"], ev = await compact(
             state["history"], view, turn=turn, trigger=trigger, budget=budget,
             ledger=ledger, facts=facts, summarize=summarize,
-            tools=tools.SPECS, n=n_compactions, force_eviction=force_eviction,
+            tools=session_specs, n=n_compactions, force_eviction=force_eviction,
             extra=extra)
         summary_cost += ev["summary_cost_usd"] or 0.0
         trace.emit("compaction", turn=turn, projected=projected,
@@ -200,13 +233,21 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
 
     try:
         for turn in range(1, max_turns + 1):
-            system_text = SYSTEM
+            system_text = session_system
+            if wrap_up and turn == max_turns and turn > 1:
+                # M7: a subagent's last allowed turn. Every child that hit its
+                # turn cap in the M7 probes did so mid-search and returned an
+                # empty report (14 of 297). Ask for the answer while one turn
+                # remains -- the move M5 made for a truncated reply.
+                state["history"].append(UserStep(wrap_up))
+                appended.append(wrap_up)
+                trace.emit("wrap_up", turn=turn)
             if config.UNSAFE_PREFIX_EXPERIMENT:
                 # The plan's deliberate experiment: a fresh timestamp ahead of
                 # everything, every turn. It is injected HERE, by the caller --
                 # assemble() stays pure even while being fed poison.
                 system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
-                               f"\n\n{SYSTEM}")
+                               f"\n\n{session_system}")
             cfg = ContextConfig(system=system_text, memory=project_memory)
 
             # M5 -- the trigger. Top of the turn: every result of the previous
@@ -262,7 +303,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
             t0 = time.perf_counter()
             try:
                 try:
-                    reply = await model.complete(system, history, tools.SPECS,
+                    reply = await model.complete(system, history, session_specs,
                                                  cache=assembled.plan)
                 except ContextExceeded as exc:
                     # The provider's real window disagreed with our estimate. One
@@ -289,7 +330,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                         "context_assembled", turn=turn, n_steps=len(history),
                         prefix_sha=digest({"system": system, "tools": spec_json}),
                         context_sha=digest([step_json(s) for s in history]))
-                    reply = await model.complete(system, history, tools.SPECS,
+                    reply = await model.complete(system, history, session_specs,
                                                  cache=assembled.plan)
             except ModelError as exc:
                 # Record every attempt before the error leaves the session, so a
@@ -424,6 +465,15 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                 seen = result.output if seen is None else seen
                 state["history"].append(ToolStep(call.id, call.name, seen))
                 appended.append(seen)
+                refused_in_a_row = (refused_in_a_row + 1
+                                    if result.error_kind == "budget" else 0)
+            if refused_in_a_row >= MAX_BUDGET_REFUSALS:
+                # M7. A spawn cap that only returns an error is a trap, not a
+                # budget: the capped audit arm called a refused search 81
+                # times until max_turns. Three refusals in a row end it.
+                trace.emit("tool_budget_stop", turn=turn, refusals=refused_in_a_row)
+                stop_reason = "tool_budget"
+                break
     except asyncio.CancelledError:
         # M7. The caller gave up: a parent cancelled this subagent, a budget
         # or the operator stopped the run. The trace still ends, or this

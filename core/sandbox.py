@@ -144,7 +144,8 @@ def group_alive(pgid: int) -> int:
 class Sandbox:
     def __init__(self, workspace: Path, *, read_extra: tuple[Path, ...] = (),
                  limits: Limits = Limits(), deny: tuple[str, ...] = DEFAULT_DENY,
-                 backend: str = "host", image: str = PINNED_IMAGE):
+                 backend: str = "host", image: str = PINNED_IMAGE,
+                 ro_mounts: tuple[tuple[Path, str], ...] = ()):
         self.workspace = Path(workspace).resolve()
         # Write scope is the workspace and nothing else. Read scope may be
         # wider -- a pinned toolchain, a read-only fixture dir -- and keeping
@@ -156,6 +157,9 @@ class Sandbox:
         self.deny = deny
         self.backend = backend
         self.image = image
+        # M7: (host dir, container path), mounted READ-ONLY in docker -- a
+        # skill's scripts must be runnable there and unable to edit themselves.
+        self.ro_mounts = tuple((Path(h).resolve(), c) for h, c in ro_mounts)
 
     # ---------- filesystem ------------------------------------------------
 
@@ -256,7 +260,9 @@ class Sandbox:
             "--memory", f"{self.limits.memory_mb}m",
             "--cpus", "1",
             "--user", f"{os.getuid()}:{os.getgid()}",
-            "-v", f"{self.workspace}:/ws:rw", "-w", "/ws",
+            "-v", f"{self.workspace}:/ws:rw",
+            *(a for h, c in self.ro_mounts for a in ("-v", f"{h}:{c}:ro")),
+            "-w", "/ws",
             self.image, "bash", "-lc",
         ]
 

@@ -70,4 +70,25 @@ async def format_python(payload: dict, ctx) -> dict:
     return {"context": f"formatted {path}: whitespace on {n} line(s)"}
 
 
-BUILTINS = {"protect_paths": protect_paths, "format_python": format_python}
+async def report_schema(payload: dict, ctx) -> dict:
+    """M7 -- SubagentStop, as the child's Stop hook. A child's final reply is
+    its only channel to the parent, so it must be the JSON report. Prose or a
+    broken object is sent back once with the parse error (M6's rejection cap
+    bounds it); an EMPTY reply is let through, because rejecting nothing only
+    spends a turn -- the wrap-up nudge is what prevents those."""
+    from ext.subagent import parse_report          # late: subagent imports hooks
+    text = payload.get("last_message") or ""
+    r, problem = parse_report(text)
+    if r is not None or problem == "empty":
+        return {}
+    why = {"not_json": "it is not valid JSON",
+           "bad_schema": 'it lacks a string "answer" or a list "findings"'}[problem]
+    return {"decision": "block",
+            "reason": (f"Your final reply is your report, and {why}. Reply again "
+                       "with ONLY the JSON object: "
+                       '{"answer": "...", "findings": [{"path": "...", '
+                       '"lines": "...", "note": "..."}], "confidence": "..."}')}
+
+
+BUILTINS = {"protect_paths": protect_paths, "format_python": format_python,
+            "report_schema": report_schema}

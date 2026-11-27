@@ -53,6 +53,7 @@ class Divergence:
     turn: int
     kind: str            # prefix | prefix_unstable | tool_call | extra_call
                          # | extra_turn | compaction (M5) | hook | stop (M6)
+                         # | skill | child (M7)
     recorded: str
     replayed: str
 
@@ -277,15 +278,22 @@ class ReplayResult:
     turns: int
     calls: int
     divergences: list[Divergence] = field(default_factory=list)
+    children: list["ReplayResult"] = field(default_factory=list)   # M7
 
     @property
     def ok(self) -> bool:
-        return not self.divergences
+        return not self.divergences and all(c.ok for c in self.children)
 
     def report(self) -> str:
+        kids = (f", {len(self.children)} subagent(s) replayed"
+                if self.children else "")
         if self.ok:
-            return (f"{self.session}  {self.turns} turns, {self.calls} calls  "
+            return (f"{self.session}  {self.turns} turns, {self.calls} calls{kids}  "
                     f"identical  (recorded by {self.harness})")
+        if not self.divergences:
+            bad = next(c for c in self.children if not c.ok)
+            return (f"{self.session}  DIVERGED in subagent {bad.session}\n"
+                    + bad.report())
         first, rest = self.divergences[0], self.divergences[1:]
         out = [f"{self.session}  DIVERGED  (recorded by {self.harness})",
                str(first)]
@@ -308,6 +316,18 @@ async def replay(path: str | Path) -> ReplayResult:
     sink = MemoryTrace(f"replay-{session.id}")
     summ = RecordedSummarizer(session)
 
+    # M7. The configuration the session ran under, rebuilt from the record
+    # and TODAY's code: extensions (skills listing, subagent tool) and, for a
+    # child session, its agent's own system prompt, tools and wrap-up.
+    from ext import rebuild
+    from ext.subagent import AGENTS, WRAP_UP
+    extensions = tuple(rebuild(d) for d in start.get("extensions") or [])
+    agent_kw = {}
+    if start.get("agent"):
+        spec = AGENTS[start["agent"]]
+        agent_kw = dict(system=spec.system, specs=list(spec.tools),
+                        agent=spec.name, wrap_up=WRAP_UP)
+
     overran = None
     try:
         await run_session(task, Path(ws), model, sink, tool_runner=stub,
@@ -325,7 +345,8 @@ async def replay(path: str | Path) -> ReplayResult:
                           budget=Budget.from_json(start.get("budget")),
                           summarize=summ,
                           # M6: the RECORDED hook decisions; nothing runs.
-                          hooks=RecordedHooks(session))
+                          hooks=RecordedHooks(session),
+                          extensions=extensions, **agent_kw)
     except OverranRecording as exc:
         overran = exc
 
@@ -358,12 +379,46 @@ async def replay(path: str | Path) -> ReplayResult:
         div.append(Divergence(new_end.get("turns", -1), "stop",
                               f"stop_reason={rec_end.get('stop_reason')}",
                               f"stop_reason={new_end.get('stop_reason')}"))
+    div += compare_skills(session)
     if overran:
         div.append(Divergence(overran.n + 1, "extra_turn",
                               f"{overran.n} turns recorded",
                               "the loop asked for another"))
 
+    # M7. A subagent call replays from its recorded report, like any tool;
+    # the child is a session of its own, and replays as one when its trace
+    # sits beside the parent's.
+    children = []
+    for e in session.of("subagent_return"):
+        p = Path(path).parent / f"{e['child']}.jsonl"
+        if p.exists():
+            children.append(await replay(p))
+        else:
+            div.append(Divergence(-1, "child", f"subagent trace {e['child']}",
+                                  "missing: copy it beside the parent"))
+
     return ReplayResult(session=session.id,
                         harness=session.header.get("harness", "unknown"),
                         turns=len(model.turns), calls=len(stub.expect),
-                        divergences=div)
+                        divergences=div, children=children)
+
+
+def compare_skills(session: Session) -> list[Divergence]:
+    """A loaded skill's body is not in the prefix: editing it changes what
+    the agent read and no hash notices. Compare what was loaded with what is
+    on disk today."""
+    from ext.skills import OPERATOR_DIR, discover
+    loaded = session.of("skill_loaded")
+    if not loaded:
+        return []
+    now = {s.name: s.sha for s in discover([OPERATOR_DIR])}
+    out, seen = [], set()
+    for e in loaded:
+        if e["name"] in seen:
+            continue
+        seen.add(e["name"])
+        if now.get(e["name"]) != e.get("sha"):
+            out.append(Divergence(e.get("turn", -1) if "turn" in e else -1, "skill",
+                                  f"{e['name']} sha={e.get('sha')}",
+                                  f"{e['name']} sha={now.get(e['name'], 'missing')}"))
+    return out

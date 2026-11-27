@@ -42,7 +42,8 @@ from core.trace import digest
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
           "Stop", "SubagentStop", "PreCompact", "Notification", "SessionEnd")
-WIRED = {"PreToolUse", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
+WIRED = {"PreToolUse", "PostToolUse", "Stop", "PreCompact", "SessionEnd",
+         "SubagentStop"}   # M7: attached to each child's Stop (ext/subagent.py)
 
 ALLOW, BLOCK, MODIFY = "allow", "block", "modify"
 DECIDES = {                           # what each point may answer
@@ -320,7 +321,9 @@ class Hooks:
         return results
 
     async def stop(self, turn: int, last_message: str, rejections: int):
-        rs = await self.run("Stop", {"last_message": last_message[-2_000:],
+        # M7: 8,000, not 2,000 -- a subagent's report (capped at 4,000) must
+        # reach report_schema whole, or it cannot be parsed.
+        rs = await self.run("Stop", {"last_message": last_message[-8_000:],
                                      "rejections_so_far": rejections,
                                      "stop_hook_active": rejections > 0}, turn=turn)
         return next((r for r in rs if r.decision == BLOCK), None)   # scrubbed in run()
