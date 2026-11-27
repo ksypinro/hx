@@ -3,14 +3,15 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M6 — hooks and the Stop gate.**
+**Currently at: M7 — one skill and one subagent.**
 Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
 [`M1`](../walkThrough/m1-replayable-traces.html) ·
 [`M2`](../walkThrough/m2-tool-layer.html) ·
 [`M3`](../walkThrough/m3-sandbox-policy.html) ·
 [`M4`](../walkThrough/m4-context-caching.html) ·
 [`M5`](../walkThrough/m5-compaction.html) ·
-[`M6`](../walkThrough/m6-hooks-stop-gate.html)
+[`M6`](../walkThrough/m6-hooks-stop-gate.html) ·
+[`M7`](../walkThrough/m7-skills-subagent.html)
 
 ---
 
@@ -33,7 +34,15 @@ python evals/test_compact.py               # M5: cut property, ledger, fallbacks
 python evals/test_estimator.py             # M5: projection vs every recorded request
 python evals/test_post_compact.py --selftest   # M5: the fork machine, on a FakeModel
 python evals/test_no_premature_stop.py     # M6: hooks, the Stop gate, replay controls
+python evals/test_cancel.py                # M7: cancellation kills process groups, ends traces
+python evals/test_skills.py                # M7: discovery, the skill tool L2-L4, replay
+python evals/test_subagent.py              # M7: fork, scope, report, cap, cancel, replay
+python evals/test_skill_activation.py      # M7: P/R >= 0.9 from the live eval's snapshot
+python evals/security/escape_suite.py      # 27 cases, both backends
 ```
+
+Never in that list: `test_error_recovery.py` and `test_post_compact.py`
+(without `--selftest`) make paid live calls.
 
 M5's arms (same route, same model, one variable each):
 
@@ -52,6 +61,17 @@ HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6 --compare M5
 HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6-nohooks --hooks off --tasks g3_test_driven
 HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6-inject --inject-stop 3 --tasks g3_test_driven
 HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M6-inject-nohooks --inject-stop 3 --hooks off --tasks g3_test_driven
+```
+
+M7's (skills on by default; the subagent only where `task.json` asks):
+
+```bash
+HX_ROUTE_PROVIDER=Wafer python -m evals.skill_eval --k 4          # activation, writes skills-M7.json
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M7 --compare M6
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M7-noskills --skills off --tasks g3_test_driven
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M7-search --subagent offer --tasks g2_cross_file
+HX_ROUTE_PROVIDER=Wafer ./hx eval all --milestone M7-searchonly --subagent only --tasks g2_cross_file
+HX_ROUTE_PROVIDER=Wafer python -m evals.audit_gate --seeds 3       # curriculum 2.4's win
 ```
 
 Reading traces:
@@ -98,9 +118,13 @@ core/
   context.py     assemble(): pure, layered for the cache (M4)
   compact.py     budget, projection, ledger, facts, cut, summariser (M5)
   config.py      the only place that reads the environment
+  extension.py   what a Plane 2 extension may add: schemas, system text, a runner
 ext/
   hooks.py       hook contract, dispatcher, HookedRunner, the Stop rejection (M6)
-  builtins.py    protect_paths, format_python (M6)
+  builtins.py    protect_paths, format_python (M6), report_schema (M7)
+  skills.py      discovery, the listing, the skill tool: body, files, scripts (M7)
+  subagent.py    the search subagent: fork, scope, report check, fan_out (M7)
+skills/          operator skills: python-tests (L1-L4), release-notes, sql-migrations
 hooks.json       operator hooks, applied to every task (format-on-edit)
   protocol.py    neutral types + the ModelClient Protocol
   providers.py   one adapter per API dialect
@@ -116,6 +140,108 @@ evals/
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M7
+
+Model: `~deepseek/deepseek-flash-latest` pinned to Wafer, resolving to
+`deepseek/deepseek-v4.1-flash-1017`. Every arm: harness `cdab53c` (clean),
+5 seeds unless stated. Tutorial:
+[`m7-skills-subagent.html`](../walkThrough/m7-skills-subagent.html).
+
+- [x] **Skills with progressive disclosure** (`ext/skills.py`, `skills/`):
+      operator skills only, frontmatter validated and refused loudly; a
+      sorted listing with no volatile values in the system prompt; one
+      `skill` tool serving the body (L2), reference files (L3) and scripts
+      (L4, run in the sandbox, no model arguments, read-only `/skills` mount
+      in docker); paths resolved then contained; `skill_loaded` per load;
+      workspace skill dirs ignored and reported (`test_skills.py`, 12 tests)
+- [x] **Activation P/R >= 0.9, measured honestly** (`skill_eval.py`, k=4
+      pooled; `test_skill_activation.py` checks the snapshot offline and fails
+      if a description changed after it): dev **P 0.923, R 1.00**; held-out
+      (never tuned on) **P 0.87, R 1.00**; the Gym's own task texts P 0.43 --
+      G4's text loads python-tests 4/4 (below)
+- [x] **The skill's effect is measured**: G3 5/5 with and without it, same
+      day: skills on **8.2 turns, 33.0k input tokens, $0.00130**; off
+      (`M7-noskills`) 9.8 turns, 37.4k, $0.00154 -- **-12% tokens, -16%
+      cost**. `skills_loaded` is on every row: G3 1.0, G1 0.6, G2 0, G4 1.0
+      per seed
+- [x] **An isolated, read-only search subagent** (`ext/subagent.py`,
+      `test_subagent.py`, 13 tests): its own trace linked both ways, its own
+      ToolLayer (read-before-edit is per agent), budget, 12-turn cap and
+      wrap-up nudge; scope enforced in the runner (five tools refused); the
+      report parsed (one fence allowed) and its cited paths and lines
+      verified; `SubagentStop` wired as the child's Stop (`report_schema`); a
+      spawn cap, and three budget refusals in a row end the session
+      (`tool_budget`); `fan_out()` with bounded parallelism in argument order
+- [x] **Cancellation reaches every process** (`test_cancel.py`, failing
+      first): a cancelled sandbox command or hook left 3 survivors before
+      `64ad5b3`, none after; a cancelled session -- parent or child -- ends its
+      trace with `stop_reason = cancelled`
+- [x] **Cost is attributed per subagent**: `subagent_spawns`,
+      `subagent_input_tokens`, `subagent_cost_usd`, `parent_peak_tokens`,
+      `total_input_tokens` per session; the Gym's `total_cost_usd` includes
+      children; `hx trace show` prints the child behind each search
+- [x] **Curriculum 2.4's gate** -- the win (`audit_gate.py`, 3 seeds per
+      arm, an audit of G4's 2,520-line file): orchestrated `fan_out` **recall
+      0.79, precision 0.95, 272k tokens, $0.018, 55 s, 0 compactions**; one
+      agent recall 0.67, precision 1.00, 775k tokens, $0.041, 221 s, 15
+      compactions, one seed out of turns with no answer -- **-65% tokens, -55%
+      cost, 4x faster**. The walkthrough's probe (6 seeds) had 0.94 vs 0.50.
+      The loss is G2: see below
+- [ ] **The plan's G2 claim** ("G2 context tokens measurably lower, still
+      5/5") **is not met, as the walkthrough predicted**: 5/5 in every arm,
+      but offered (`M7-search`) the agent never searched (0 spawns), and
+      forced (`M7-searchonly`, no grep/list_dir) it still never searched --
+      it fell back to bash, which the gate refused about half the time --
+      at 65.3k total tokens against 54.6k. The +57% loss with real
+      delegation is the walkthrough's probe, with an earlier tool
+      description the agent did use
+- [x] **No regression, mostly**: the four M1-M6 fixtures replay identically
+      **without being re-recorded**; a new fixture with a search
+      (`g2_search_session` + its child) replays parent and child; escape
+      suite **27/27** on both backends; bypass, prefix (now also with every
+      extension on, and the child's prefix) and replay gates green; G1 5/5,
+      G2 5/5, G3 5/5. **G4 3/5** (M6: 4/5) -- see below
+
+```
+escapes   27 attempts · host 27/27 · docker 27/27                     OK
+replay    5 fixtures · 68 turns · 80 tool calls · 1 subagent         OK
+skills    dev P 0.923 R 1.00 (k=4) · held-out P 0.87 R 1.00
+g1_single 5/5   g2_cross_file 5/5   g3_test_driven 5/5   g4_long_file 3/5
+audit     orchestrated R 0.79 / 272k tok / $0.018   solo R 0.67 / 775k / $0.041
+```
+
+**G4, 3/5.** One failure is G4's usual: 80 turns, a defect left. The other
+ended at turn 10 with `context_budget`: the agent asked for six 10k-char
+reads in ONE reply, and one turn's results (~20k tokens) cannot be
+compacted away -- compaction keeps the last turn whole -- so the projection
+stayed 1,859 tokens over the 24,576 budget. The skill listing adds ~350
+tokens to every call; without it the turn would still have been over. An M5
+edge seen for the first time, not an M7 change; flagged to fix (clamp one
+turn's outputs together). Every G4 seed loaded python-tests (G4's text says
+"do not create or modify any test files"), at ~470 tokens once, and three ran
+its script on a workspace with no tests. G4 compacted 7.4 times per seed
+(M6: 14.2) and cost 9% less; not explained, and 5 seeds is too few to claim it.
+
+**Found while building, and fixed** (each with a test that fails without it):
+- *Cancellation left processes running* (`64ad5b3`): the sandbox, hook
+  processes, and `run_session`'s trace.
+- *The Stop payload cut the last message to 2,000 chars*; a subagent report
+  (up to 4,000) could not be parsed by `report_schema`. Now 8,000.
+- *A spawn cap that only refuses is a trap*: the walkthrough's capped arm
+  called a refused search 81 times. Three refusals in a row now end the
+  session as `tool_budget`.
+- *The Gym's boilerplate triggered the skill* (G1 2/4, G4 4/4 in the eval):
+  one more exclusion fixed G1; G4 still loads it, reported above.
+
+**Not done here, and why**: `search` is opt-in per task and no Gym task asks
+for it -- on this model the agent rarely chooses it and loses when it does;
+it wins when the harness splits the work (`fan_out`), which is M8's shape.
+The G4 audit is a script, not a Gym task (it needs a list grader). One model
+serves parent and child; the tier is a recorded knob, not exercised. No
+evaluator subagent yet (curriculum 3.3's third layer) -- every part exists.
+Spend for the build's live runs: about $0.48, including $0.06 lost to running
+a live test by mistake.
 
 ## Definition of done for M6
 
