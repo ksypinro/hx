@@ -191,6 +191,23 @@ def session_metrics(s: Session) -> dict:
         "hook_errors": sum(1 for e in s.of("hook_fired") if e.get("error")),
         "hook_ms": sum(e.get("ms") or 0 for e in s.of("hook_fired")),
         "injected": sum(1 for e in resp if e.get("injected")),
+        # M7. A subagent's tokens live in another trace; the parent's
+        # subagent_return carries their totals, so the rollup needs no second
+        # file. Read parent numbers ONLY beside the totals: "parent tokens
+        # down" flatters any subagent, because the child's spend is elsewhere.
+        "subagent_spawns": len(s.of("subagent_spawn")),
+        "subagent_input_tokens": sum(e.get("input_tokens") or 0
+                                     for e in s.of("subagent_return")),
+        "subagent_cost_usd": round(sum(e.get("cost_usd") or 0.0
+                                       for e in s.of("subagent_return")), 6),
+        "subagent_problems": dict(Counter(e["problem"] for e in s.of("subagent_return")
+                                          if e.get("problem"))),
+        "parent_peak_tokens": max((e.get("input_tokens") or 0 for e in resp), default=0),
+        "total_input_tokens": (sum(e.get("input_tokens", 0) for e in resp)
+                               + sum(e.get("input_tokens") or 0
+                                     for e in s.of("subagent_return"))),
+        "skills_loaded": sorted({e["name"] for e in s.of("skill_loaded")}),
+        "skill_loads": len(s.of("skill_loaded")),
     }
 
 
@@ -262,6 +279,8 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
     ws = start.get("workspace", "")
     comps = {e["turn"]: e for e in s.of("compaction")}
     rejections = {e["turn"]: e for e in s.of("stop_rejection", "stop_rejected")}
+    # M7: a search call's child, by call id -- the link to follow.
+    kids = {e["call_id"]: e for e in s.of("subagent_return")}
     for resp in s.of("model_response"):
         t = resp["turn"]
         if turn is not None and t != turn:
@@ -299,6 +318,11 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
             if e.get("truncated"):
                 flags.append("TRUNCATED")
             out.append(f"     {' · '.join(flags)}")
+            k = kids.get(c["id"])
+            if k:
+                out.append(f"     subagent {k['child']} · {k.get('turns')} turns · "
+                           f"{k.get('input_tokens')} tok in · ${k.get('cost_usd') or 0:.5f}"
+                           + (f" · {k['problem']}" if k.get("problem") else ""))
             for line in _preview(s, e.get("output", ""), 200 if full else 5):
                 out.append(f"     {line}")
         r = rejections.get(t)

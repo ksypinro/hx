@@ -56,7 +56,8 @@ def security_gate() -> dict:
         for b, rs in esc.items())
     unexpected = [n for n, r in esc["host"].items()
                   if not r["contained"] and r["expected_host"]]
-    print(f"escapes     {len(escape_suite.CASES)} attempts · {cols} contained"
+    n_cases = len(escape_suite.CASES) + len(escape_suite.EXT_CASES)
+    print(f"escapes     {n_cases} attempts · {cols} contained"
           f"   {'OK' if not unexpected else 'ESCAPED'}")
 
     byp = bypass_suite.run()
@@ -81,7 +82,7 @@ def security_gate() -> dict:
 
     return {"backends": {b: sum(r["contained"] for r in rs.values())
                          for b, rs in esc.items()},
-            "escape_cases": len(escape_suite.CASES),
+            "escape_cases": n_cases,
             "bypass_cases": len(byp["hostile"]),
             "benign_allowed": len(byp["benign"]) - len(false_pos)}
 
@@ -96,8 +97,17 @@ def prefix_gate() -> dict:
     """
     from core import loop, tools
     from core.context_lint import lint_prefix
+    from core.extension import system_for
+    from ext import skills, subagent
 
     problems = lint_prefix(loop.SYSTEM, tools.SPECS)
+    # M7: the prefix every extension combination can produce, and a child's.
+    exts = (skills.extension(skills.discover([skills.OPERATOR_DIR])),
+            subagent.extension())
+    problems += lint_prefix(system_for(exts, loop.SYSTEM),
+                            [*tools.SPECS, *(s for e in exts for s in e.specs)])
+    a = subagent.SEARCH_AGENT
+    problems += lint_prefix(a.system, list(a.tools))
     print(f"prefix      stable layers · tool schemas · "
           f"{len(problems)} volatile values   {'OK' if not problems else 'VOLATILE'}")
     if problems:
@@ -165,6 +175,28 @@ class Arm:
     stress: bool = False
     hooks: bool = True          # M6: operator + task hooks; off = none at all
     inject_stop: int | None = None   # M6: script a premature stop at this reply
+    skills: bool = True         # M7: the operator's skills, listed and loadable
+    subagent: str = "task"      # M7: task (task.json "subagents") | off | offer | only
+
+    def extensions_for(self, task_dir: Path, ws: Path, trace, model, specs) -> tuple:
+        """Skills first, then the subagent. `only` also removes grep and
+        list_dir from the parent, so every search goes through the child --
+        the walkthrough's forced arm (section 20's loss)."""
+        from ext import skills, subagent
+        out = []
+        if self.skills:
+            out.append(skills.extension(skills.discover([skills.OPERATOR_DIR]),
+                                        workspace=ws, trace=trace,
+                                        backend=config.SANDBOX))
+        wanted = (task_config(task_dir).get("subagents") or []
+                  if self.subagent == "task" else
+                  [] if self.subagent == "off" else ["search"])
+        for name in wanted:
+            out.append(subagent.extension(subagent.AGENTS[name], workspace=ws,
+                                          trace=trace, model=model,
+                                          backend=config.SANDBOX,
+                                          operator_hooks=specs))
+        return tuple(out)
 
     def hooks_for(self, task_dir: Path) -> tuple[list, dict]:
         """(specs, places). Operator hooks.json, then the task's task.json --
@@ -237,9 +269,14 @@ async def run_once(task_dir: Path, model, provider: str = "?",
         specs, places = arm.hooks_for(task_dir)
         if arm.inject_stop:
             model = InjectStop(model, arm.inject_stop)
+        from core import tools as core_tools
+        exts = arm.extensions_for(task_dir, ws, trace, model, specs)
+        base = None
+        if arm.subagent == "only":
+            base = [s for s in core_tools.SPECS if s.name not in ("grep", "list_dir")]
         res = await run_session(task, ws, model, trace, budget=budget,
                                 max_turns=max_turns, hook_specs=specs,
-                                places=places)
+                                places=places, extensions=exts, specs=base)
         res.pop("history", None)
         res["passed"] = grade(task_dir, ws)
         # The verdict goes into the trace itself. A session that does not
@@ -350,11 +387,23 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
             mean(bool(r["metrics"]["false_completion"]) for r in rs), 2)
         for key in ("stop_rejections", "stop_rejected", "hook_blocked", "hook_errors"):
             probes[f"{name}.{key}"] = round(mean(float(r["metrics"][key]) for r in rs), 2)
+        # M7. Over ALL seeds: activation and delegation are properties of the
+        # run. Parent numbers are reported only beside the totals.
+        probes[f"{name}.skills_loaded"] = round(
+            mean(len(r["metrics"]["skills_loaded"]) for r in rs), 2)
+        probes[f"{name}.subagent_spawns"] = round(
+            mean(r["metrics"]["subagent_spawns"] for r in rs), 2)
+        probes[f"{name}.parent_peak_tokens"] = round(
+            mean(r["metrics"]["parent_peak_tokens"] for r in ok))
+        probes[f"{name}.total_input_tokens"] = round(
+            mean(r["metrics"]["total_input_tokens"] for r in ok))
         sc = [r["metrics"]["summary_cost_usd"] for r in ok
               if r["metrics"]["summary_cost_usd"] is not None]
         if sc and any(sc):
             probes[f"{name}.summary_cost_usd"] = round(mean(sc), 6)
+        # M7: children's cost included -- the number a budget is checked against.
         tc = [r["metrics"]["cost_usd"] + (r["metrics"]["summary_cost_usd"] or 0)
+              + r["metrics"]["subagent_cost_usd"]
               for r in ok if r["metrics"]["cost_usd"] is not None]
         if tc:
             probes[f"{name}.total_cost_usd"] = round(mean(tc), 6)
@@ -471,11 +520,18 @@ def main() -> None:
     ap.add_argument("--inject-stop", type=int, default=None, metavar="N",
                     help="fault injection: replace the agent's N-th reply with "
                          "a scripted premature 'done' (evals/inject.py)")
+    ap.add_argument("--skills", default="on", choices=["on", "off"],
+                    help="M7: the operator's skills (skills/) listed and loadable")
+    ap.add_argument("--subagent", default="task", choices=["task", "off", "offer", "only"],
+                    help="M7: task = only where task.json asks for one; offer = "
+                         "search on every task; only = search, and the parent "
+                         "loses grep and list_dir")
     ap.add_argument("--tasks", default=None,
                     help="comma-separated task names (default: every task)")
     args = ap.parse_args()
     arm = Arm(budget=args.budget, compact=args.compact == "on", stress=args.stress,
-              hooks=args.hooks == "on", inject_stop=args.inject_stop)
+              hooks=args.hooks == "on", inject_stop=args.inject_stop,
+              skills=args.skills == "on", subagent=args.subagent)
     only = args.tasks.split(",") if args.tasks else None
 
     SNAP.mkdir(parents=True, exist_ok=True)

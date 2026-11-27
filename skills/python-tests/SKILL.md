@@ -1,6 +1,6 @@
 ---
 name: python-tests
-description: Run, read and fix this project's Python unit tests (unittest; pytest is not installed). Use when the task itself is about tests -- failing, erroring or flaky tests, a named test (test_*), `python3 -m unittest`, a FAILED / AssertionError / ImportError test report, CI red on tests -- or explicitly asks you to run the tests to verify a change. Not for renames, docs, formatting, or a bug report that does not mention tests. Includes a script that runs the suite and prints one line per failure.
+description: Run, read and fix this project's Python unit tests (unittest; pytest is not installed). Use when the task itself is about tests -- failing, erroring or flaky tests, a named test (test_*), `python3 -m unittest`, a FAILED / AssertionError / ImportError test report, CI red on tests -- or explicitly asks you to run the tests to verify a change. Not for renames, docs, formatting, a bug report that does not mention tests, or a task whose only mention of tests is not to modify them. Includes a script that runs the suite and prints one line per failure.
 ---
 # Running and fixing this project's Python tests
 

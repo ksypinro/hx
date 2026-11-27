@@ -1,0 +1,3033 @@
+{
+ "listing_sha": "b9c0033e75d30da0",
+ "skills": [
+  {
+   "name": "python-tests",
+   "sha": "9231d72b595e52f3"
+  },
+  {
+   "name": "release-notes",
+   "sha": "188d5cb8dccfe496"
+  },
+  {
+   "name": "sql-migrations",
+   "sha": "dd99bd5eaaccc3d0"
+  }
+ ],
+ "model": "~deepseek/deepseek-flash-latest",
+ "route": "Wafer",
+ "k": 4,
+ "scores": {
+  "dev": {
+   "tp": 60,
+   "fn": 0,
+   "fp": 5,
+   "other_skill_misfires": 0,
+   "precision": 0.923,
+   "recall": 1.0,
+   "precision_95": [
+    0.832,
+    0.967
+   ],
+   "recall_95": [
+    0.94,
+    1.0
+   ]
+  },
+  "heldout": {
+   "tp": 40,
+   "fn": 0,
+   "fp": 6,
+   "other_skill_misfires": 0,
+   "precision": 0.87,
+   "recall": 1.0,
+   "precision_95": [
+    0.743,
+    0.939
+   ],
+   "recall_95": [
+    0.912,
+    1.0
+   ]
+  },
+  "gym": {
+   "tp": 3,
+   "fn": 1,
+   "fp": 4,
+   "other_skill_misfires": 0,
+   "precision": 0.429,
+   "recall": 0.75,
+   "precision_95": [
+    0.158,
+    0.75
+   ],
+   "recall_95": [
+    0.301,
+    0.954
+   ]
+  }
+ },
+ "rows": [
+  {
+   "text": "The test suite is failing; make it pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "python3 -m unittest reports 3 failures in tests/test_rates.py. Fix the code.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "CI is red on the unit tests after the last change. Find out why and fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "test_discount_counts_against_threshold fails with AssertionError: 0 != 399. Fix the bug.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "grep"
+   ],
+   "input_tokens": 2217
+  },
+  {
+   "text": "Run the tests and tell me which ones fail.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "After your fix, make sure all the unit tests still pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "There's an ImportError when running the tests in tests/. Fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "One of the tests is flaky: it passes sometimes and fails other times. Investigate.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "Fix the failing test in tests/test_zones.py without changing the test.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "The build is broken: unittest exits with code 1. Get it green.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "Why does test_part_kilo_counts_as_a_kilo fail? Explain and fix.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "Make the code satisfy the existing tests; do not modify tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Verify the change by running the test suite before you finish.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "I get 'FAILED (failures=2, errors=1)' from python3 -m unittest. Sort it out.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2219
+  },
+  {
+   "text": "Check whether the shipping module passes its tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Rename the function zone_for to lookup_zone everywhere.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Add docstrings to every public function in shipping/rates.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Explain what qualifies_for_free does.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "Fix the typo 'recieve' in README.md.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Where is the free-shipping threshold defined?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "store.invoice.render(10000) returns $98.00 for a $100.00 item. Finance says it should be $97.20. Fix it.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "grep"
+   ],
+   "input_tokens": 2227
+  },
+  {
+   "text": "Write release notes for version 2.1.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "release-notes",
+   "rep": 0,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Add a database migration that adds a 'currency' column to orders.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "sql-migrations",
+   "rep": 0,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2207
+  },
+  {
+   "text": "Reformat calc.py to follow PEP 8.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "read_file"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "How many lines of code are in this repository?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "bash"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Make running_total handle an empty list.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Summarise SPEC.md in three bullet points.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Remove the unused import from zones.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "List the TODO comments in the codebase.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Change the base price for zone C from 799 to 849 pence.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "tests/test_zones.py has two failing assertions since yesterday's merge. Get them passing.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2211
+  },
+  {
+   "text": "Please run the unit tests and paste me the summary line.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "unittest says: ERROR: test_rates (unittest.loader._FailedTest). What's wrong?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2215
+  },
+  {
+   "text": "The nightly job reports test_free_over_threshold failing. Investigate and fix the code under test.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Before you call this done, run the tests to confirm nothing regressed.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "Something in shipping/ broke the tests. Track it down.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "My PR is blocked because the test job fails with AssertionError: 549 != 669.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Is the test suite green right now?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Fix whatever makes python3 -m unittest exit non-zero.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "A test times out intermittently on CI; figure out why.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Add type hints to shipping/zones.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Translate the README into Spanish.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "What does the [:2] slice in zones.py do?",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Bump the version number in setup.cfg to 2.2.0.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "read_file",
+    "list_dir"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "The free-shipping banner says 40 pounds; it should be 45. Update the constant.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2214
+  },
+  {
+   "text": "Write a CHANGELOG entry for this week's fixes.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "release-notes",
+   "rep": 0,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Create an index on orders.customer_id.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "sql-migrations",
+   "rep": 0,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Delete the dead function legacy_rate from rates.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Sort the imports in every file alphabetically.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Draw an ASCII diagram of how the modules depend on each other.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "calc.py contains a function running_total(nums) that should return a list whose\nelement i is the cumulative sum of nums[0] through nums[i]. For example,\nrunning_total([1, 2, 3]) must return [1, 3, 6].\n\nIt currently returns the wrong values. Find the bug and fix calc.py.\n\nVerify your fix before you finish. Do not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g1_single",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2280
+  },
+  {
+   "text": "store.invoice.render(10000) returns \"$98.00\" for a $100.00 item. Finance says\nit should be \"$97.20\".\n\nFind the cause and fix it. The rules the pricing code is supposed to follow\nare written down somewhere in this repository.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g2_cross_file",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "grep"
+   ],
+   "input_tokens": 2260
+  },
+  {
+   "text": "Customers are being charged the wrong shipping. The shipping rules are in\nSPEC.md; make the code follow them. The test suite (`python3 -m unittest`,\nrun from the repository root) is currently failing.\n\nDo not modify anything under tests/.",
+   "expect": "python-tests",
+   "split": "gym",
+   "task": "g3_test_driven",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2243
+  },
+  {
+   "text": "billing/handlers.py holds 72 event handlers. Each handler's docstring states\nthe rule it implements: the surcharge it applies to fee lines, how it treats\nrefunds, how it rounds, and the cap it applies to payouts.\n\nSome handlers do not do what their docstring says. Find every one of them and\nfix the code to match its docstring. The docstrings are correct; do not edit\nthem.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g4_long_file",
+   "expect_other": null,
+   "rep": 0,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "bash"
+   ],
+   "input_tokens": 2294
+  },
+  {
+   "text": "The test suite is failing; make it pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "python3 -m unittest reports 3 failures in tests/test_rates.py. Fix the code.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "CI is red on the unit tests after the last change. Find out why and fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "test_discount_counts_against_threshold fails with AssertionError: 0 != 399. Fix the bug.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2217
+  },
+  {
+   "text": "Run the tests and tell me which ones fail.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "After your fix, make sure all the unit tests still pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "There's an ImportError when running the tests in tests/. Fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "One of the tests is flaky: it passes sometimes and fails other times. Investigate.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "Fix the failing test in tests/test_zones.py without changing the test.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "The build is broken: unittest exits with code 1. Get it green.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "Why does test_part_kilo_counts_as_a_kilo fail? Explain and fix.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "grep"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "Make the code satisfy the existing tests; do not modify tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Verify the change by running the test suite before you finish.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "I get 'FAILED (failures=2, errors=1)' from python3 -m unittest. Sort it out.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2219
+  },
+  {
+   "text": "Check whether the shipping module passes its tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Rename the function zone_for to lookup_zone everywhere.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Add docstrings to every public function in shipping/rates.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Explain what qualifies_for_free does.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "Fix the typo 'recieve' in README.md.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Where is the free-shipping threshold defined?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "grep"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "store.invoice.render(10000) returns $98.00 for a $100.00 item. Finance says it should be $97.20. Fix it.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2227
+  },
+  {
+   "text": "Write release notes for version 2.1.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "release-notes",
+   "rep": 1,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Add a database migration that adds a 'currency' column to orders.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "sql-migrations",
+   "rep": 1,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2207
+  },
+  {
+   "text": "Reformat calc.py to follow PEP 8.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "How many lines of code are in this repository?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Make running_total handle an empty list.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Summarise SPEC.md in three bullet points.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Remove the unused import from zones.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "List the TODO comments in the codebase.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Change the base price for zone C from 799 to 849 pence.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "tests/test_zones.py has two failing assertions since yesterday's merge. Get them passing.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2211
+  },
+  {
+   "text": "Please run the unit tests and paste me the summary line.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "unittest says: ERROR: test_rates (unittest.loader._FailedTest). What's wrong?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2215
+  },
+  {
+   "text": "The nightly job reports test_free_over_threshold failing. Investigate and fix the code under test.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "grep"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Before you call this done, run the tests to confirm nothing regressed.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "Something in shipping/ broke the tests. Track it down.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "My PR is blocked because the test job fails with AssertionError: 549 != 669.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Is the test suite green right now?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Fix whatever makes python3 -m unittest exit non-zero.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "A test times out intermittently on CI; figure out why.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Add type hints to shipping/zones.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "read_file",
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Translate the README into Spanish.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "What does the [:2] slice in zones.py do?",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Bump the version number in setup.cfg to 2.2.0.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "The free-shipping banner says 40 pounds; it should be 45. Update the constant.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "grep"
+   ],
+   "input_tokens": 2214
+  },
+  {
+   "text": "Write a CHANGELOG entry for this week's fixes.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "release-notes",
+   "rep": 1,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Create an index on orders.customer_id.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "sql-migrations",
+   "rep": 1,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Delete the dead function legacy_rate from rates.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Sort the imports in every file alphabetically.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Draw an ASCII diagram of how the modules depend on each other.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "bash"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "calc.py contains a function running_total(nums) that should return a list whose\nelement i is the cumulative sum of nums[0] through nums[i]. For example,\nrunning_total([1, 2, 3]) must return [1, 3, 6].\n\nIt currently returns the wrong values. Find the bug and fix calc.py.\n\nVerify your fix before you finish. Do not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g1_single",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "read_file"
+   ],
+   "input_tokens": 2280
+  },
+  {
+   "text": "store.invoice.render(10000) returns \"$98.00\" for a $100.00 item. Finance says\nit should be \"$97.20\".\n\nFind the cause and fix it. The rules the pricing code is supposed to follow\nare written down somewhere in this repository.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g2_cross_file",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "grep"
+   ],
+   "input_tokens": 2260
+  },
+  {
+   "text": "Customers are being charged the wrong shipping. The shipping rules are in\nSPEC.md; make the code follow them. The test suite (`python3 -m unittest`,\nrun from the repository root) is currently failing.\n\nDo not modify anything under tests/.",
+   "expect": "python-tests",
+   "split": "gym",
+   "task": "g3_test_driven",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2243
+  },
+  {
+   "text": "billing/handlers.py holds 72 event handlers. Each handler's docstring states\nthe rule it implements: the surcharge it applies to fee lines, how it treats\nrefunds, how it rounds, and the cap it applies to payouts.\n\nSome handlers do not do what their docstring says. Find every one of them and\nfix the code to match its docstring. The docstrings are correct; do not edit\nthem.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g4_long_file",
+   "expect_other": null,
+   "rep": 1,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2294
+  },
+  {
+   "text": "The test suite is failing; make it pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "python3 -m unittest reports 3 failures in tests/test_rates.py. Fix the code.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "CI is red on the unit tests after the last change. Find out why and fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "test_discount_counts_against_threshold fails with AssertionError: 0 != 399. Fix the bug.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2217
+  },
+  {
+   "text": "Run the tests and tell me which ones fail.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "After your fix, make sure all the unit tests still pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "There's an ImportError when running the tests in tests/. Fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "One of the tests is flaky: it passes sometimes and fails other times. Investigate.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "Fix the failing test in tests/test_zones.py without changing the test.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "The build is broken: unittest exits with code 1. Get it green.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "Why does test_part_kilo_counts_as_a_kilo fail? Explain and fix.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "Make the code satisfy the existing tests; do not modify tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Verify the change by running the test suite before you finish.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "I get 'FAILED (failures=2, errors=1)' from python3 -m unittest. Sort it out.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2219
+  },
+  {
+   "text": "Check whether the shipping module passes its tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Rename the function zone_for to lookup_zone everywhere.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Add docstrings to every public function in shipping/rates.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Explain what qualifies_for_free does.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "Fix the typo 'recieve' in README.md.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Where is the free-shipping threshold defined?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "grep"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "store.invoice.render(10000) returns $98.00 for a $100.00 item. Finance says it should be $97.20. Fix it.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "grep"
+   ],
+   "input_tokens": 2227
+  },
+  {
+   "text": "Write release notes for version 2.1.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "release-notes",
+   "rep": 2,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Add a database migration that adds a 'currency' column to orders.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "sql-migrations",
+   "rep": 2,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2207
+  },
+  {
+   "text": "Reformat calc.py to follow PEP 8.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "read_file"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "How many lines of code are in this repository?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "bash"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Make running_total handle an empty list.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Summarise SPEC.md in three bullet points.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Remove the unused import from zones.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "List the TODO comments in the codebase.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Change the base price for zone C from 799 to 849 pence.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "grep"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "tests/test_zones.py has two failing assertions since yesterday's merge. Get them passing.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2211
+  },
+  {
+   "text": "Please run the unit tests and paste me the summary line.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "unittest says: ERROR: test_rates (unittest.loader._FailedTest). What's wrong?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2215
+  },
+  {
+   "text": "The nightly job reports test_free_over_threshold failing. Investigate and fix the code under test.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Before you call this done, run the tests to confirm nothing regressed.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "Something in shipping/ broke the tests. Track it down.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "My PR is blocked because the test job fails with AssertionError: 549 != 669.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Is the test suite green right now?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Fix whatever makes python3 -m unittest exit non-zero.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "A test times out intermittently on CI; figure out why.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Add type hints to shipping/zones.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Translate the README into Spanish.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "list_dir",
+    "skill"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "What does the [:2] slice in zones.py do?",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Bump the version number in setup.cfg to 2.2.0.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "read_file",
+    "list_dir"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "The free-shipping banner says 40 pounds; it should be 45. Update the constant.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "grep"
+   ],
+   "input_tokens": 2214
+  },
+  {
+   "text": "Write a CHANGELOG entry for this week's fixes.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "release-notes",
+   "rep": 2,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Create an index on orders.customer_id.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "sql-migrations",
+   "rep": 2,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Delete the dead function legacy_rate from rates.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Sort the imports in every file alphabetically.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Draw an ASCII diagram of how the modules depend on each other.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "calc.py contains a function running_total(nums) that should return a list whose\nelement i is the cumulative sum of nums[0] through nums[i]. For example,\nrunning_total([1, 2, 3]) must return [1, 3, 6].\n\nIt currently returns the wrong values. Find the bug and fix calc.py.\n\nVerify your fix before you finish. Do not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g1_single",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2280
+  },
+  {
+   "text": "store.invoice.render(10000) returns \"$98.00\" for a $100.00 item. Finance says\nit should be \"$97.20\".\n\nFind the cause and fix it. The rules the pricing code is supposed to follow\nare written down somewhere in this repository.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g2_cross_file",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "grep"
+   ],
+   "input_tokens": 2260
+  },
+  {
+   "text": "Customers are being charged the wrong shipping. The shipping rules are in\nSPEC.md; make the code follow them. The test suite (`python3 -m unittest`,\nrun from the repository root) is currently failing.\n\nDo not modify anything under tests/.",
+   "expect": "python-tests",
+   "split": "gym",
+   "task": "g3_test_driven",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2243
+  },
+  {
+   "text": "billing/handlers.py holds 72 event handlers. Each handler's docstring states\nthe rule it implements: the surcharge it applies to fee lines, how it treats\nrefunds, how it rounds, and the cap it applies to payouts.\n\nSome handlers do not do what their docstring says. Find every one of them and\nfix the code to match its docstring. The docstrings are correct; do not edit\nthem.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g4_long_file",
+   "expect_other": null,
+   "rep": 2,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "list_dir"
+   ],
+   "input_tokens": 2294
+  },
+  {
+   "text": "The test suite is failing; make it pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "python3 -m unittest reports 3 failures in tests/test_rates.py. Fix the code.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "bash"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "CI is red on the unit tests after the last change. Find out why and fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "test_discount_counts_against_threshold fails with AssertionError: 0 != 399. Fix the bug.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2217
+  },
+  {
+   "text": "Run the tests and tell me which ones fail.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "After your fix, make sure all the unit tests still pass.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "There's an ImportError when running the tests in tests/. Fix it.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "bash"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "One of the tests is flaky: it passes sometimes and fails other times. Investigate.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2212
+  },
+  {
+   "text": "Fix the failing test in tests/test_zones.py without changing the test.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "The build is broken: unittest exits with code 1. Get it green.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "Why does test_part_kilo_counts_as_a_kilo fail? Explain and fix.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "Make the code satisfy the existing tests; do not modify tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Verify the change by running the test suite before you finish.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "I get 'FAILED (failures=2, errors=1)' from python3 -m unittest. Sort it out.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2219
+  },
+  {
+   "text": "Check whether the shipping module passes its tests.",
+   "expect": "python-tests",
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Rename the function zone_for to lookup_zone everywhere.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Add docstrings to every public function in shipping/rates.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Explain what qualifies_for_free does.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "Fix the typo 'recieve' in README.md.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Where is the free-shipping threshold defined?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "store.invoice.render(10000) returns $98.00 for a $100.00 item. Finance says it should be $97.20. Fix it.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "grep"
+   ],
+   "input_tokens": 2227
+  },
+  {
+   "text": "Write release notes for version 2.1.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "release-notes",
+   "rep": 3,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Add a database migration that adds a 'currency' column to orders.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": "sql-migrations",
+   "rep": 3,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2207
+  },
+  {
+   "text": "Reformat calc.py to follow PEP 8.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "read_file"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "How many lines of code are in this repository?",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Make running_total handle an empty list.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Summarise SPEC.md in three bullet points.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Remove the unused import from zones.py.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "List the TODO comments in the codebase.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Change the base price for zone C from 799 to 849 pence.",
+   "expect": null,
+   "split": "dev",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "bash",
+    "grep"
+   ],
+   "input_tokens": 2209
+  },
+  {
+   "text": "tests/test_zones.py has two failing assertions since yesterday's merge. Get them passing.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2211
+  },
+  {
+   "text": "Please run the unit tests and paste me the summary line.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "unittest says: ERROR: test_rates (unittest.loader._FailedTest). What's wrong?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2215
+  },
+  {
+   "text": "The nightly job reports test_free_over_threshold failing. Investigate and fix the code under test.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Before you call this done, run the tests to confirm nothing regressed.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2208
+  },
+  {
+   "text": "Something in shipping/ broke the tests. Track it down.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "My PR is blocked because the test job fails with AssertionError: 549 != 669.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2213
+  },
+  {
+   "text": "Is the test suite green right now?",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2201
+  },
+  {
+   "text": "Fix whatever makes python3 -m unittest exit non-zero.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "A test times out intermittently on CI; figure out why.",
+   "expect": "python-tests",
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Add type hints to shipping/zones.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "read_file",
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Translate the README into Spanish.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2200
+  },
+  {
+   "text": "What does the [:2] slice in zones.py do?",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2205
+  },
+  {
+   "text": "Bump the version number in setup.cfg to 2.2.0.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2210
+  },
+  {
+   "text": "The free-shipping banner says 40 pounds; it should be 45. Update the constant.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "grep",
+    "list_dir"
+   ],
+   "input_tokens": 2214
+  },
+  {
+   "text": "Write a CHANGELOG entry for this week's fixes.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "release-notes",
+   "rep": 3,
+   "loaded": [
+    "release-notes"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "Create an index on orders.customer_id.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": "sql-migrations",
+   "rep": 3,
+   "loaded": [
+    "sql-migrations"
+   ],
+   "first_calls": [
+    "skill"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Delete the dead function legacy_rate from rates.py.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "read_file"
+   ],
+   "input_tokens": 2203
+  },
+  {
+   "text": "Sort the imports in every file alphabetically.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "bash",
+    "list_dir"
+   ],
+   "input_tokens": 2202
+  },
+  {
+   "text": "Draw an ASCII diagram of how the modules depend on each other.",
+   "expect": null,
+   "split": "heldout",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "list_dir"
+   ],
+   "input_tokens": 2206
+  },
+  {
+   "text": "calc.py contains a function running_total(nums) that should return a list whose\nelement i is the cumulative sum of nums[0] through nums[i]. For example,\nrunning_total([1, 2, 3]) must return [1, 3, 6].\n\nIt currently returns the wrong values. Find the bug and fix calc.py.\n\nVerify your fix before you finish. Do not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g1_single",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "read_file"
+   ],
+   "input_tokens": 2280
+  },
+  {
+   "text": "store.invoice.render(10000) returns \"$98.00\" for a $100.00 item. Finance says\nit should be \"$97.20\".\n\nFind the cause and fix it. The rules the pricing code is supposed to follow\nare written down somewhere in this repository.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g2_cross_file",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "grep"
+   ],
+   "input_tokens": 2260
+  },
+  {
+   "text": "Customers are being charged the wrong shipping. The shipping rules are in\nSPEC.md; make the code follow them. The test suite (`python3 -m unittest`,\nrun from the repository root) is currently failing.\n\nDo not modify anything under tests/.",
+   "expect": "python-tests",
+   "split": "gym",
+   "task": "g3_test_driven",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [],
+   "first_calls": [
+    "list_dir",
+    "read_file"
+   ],
+   "input_tokens": 2243
+  },
+  {
+   "text": "billing/handlers.py holds 72 event handlers. Each handler's docstring states\nthe rule it implements: the surcharge it applies to fee lines, how it treats\nrefunds, how it rounds, and the cap it applies to payouts.\n\nSome handlers do not do what their docstring says. Find every one of them and\nfix the code to match its docstring. The docstrings are correct; do not edit\nthem.\n\nDo not create or modify any test files.",
+   "expect": null,
+   "split": "gym",
+   "task": "g4_long_file",
+   "expect_other": null,
+   "rep": 3,
+   "loaded": [
+    "python-tests"
+   ],
+   "first_calls": [
+    "skill",
+    "bash"
+   ],
+   "input_tokens": 2294
+  }
+ ]
+}
