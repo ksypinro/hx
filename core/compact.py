@@ -103,8 +103,25 @@ class Budget:
 # absolute error 1.8%. It over-estimates a little more, which only means
 # compacting a little earlier. Non-ASCII counts as punctuation -- the
 # expensive, conservative side. Model-specific: re-fit when HX_MODEL changes.
-CPT_LOWER, CPT_UPPER, CPT_DIGIT, CPT_PUNCT, CPT_SPACE = 3.4, 2.2, 1.0, 1.5, 8.0
-ESTIMATOR = "char-classes-v2"      # recorded in session_start beside...
+#
+# v3 adds one class: RUNS of a repeated ASCII punctuation character. M6's G3
+# test output is unittest's "=====" / "-----" rules plus Python 3.13's
+# "~~~~^^^^" traceback markers -- 1,437 of one 4,033-char result -- which the
+# tokenizer packs many characters per token, while v2 charged them 1.5 each:
+# +26% over. Then M7's search subagents start from a ~1,100-token anchor, so
+# reading ~10k chars of handlers.py was judged against a small request and
+# ran up to +18% over. Re-fitted on 6,426 turns (fixtures, M5-M7 traces), with
+# the letter costs held: worst under -0.75% (v2 on the same turns: -0.73%),
+# none over 15% (allowed 6; v2: 19), mean absolute error 1.6%. The G4 replay
+# fixture's compactions are unchanged under it. Caveat, from a holdout: the
+# same grid fitted on the 5,523 pre-M7 turns alone, picked for under margin,
+# left 16 of the 903 M7 turns over 15% while the under side held (-0.65%).
+# The dangerous side generalises; the over side is only as good as the
+# content seen, so expect to re-fit again when a new kind of output arrives.
+CPT_LOWER, CPT_UPPER, CPT_DIGIT, CPT_PUNCT, CPT_SPACE = 3.4, 2.2, 1.1, 1.4, 10.0
+CPT_LOWER, CPT_UPPER, CPT_DIGIT, CPT_PUNCT, CPT_SPACE = 3.4, 2.2, 1.1, 1.4, 10.0
+CPT_RUN = 8.0
+ESTIMATOR = "char-classes-v3"      # recorded in session_start beside...
 CHARS_PER_TOKEN = 2.85             # ...the nominal ratio, which clamp() still uses
 MSG_OVERHEAD = 16          # role markers and framing per message, rounded up
 CALL_OVERHEAD = 16         # id, type and name around each tool call's args
@@ -113,6 +130,10 @@ _NOT_LOWER = re.compile(r"[^a-z]+")
 _NOT_UPPER = re.compile(r"[^A-Z]+")
 _NOT_DIGIT = re.compile(r"[^0-9]+")
 _NOT_SPACE = re.compile(r"[^ \t\n\r]+")
+# Three or more of the same ASCII punctuation character: "====", "----",
+# "~~~^^^", '"""'. ASCII only -- a run of box-drawing characters stays at the
+# punctuation cost, the conservative side.
+_RUN = re.compile(r"([!-/:-@\[-`{-~])\1{2,}")
 
 
 def estimate(text: str) -> int:
@@ -122,9 +143,10 @@ def estimate(text: str) -> int:
     up = len(_NOT_UPPER.sub("", text))
     d = len(_NOT_DIGIT.sub("", text))
     w = len(_NOT_SPACE.sub("", text))
-    p = len(text) - lo - up - d - w
+    r = len(text) - len(_RUN.sub("", text))
+    p = len(text) - lo - up - d - w - r
     return math.ceil(lo / CPT_LOWER + up / CPT_UPPER + d / CPT_DIGIT
-                     + p / CPT_PUNCT + w / CPT_SPACE) + MSG_OVERHEAD
+                     + p / CPT_PUNCT + w / CPT_SPACE + r / CPT_RUN) + MSG_OVERHEAD
 
 
 def reply_size(turn) -> int:

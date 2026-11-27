@@ -455,7 +455,11 @@ was found by a live run and is in its commit message.
   text per character class -- letters 3.8, digits 1.0, punctuation 1.6,
   whitespace 8 chars/token -- fitted on the 3,718 recorded DeepSeek turns:
   worst -1.1%, none over 15%. That moved compaction cuts, so the G4 fixture
-  was re-recorded (`fc54713`).
+  was re-recorded (`fc54713`). *v3*: G3's unittest output (`=====`, `-----`,
+  3.13's `~~~^^^` markers) ran up to +26% over, and M7's search subagents,
+  anchored at ~1,100 tokens, up to +18%; runs of repeated punctuation are now
+  their own class at 8 chars/token. 6,426 turns: worst -0.75%, none over 15%;
+  the G4 fixture replays unchanged.
 - *The over-estimate bound is a rate.* "Never > 15% over" became "at most
   0.1% of turns"; the under bound stays absolute. Recalibrating to absorb
   two harmless outliers (reads of deeply indented code) would push the

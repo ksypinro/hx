@@ -19,8 +19,13 @@ ratio held both bounds (2.6 fixed the under side and put 60 turns over 15%).
 compact.estimate() now costs text per character class, fitted against
 these bounds. v1 (letters/digits/punctuation/whitespace, 3,718 turns) broke
 on the next run's uppercase tables; v2 splits letters by case and is chosen
-for margin on the under side: 4,328 turns, worst -0.4%. If this fails,
-re-fit the class costs on the larger corpus; do not widen the bound.
+for margin on the under side: 4,328 turns, worst -0.4%. v3 adds runs of
+repeated punctuation (unittest's ===/--- rules, 3.13's ~~~^^^ markers), which
+v2 charged as punctuation: 6,426 turns, worst -0.75%, none over 15%. If this
+fails, re-fit the class costs on the larger corpus; do not widen the bound.
+Before re-fitting, check the reconstruction against what the loop appended
+(for M6's G3 misses it matched: hook notes are inside the recorded outputs,
+and none of those turns held a stop rejection or a nudge).
 Pairs whose anchor reply reported no usage (M6's injected replies) are
 skipped: the loop keeps the previous anchor there.
 """
