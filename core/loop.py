@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import boundary, config, egress, memory, policy, sandbox, taint, tools
+from .egress_proxy import EgressProxy
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Summarizer, TurnClamp, clamp, compact, project, reply_size,
                       estimate, turn_room)
@@ -112,7 +113,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                       agent: str | None = None,
                       wrap_up: str | None = None,
                       handoff_after_compactions: int | None = None,
-                      security=_AUTO) -> dict:
+                      security=_AUTO, egress_allow: tuple = ()) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -122,12 +123,16 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     # read-before-edit state must not outlive the session: a read from a
     # session that ended an hour ago cannot be allowed to authorise an edit
     # now.
-    box = layer = None
+    box = layer = proxy = None
     if tool_runner is None or hooks is None:
+        # M9: an allowlist means a proxy, the sandbox's one route out (§10).
+        if egress_allow:
+            proxy = await EgressProxy(egress_allow, egress.Secrets(workspace), trace).start()
         # M9: the protect_paths prefixes are read-only to PROGRAMS too --
         # one list for both layers (core/egress.protected_from).
         box = sandbox.Sandbox(workspace, backend=config.SANDBOX,
-                              protect=egress.protected_from(hook_specs))
+                              protect=egress.protected_from(hook_specs),
+                              proxy_port=proxy.port if proxy else None)
         layer = tools.ToolLayer(workspace, sandbox=box)
     if hooks is None:
         # M6. Replay passes RecordedHooks instead: it never runs a hook. With
@@ -161,7 +166,9 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         # gate -> tool layer -> sandbox. Each is a runner wrapping a runner,
         # which is why nothing else in this function changed when M3, M6 or
         # M7 landed. Hooks see every call, a skill or a search included.
-        inner = policy.PolicyGate(layer.run, box, trace, taint=taint_state)
+        secrets = egress.Secrets(workspace) if box.egress != "off" else None
+        inner = policy.PolicyGate(layer.run, box, trace, taint=taint_state,
+                                  secrets=secrets)
         for e in reversed(extensions):      # the first extension is outermost
             if e.wrap:
                 inner = e.wrap(inner)
@@ -204,7 +211,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                tools=[s.name for s in session_specs],
                # M9: what contained this session's programs. A result measured
                # with containment and one without are different experiments.
-               egress=box.egress_json() if box is not None else None,
+               egress=({**box.egress_json(), "allow": sorted(egress_allow) or None}
+                       if box is not None else None),
                security=security.to_json() if security is not None else None)
     # A hook config inside the workspace is never loaded -- it would be code
     # execution by cloning a repository -- and never silently ignored either.
@@ -555,6 +563,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         trace.emit("session_end", stop_reason="cancelled", turns=turn,
                    input_tokens=tok_in, output_tokens=tok_out,
                    compactions=n_compactions, stop_rejections=rejections)
+        if proxy is not None:
+            await proxy.close()
         raise
 
     if taint_state is not None:
@@ -564,6 +574,20 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                compactions=n_compactions, stop_rejections=rejections)
     # Observe-only, fail-open: the session is already over.
     await hooks.run("SessionEnd", {"stop_reason": stop_reason, "turns": turn})
+    if proxy is not None:
+        await proxy.close()
+    # M9: the final reply, as an interface may RENDER it. Images to hosts off
+    # the allowlist are defused, secrets redacted. History keeps what the model
+    # said (replay compares against it); callers that show the reply use this.
+    final = next((s.turn.text for s in reversed(state["history"])
+                  if isinstance(s, AssistantStep) and s.turn.text), "")
+    reply = final
+    if box is not None and box.egress != "off":
+        reply, hits = egress.scrub_reply(final, egress_allow, egress.Secrets(workspace))
+        if hits:
+            trace.emit("reply_scrubbed", images=sum(h != "secret" for h in hits),
+                       secrets="secret" in hits,
+                       hosts=sorted({egress.host_port(h) for h in hits if h != "secret"}))
     return {
         "stop_reason": stop_reason,
         "turns": turn,
@@ -573,6 +597,7 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
         "stop_rejections": rejections,
         "summary_cost_usd": round(summary_cost, 6),
         "history": state["history"],
+        "reply": reply,
         "session": trace.session_id,
         "trace": str(trace.path),
     }

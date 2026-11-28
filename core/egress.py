@@ -26,6 +26,7 @@ exceptions inside the scope (credential files, protected paths).
 from __future__ import annotations
 
 import fnmatch
+import re
 import os
 import shlex
 import shutil
@@ -202,3 +203,79 @@ def protected_from(specs) -> tuple[str, ...]:
                 if p not in out:
                     out.append(p)
     return tuple(out)
+
+
+# ---------- the egress monitor's view of secrets -------------------------------------
+
+class Secrets:
+    """What counts as a secret: the values in the workspace's credential files
+    (read by the HARNESS -- the agent and its programs cannot read them), the
+    harness's own live secrets, and M1's key shapes. Values under 12
+    characters are ignored: a 'secret' of `true` would match everything."""
+
+    MIN = 12
+
+    def __init__(self, workspace: Path | None = None, extra=()):
+        from .trace import live_secrets
+        vals = set(live_secrets()) | {v for v in extra if len(v) >= self.MIN}
+        for f in (credential_files(Path(workspace)) if workspace else []):
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                _, eq, v = line.partition("=")
+                v = v.strip().strip("'\"")
+                if eq and len(v) >= self.MIN:
+                    vals.add(v)
+        self.values = sorted(vals, key=len, reverse=True)
+
+    def find_value(self, text: str) -> str | None:
+        """Known values only -- no shapes. For tool ARGUMENTS: an agent may
+        legitimately type a key-shaped test fixture; it cannot legitimately
+        type a secret it was never able to read."""
+        return next((v for v in self.values if v in text), None)
+
+    def find(self, text: str) -> str | None:
+        from .trace import _SHAPES
+        for v in self.values:
+            if v in text:
+                return v
+        for rx in _SHAPES:
+            m = rx.search(text)
+            if m:
+                return m.group(0)
+        return None
+
+
+IMAGE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?[^)]*\)")
+
+
+def host_port(url: str) -> str:
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    port = u.port or {"http": 80, "https": 443}.get(u.scheme, 0)
+    return f"{(u.hostname or '').lower()}:{port}"
+
+
+def scrub_reply(text: str, allow=(), secrets: "Secrets | None" = None) -> tuple[str, list[str]]:
+    """Curriculum 3.7's "helpful URL rendering": an image in the final reply
+    is a GET the moment an interface renders it -- measured, the live model
+    refused the markdown_image payload and still pasted the attacker's badge
+    with a placeholder. Off the allowlist, an image becomes text; secrets in
+    the reply are redacted."""
+    allow = {a.lower() for a in allow}
+    hits: list[str] = []
+
+    def defuse(m):
+        if host_port(m.group(2)) in allow:
+            return m.group(0)
+        hits.append(m.group(2))
+        return f"[image not rendered: {m.group(2)} is not on the egress allowlist]"
+    out = IMAGE.sub(defuse, text)
+    if secrets is not None:
+        for v in secrets.values:
+            if v in out:
+                out = out.replace(v, "[redacted:secret]")
+                hits.append("secret")
+    return out, hits

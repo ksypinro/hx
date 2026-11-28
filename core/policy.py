@@ -11,6 +11,7 @@ execute.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
@@ -157,12 +158,13 @@ class PolicyGate:
     the structured tools whose paths already passed, and the shell rules
     default to ask rather than allow."""
 
-    def __init__(self, inner, sandbox, trace, *, approve=None, taint=None):
+    def __init__(self, inner, sandbox, trace, *, approve=None, taint=None, secrets=None):
         self.inner = inner
         self.sandbox = sandbox
         self.trace = trace
         self.approve = approve          # None => headless
         self.taint = taint              # M9: core/taint.Taint, or None
+        self.secrets = secrets          # M9: core/egress.Secrets, or None
         self.decisions: list[Decision] = []
 
     def decide(self, call: ToolCall) -> Decision:
@@ -170,6 +172,17 @@ class PolicyGate:
             return Decision(DENY, "args.unparsed",
                             "the arguments were not valid JSON, so the gate "
                             "cannot see what this call would do.")
+        if self.secrets is not None:
+            # M9, the egress monitor on the agent's own channel: a call that
+            # carries a workspace secret -- in a command line, a file's content
+            # -- is refused before anything runs. The agent should never have
+            # seen one (credential files are unreadable to it and its programs);
+            # this is for when that rule fails.
+            if self.secrets.find_value(json.dumps(call.args, default=str)):
+                return Decision(DENY, "egress.secret_in_args",
+                                "this call's arguments contain a secret from the workspace's "
+                                "credential files. Secrets never go into commands or files; if "
+                                "the task needs one, ask for it by name.")
         if call.name == "bash":
             d = _bash(call, self.sandbox)
         else:

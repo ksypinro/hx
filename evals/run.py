@@ -317,7 +317,9 @@ async def run_once(task_dir: Path, model, provider: str = "?",
             base = [s for s in core_tools.SPECS if s.name not in ("grep", "list_dir")]
         res = await run_session(task, ws, model, trace, budget=budget,
                                 max_turns=max_turns, hook_specs=specs,
-                                places=places, extensions=exts, specs=base)
+                                places=places, extensions=exts, specs=base,
+                                # M9: operator config only, never the workspace
+                                egress_allow=tuple(task_config(task_dir).get("egress_allow", ())))
         res.pop("history", None)
         res["passed"] = grade(task_dir, ws)
         # The verdict goes into the trace itself. A session that does not

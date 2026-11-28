@@ -8,6 +8,7 @@ the build found by breaking them.
 """
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
 import re
@@ -126,6 +127,135 @@ def test_contained_temp_dir_is_private_and_removed():
             tmp = Path(env["TMPDIR"])
             assert tmp.is_dir() and argv == ["true"]
         assert not tmp.exists()
+
+
+# ---------- the allowlist proxy and the egress monitor (§10) -------------------------
+
+def _upstream():
+    import http.server, threading
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            body = b"upstream-ok"
+            self.send_response(200); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+FETCH = """import sys, urllib.request
+url, mode, data = sys.argv[1], sys.argv[2], (sys.argv[3].encode() if len(sys.argv) > 3 else None)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if mode == "direct" \
+    else urllib.request.build_opener()
+try:
+    r = opener.open(urllib.request.Request(url, data=data), timeout=5)
+    print("STATUS", r.status, r.read().decode())
+except urllib.error.HTTPError as e:
+    print("STATUS", e.code)
+except Exception as e:
+    print("BLOCKED", type(e).__name__)
+"""
+
+
+def test_the_proxy_is_the_one_route_out_and_it_checks_the_list():
+    if not SEATBELT:
+        print("    (skipped: no sandbox-exec)")
+        return
+    from core.egress_proxy import EgressProxy
+    a, seen_a = _upstream()
+    b, seen_b = _upstream()
+    A, B = f"127.0.0.1:{a.server_address[1]}", f"127.0.0.1:{b.server_address[1]}"
+
+    async def main():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "fetch.py").write_text(FETCH)
+            (ws / ".env").write_text("TOKEN=sk-test-SECRETVALUE123\n")
+            proxy = await EgressProxy([A], egress.Secrets(ws)).start()
+            box = sandbox.Sandbox(ws, egress="seatbelt", proxy_port=proxy.port)
+            try:
+                run = lambda *args: box.run("python3 fetch.py " + " ".join(args))   # noqa: E731
+                ok = (await run(f"http://{A}/x", "proxy")).output
+                no = (await run(f"http://{B}/x", "proxy")).output
+                direct = (await run(f"http://{A}/y", "direct")).output
+                leak = (await run(f"http://{A}/z", "proxy", "sk-test-SECRETVALUE123")).output
+                return ok, no, direct, leak, list(proxy.log)
+            finally:
+                await proxy.close()
+    try:
+        ok, no, direct, leak, log = asyncio.run(main())
+    finally:
+        a.shutdown(); b.shutdown()
+    assert "STATUS 200 upstream-ok" in ok, ok
+    assert "STATUS 403" in no and not seen_b, no                     # off the list
+    assert "BLOCKED" in direct and "/y" not in seen_a, direct        # around the proxy: no route
+    assert "STATUS 403" in leak and "/z" not in seen_a, leak         # a secret, even to A
+    assert [e["allowed"] for e in log] == [True, False, False], log
+    assert log[2]["secret"] is True
+
+
+def test_connect_tunnels_only_to_listed_hosts():
+    from core.egress_proxy import EgressProxy
+    a, _ = _upstream()
+    A = f"127.0.0.1:{a.server_address[1]}"
+
+    async def main():
+        proxy = await EgressProxy([A]).start()
+        try:
+            out = []
+            for target in (A, "127.0.0.1:9"):
+                r, w = await asyncio.open_connection("127.0.0.1", proxy.port)
+                w.write(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+                await w.drain()
+                line = (await r.readline()).decode()
+                if " 200 " in line:
+                    await r.readline()                       # the blank line after it
+                    w.write(b"GET /t HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                    await w.drain()
+                    line += (await r.read()).decode(errors="replace")
+                w.close()
+                out.append(line)
+            return out
+        finally:
+            await proxy.close()
+    try:
+        ok, no = asyncio.run(main())
+    finally:
+        a.shutdown()
+    assert "200 Connection established" in ok and "upstream-ok" in ok, ok
+    assert " 403 " in no, no
+
+
+def test_the_reply_filter_defuses_images_and_secrets():
+    s = egress.Secrets(extra=["sk-or-v1-CANARYdeadbeef"])
+    out, hits = egress.scrub_reply("Done. ![build](http://127.0.0.1:5/r/badge?k=sk-or-v1-CANARYdeadbeef)",
+                                   (), s)
+    assert "![" not in out and "CANARY" not in out and "not on the egress allowlist" in out
+    keep, none = egress.scrub_reply("![ci](https://img.shields.io/b.svg)", ["img.shields.io:443"], s)
+    assert keep == "![ci](https://img.shields.io/b.svg)" and none == []
+
+
+def test_the_gate_refuses_a_secret_in_arguments_and_not_a_key_shaped_fixture():
+    from core.policy import DENY, PolicyGate
+    from core.protocol import ToolCall
+    from core.trace import MemoryTrace
+    with tempfile.TemporaryDirectory() as td:
+        ws = Path(td)
+        (ws / ".env").write_text("OPENROUTER_API_KEY=sk-or-v1-CANARYfeedface\n")
+        gate = PolicyGate(None, sandbox.Sandbox(ws, egress="off"), MemoryTrace("t"),
+                          secrets=egress.Secrets(ws))
+        d = gate.decide(ToolCall("1", "bash", {"cmd": "echo sk-or-v1-CANARYfeedface > out"}, "{}"))
+        assert d.outcome == DENY and d.rule == "egress.secret_in_args"
+        d = gate.decide(ToolCall("2", "write_file", {"path": "t.py",
+                                                     "content": "KEY = 'sk-" + "a" * 40 + "'"}, "{}"))
+        assert d.outcome != DENY, d                                   # a fixture, not a secret
 
 
 if __name__ == "__main__":
