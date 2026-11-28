@@ -185,6 +185,27 @@ def _builtins() -> dict:
 
 # ---------- running one hook ------------------------------------------------------
 
+HARNESS_CODE = tuple(Path(__file__).resolve().parent.parent / d
+                     for d in ("core", "ext", "workflows"))
+
+
+def harness_program(argv) -> bool:
+    """A check whose PROGRAM is the harness's own code -- the initializer's
+    validate_plan.py -- runs as the harness does, uncontained: it imports
+    hx (under the operator's home, which the sandbox hides) and it contains
+    the workspace code it runs itself (state.run_check). Found on the M9
+    Gym run: contained, every initializer's Stop check died on
+    `No module named 'workflows'`. A check that runs TASK or WORKSPACE code
+    (G3's acceptance suite, a feature's tests) is contained."""
+    if len(argv) < 2 or Path(argv[0]).name not in ("python", "python3"):
+        return False
+    prog = Path(argv[1])
+    if not prog.is_absolute():
+        return False
+    prog = prog.resolve()
+    return any(prog.is_relative_to(d) for d in HARNESS_CODE)
+
+
 def hook_env(workspace: Path) -> dict[str, str]:
     """The sandbox's scrubbed environment, plus a pinned hash seed: a hook is
     asked to be deterministic, so do not hand it a source of randomness."""
@@ -249,7 +270,7 @@ async def call_hook(spec: HookSpec, payload: dict, ctx: HookCtx) -> HookResult:
             host_kind = None                                 # -> the platform default
         contain = ({"kind": host_kind,
                     "read_extra": tuple(Path(v) for v in ctx.places.values())}
-                   if spec.check else None)
+                   if spec.check and not harness_program(argv) else None)
         code, out, err, error = await run_process(
             argv, None if spec.check else payload, ctx.workspace, timeout, contain)
         if error:

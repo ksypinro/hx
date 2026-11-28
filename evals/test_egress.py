@@ -258,6 +258,25 @@ def test_the_gate_refuses_a_secret_in_arguments_and_not_a_key_shaped_fixture():
         assert d.outcome != DENY, d                                   # a fixture, not a secret
 
 
+def test_a_harness_check_runs_as_harness_code_and_a_task_check_is_contained():
+    # Found on the M9 Gym run: contained, the initializer's validate_plan.py
+    # could not import hx (the home is hidden) and every initializer took a
+    # Stop rejection reading "No module named 'workflows'".
+    from ext.hooks import HookCtx, call_hook, harness_program
+    from workflows.init import HERE, VALIDATE_HOOK
+    assert harness_program(("python3", str(HERE / "validate_plan.py")))
+    assert not harness_program(("python3", "-m", "unittest", "discover", "-s",
+                                str(ROOT / "gym" / "g3_test_driven" / "acceptance")))
+    assert not harness_program(("python3", str(ROOT / "gym" / "g4_long_file" / "check.py")))
+    with tempfile.TemporaryDirectory() as td:
+        ws = Path(td)
+        (ws / ".hx").mkdir()
+        (ws / ".hx" / "features.json").write_text("[]")
+        r = asyncio.run(call_hook(VALIDATE_HOOK, {}, HookCtx(ws, places={"workflows": HERE})))
+        assert r.decision == "block" and "not valid" in r.reason, r
+        assert "ModuleNotFoundError" not in r.reason
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     for n, f in tests:
