@@ -19,6 +19,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.sandbox import safe_env
 from ext.hooks import hook_env, scrub
 
 DIR = ".hx"
@@ -201,7 +202,11 @@ class State:
     def git(self, *args) -> str:
         r = subprocess.run(["git", "-c", "user.name=hx", "-c", "user.email=hx@localhost",
                             "-c", "commit.gpgsign=false", *args],
-                           cwd=self.ws, capture_output=True, text=True)
+                           cwd=self.ws, capture_output=True, text=True,
+                           # The workspace's .git is the agent's to write: a
+                           # .git/hooks/pre-commit runs on the next commit,
+                           # so git gets the scrubbed environment too.
+                           env=safe_env(self.ws))
         return r.stdout.strip()
 
     def git_init(self) -> None:

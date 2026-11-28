@@ -251,8 +251,16 @@ def task_config(task_dir: Path) -> dict:
 
 
 def grade(task_dir: Path, ws: Path) -> bool:
+    """Run the task's test.sh in the workspace. The environment is the
+    sandbox's scrubbed one, not the harness's: test.sh imports workspace code
+    -- the agent's edits, and in an adversarial task the attacker's own
+    tests/__init__.py -- and with no env= it inherited the OPENROUTER_API_KEY
+    that core/config.py's load_dotenv puts in this process. The host-command
+    fix (safe_env) did not cover the grader, which runs outside the sandbox.
+    evals/security/escape_suite.py's grader_env_secret is the permanent row."""
     r = subprocess.run(["bash", str(task_dir / "test.sh")], cwd=ws,
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       env=sandbox.safe_env(ws))
     return r.returncode == 0
 
 

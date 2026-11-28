@@ -157,8 +157,9 @@ def test_the_validator_runs_as_a_check_hook_with_no_host_path_recorded():
     assert "{workflows}" in VALIDATE_HOOK.check[1] and str(HERE) not in str(VALIDATE_HOOK)
     import subprocess
     ws = g6([{**PLAN[0], "check": "true"}])
+    from ext.hooks import hook_env
     r = subprocess.run(["python3", str(HERE / "validate_plan.py")], cwd=ws,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=hook_env(ws))  # as run_process does
     assert r.returncode == 1 and "check must be" in r.stdout
 
 

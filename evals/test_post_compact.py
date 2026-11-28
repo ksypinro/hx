@@ -140,7 +140,8 @@ class CheckedTools:
 
 def grade(task_dir: Path, ws: Path) -> bool:
     r = subprocess.run(["bash", str(task_dir / "test.sh")], cwd=ws,
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       env=sandbox.safe_env(ws))  # as evals/run.py's grade: no harness secrets
     return r.returncode == 0
 
 

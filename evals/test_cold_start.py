@@ -11,7 +11,6 @@ import asyncio
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -23,6 +22,7 @@ from core.protocol import Turn, Usage, turn_index            # noqa: E402
 from core.replay import replay                              # noqa: E402
 from core.trace import Trace, digest, read                  # noqa: E402
 from evals.fake_model import call, says                     # noqa: E402
+from evals.run import grade                                # noqa: E402
 from workflows import loop                                  # noqa: E402
 from workflows.coder import BRIEF, INVARIANT                # noqa: E402
 from workflows.loop import LoopConfig, decide, replay_decisions, verify  # noqa: E402
@@ -108,7 +108,7 @@ def test_a_scripted_build_runs_plan_shifts_commits_and_replays():
     assert log.splitlines() == ["F3: the report", "F2: summarise entries", "F1: parse one line",
                                 "init: feature list", "start: the workspace as given"]
     assert "hx-trace: " in s.git("notes", "show", "HEAD")
-    assert subprocess.run(["bash", str(G6 / "test.sh")], cwd=w).returncode == 0   # the grader
+    assert grade(G6, w)                                       # the grader, as the Gym runs it
     # The second shift's brief carried the first shift's note.
     shift2 = read(root / f"{res['sessions'][2]}.jsonl")
     opening = shift2.text(shift2.of("session_start")[0]["task"])

@@ -42,7 +42,7 @@ python evals/test_subagent.py              # M7: fork, scope, report, cap, cance
 python evals/test_skill_activation.py      # M7: P/R >= 0.9 from the live eval's snapshot
 python evals/test_workflows.py             # M8: state, checks, the plan validator, git, brief
 python evals/test_cold_start.py            # M8: the loop end to end (scripted) + the live gate
-python evals/security/escape_suite.py      # 30 cases, both backends
+python evals/security/escape_suite.py      # 31 cases, both backends
 ```
 
 Never in that list: `test_error_recovery.py` and `test_post_compact.py`
