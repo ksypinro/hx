@@ -36,6 +36,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from core import egress
 from core.sandbox import kill_group, safe_env
 from core.tools import ToolResult
 from core.trace import digest
@@ -188,12 +189,25 @@ def hook_env(workspace: Path) -> dict[str, str]:
     return safe_env(workspace) | {"PYTHONHASHSEED": "0"}
 
 
-async def run_process(argv, payload: dict | None, cwd: Path, timeout: float):
+async def run_process(argv, payload: dict | None, cwd: Path, timeout: float,
+                      contain: dict | None = None):
     """(exit_code, stdout, stderr, error). The unit started, timed and killed
     is the PROCESS GROUP: killing only the hook left the harness waiting
-    30,037 ms on a pipe a grandchild still held (M6 walkthrough, Finding 6)."""
+    30,037 ms on a pipe a grandchild still held (M6 walkthrough, Finding 6).
+
+    M9: `contain` runs it inside core/egress's sandbox ({"kind", "read_extra"}).
+    A check runs the WORKSPACE's tests -- the attacker's tests/__init__.py
+    included -- so it gets the same boundary as a bash command."""
+    if contain is None:
+        return await _run_process(argv, payload, cwd, timeout, {})
+    with egress.contained(list(argv), Path(cwd), kind=contain.get("kind"),
+                          read_extra=contain.get("read_extra", ())) as (wrapped, extra):
+        return await _run_process(wrapped, payload, cwd, timeout, extra)
+
+
+async def _run_process(argv, payload, cwd, timeout, extra_env):
     proc = await asyncio.create_subprocess_exec(
-        *argv, cwd=str(cwd), env=hook_env(cwd), start_new_session=True,
+        *argv, cwd=str(cwd), env=hook_env(cwd) | extra_env, start_new_session=True,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE)
     data = json.dumps(payload).encode() if payload is not None else b""
@@ -225,8 +239,17 @@ async def call_hook(spec: HookSpec, payload: dict, ctx: HookCtx) -> HookResult:
         argv = fill(spec.check or spec.command, ctx.places)
         # Host only. On the docker backend a check would run in the container
         # with its extra directories mounted read-only; not wired at M6.
+        # M9: a CHECK executes the workspace, so it is contained; a COMMAND
+        # hook is operator code with the harness's own trust, and may need
+        # what a sandbox forbids (a notifier needs the network).
+        host_kind = getattr(ctx.sandbox, "egress", None)    # a check runs on the host,
+        if host_kind == "docker":                            # even beside a docker sandbox
+            host_kind = None                                 # -> the platform default
+        contain = ({"kind": host_kind,
+                    "read_extra": tuple(Path(v) for v in ctx.places.values())}
+                   if spec.check else None)
         code, out, err, error = await run_process(
-            argv, None if spec.check else payload, ctx.workspace, timeout)
+            argv, None if spec.check else payload, ctx.workspace, timeout, contain)
         if error:
             return HookResult(spec.name, error=error, ms=ms())
         if spec.check:                         # the exit status is the verdict

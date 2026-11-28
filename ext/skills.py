@@ -185,7 +185,8 @@ SYSTEM_NOTE = "You also have the skill tool."
 
 
 def extension(skills: list[Skill], *, workspace: Path | None = None, trace=None,
-              backend: str = "host", skills_root: Path | None = None) -> Extension:
+              backend: str = "host", skills_root: Path | None = None,
+              protect: tuple[str, ...] = ()) -> Extension:
     """The skills extension for one session. `workspace` and `trace` are only
     needed to RUN it; replay rebuilds the prefix without them (wrap=None)."""
     wrap = None
@@ -193,7 +194,7 @@ def extension(skills: list[Skill], *, workspace: Path | None = None, trace=None,
         roots = sorted({s.root.parent for s in skills})
         mounts = tuple((r, MOUNT) for r in roots[:1])     # one operator root
         box = Sandbox(workspace, backend=backend, read_extra=tuple(roots),
-                      ro_mounts=mounts)
+                      ro_mounts=mounts, protect=protect)   # M9: a script runs the tests
         wrap = lambda inner: SkillRunner(inner, skills, box, trace)   # noqa: E731
     return Extension(
         name="skills", specs=(SKILL_TOOL,),

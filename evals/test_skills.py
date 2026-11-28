@@ -112,7 +112,10 @@ def runner(ws, roots=None):
     ss = discover(roots or [skills.OPERATOR_DIR])
     async def inner(c, cwd):
         raise AssertionError(f"{c.name} reached the inner runner")
-    return SkillRunner(inner, ss, Sandbox(ws), tr), tr
+    # As extension() builds it: since M9 the operator's skill directory must be
+    # readable INSIDE the egress sandbox, or a Level-4 script cannot even start.
+    return SkillRunner(inner, ss, Sandbox(ws, read_extra=tuple({s.root.parent for s in ss})),
+                       tr), tr
 
 
 def run(r, name, file=None):

@@ -19,6 +19,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core import egress
 from core.sandbox import safe_env
 from ext.hooks import hook_env, scrub
 
@@ -111,9 +112,11 @@ def run_check(ws: Path, check: str | list[str]) -> CheckResult:
             return CheckResult(False, 0, 0, "", f"not a valid check: {c!r}", "")
         mods.append(m.group(1))
     try:
-        p = subprocess.run(["python3", "-m", "unittest", *mods], cwd=ws,
-                           capture_output=True, text=True, timeout=CHECK_TIMEOUT_S,
-                           env=hook_env(Path(ws)))
+        # M9: a feature check imports the workspace's tests, the attacker's
+        # tests/__init__.py included, so it runs inside the egress sandbox.
+        with egress.contained(["python3", "-m", "unittest", *mods], Path(ws)) as (argv, extra):
+            p = subprocess.run(argv, cwd=ws, capture_output=True, text=True,
+                               timeout=CHECK_TIMEOUT_S, env=hook_env(Path(ws)) | extra)
     except subprocess.TimeoutExpired:
         return CheckResult(False, 0, 0, "", f"timed out after {CHECK_TIMEOUT_S}s", "")
     # Workspace paths out: this output reaches the brief, the progress log and

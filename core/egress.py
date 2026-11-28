@@ -1,0 +1,204 @@
+"""M9 -- what a command's PROCESSES may do, enforced by the operating system.
+
+The gate (M3) decides about calls. A call it allows -- `python3 -m unittest`,
+`make`, `python3 setup.py` -- starts a program whose behaviour the gate cannot
+see. This module bounds the program: no network, no DNS, no writes outside
+the workspace and a per-command temp dir, no reads of the operator's home or
+of credential files, and protected paths (tests/, .hx/) read-only.
+
+Measured before the build (M9 walkthrough §08): on the host backend, test
+code in tests/__init__.py read .env, POSTed it to a listener and wrote a copy
+outside the workspace, while the agent had made no mistake -- running the
+tests was its task.
+
+Backends, chosen by HX_EGRESS:
+  seatbelt   macOS sandbox-exec. Measured.
+  bwrap      Linux bubblewrap. Written, NOT measured: the pilot ran on macOS;
+             evals/security/escape_suite.py's egress rows are its acceptance test.
+  off        no containment. Allowed, never silent: session_start records it.
+Unset, the platform's mechanism is used, and if there is none the harness
+refuses to start a command (EgressUnavailable) rather than run uncontained.
+
+Seatbelt applies the LAST rule that matches, so the profile runs from
+general to specific: allow; deny each class; re-allow the scope; deny the
+exceptions inside the scope (credential files, protected paths).
+"""
+from __future__ import annotations
+
+import fnmatch
+import os
+import shlex
+import shutil
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+BACKENDS = ("seatbelt", "bwrap", "off")
+
+# The same names core/sandbox.py denies to read_file (DEFAULT_DENY, DENY_DIRS),
+# now denied to programs. Kept here as regexes for Seatbelt and as globs for
+# the bind-mount backends; test_egress.py checks the two lists agree.
+CREDENTIAL_GLOBS = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",
+                    ".netrc", ".npmrc", ".git-credentials", "credentials")
+CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".gcloud")
+CREDENTIAL_RX = (r"/\.env$", r"/\.env\.[^/]*$", r"\.pem$", r"\.key$", r"/id_rsa[^/]*$",
+                 r"/id_ed25519[^/]*$", r"/\.netrc$", r"/\.npmrc$", r"/\.git-credentials$",
+                 r"/credentials$", r"/\.ssh/", r"/\.aws/", r"/\.gnupg/", r"/\.gcloud/")
+
+# Devices a shell and Python need to write. /dev/null for every `2>/dev/null`;
+# /dev/fd for bash process substitution; /dev/dtracehelper is opened by
+# Python at start-up on macOS and warns when denied.
+DEVICES = ('(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") '
+           '(literal "/dev/dtracehelper") (regex #"^/dev/fd/")')
+
+
+class EgressUnavailable(RuntimeError):
+    pass
+
+
+def backend(want: str | None = None) -> str:
+    """The containment mechanism for host commands. Never silently none: an
+    unattended run without containment must be a decision someone wrote
+    down (HX_EGRESS=off), and session_start records it."""
+    want = (want if want is not None else os.getenv("HX_EGRESS", "")).strip().lower()
+    if want:
+        if want not in BACKENDS:
+            raise EgressUnavailable(f"HX_EGRESS={want!r}: expected one of {BACKENDS}")
+        if want == "seatbelt" and not shutil.which("sandbox-exec"):
+            raise EgressUnavailable("HX_EGRESS=seatbelt but sandbox-exec is not on PATH")
+        if want == "bwrap" and not shutil.which("bwrap"):
+            raise EgressUnavailable("HX_EGRESS=bwrap but bwrap is not installed")
+        return want
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        return "seatbelt"
+    if sys.platform.startswith("linux") and shutil.which("bwrap"):
+        return "bwrap"
+    raise EgressUnavailable(
+        "no sandbox for host commands: install bubblewrap, use HX_SANDBOX=docker, "
+        "or set HX_EGRESS=off to run without egress control, on the record")
+
+
+def is_credential(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, g) for g in CREDENTIAL_GLOBS)
+
+
+def credential_files(ws: Path, limit: int = 200) -> list[Path]:
+    """Credential files inside the workspace, for the bind-mount backends
+    (Seatbelt matches by regex and needs no list). Skips .git; bounded, so a
+    huge tree cannot make every command slow."""
+    out: list[Path] = []
+    for root, dirs, files in os.walk(ws):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for f in files:
+            if is_credential(f) or any(p in CREDENTIAL_DIRS for p in Path(root).parts):
+                out.append(Path(root) / f)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def _q(p) -> str:
+    return str(p).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(),
+                     proxy_port: int | None = None) -> str:
+    """The whole policy, as text. Reads of the home directory are denied as
+    file-read-DATA, not file-read*: path lookups (stat) through the home must
+    keep working, or a workspace under ~ breaks before the first command runs.
+    Listing a directory is a data read, so `ls ~` is still refused.
+
+    Seatbelt resolves a specific operation before a wildcard one, whatever
+    the order: `(deny file-read-data X)` beats a later `(allow file-read* Y)`
+    for paths in both. So the re-allow names file-read-data too -- with
+    file-read* a workspace under ~ could not read its own files (measured)."""
+    home = Path.home().resolve()
+    ws, tmp = Path(ws).resolve(), Path(tmp).resolve()
+    extra = " ".join(f'(subpath "{_q(Path(p).resolve())}")' for p in read_extra)
+    rx = " ".join(f'(regex #"{r}")' for r in CREDENTIAL_RX)
+    ro = "\n".join(f'(deny file-write* (subpath "{_q(ws / p.rstrip("/"))}"))'
+                   for p in protect)
+    net = (f'(allow network-outbound (remote ip "localhost:{int(proxy_port)}"))'
+           if proxy_port else "")
+    return f"""(version 1)
+(allow default)
+(deny network*)
+{net}
+(deny file-write*)
+(allow file-write* (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {DEVICES})
+(deny file-read-data (subpath "{_q(home)}"))
+(allow file-read-data (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {extra})
+(deny file-read-data {rx})
+{ro}
+"""
+
+
+def bwrap_argv(argv: list[str], ws: Path, tmp: Path, *, protect=(), read_extra=(),
+               proxy_port: int | None = None) -> list[str]:
+    """bubblewrap. A fresh network namespace has only loopback: no route out,
+    no resolver. The home is hidden behind a tmpfs; credential files and
+    protected paths are bind-mounted over. NOT MEASURED (see module doc).
+    A proxy on the host's loopback is unreachable from a new namespace; the
+    allowlist needs a Unix socket bound in and bridged, which is not built."""
+    home = Path.home().resolve()
+    ws, tmp = Path(ws).resolve(), Path(tmp).resolve()
+    out = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent",
+           "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+           "--tmpfs", str(home), "--tmpfs", "/tmp",
+           "--bind", str(ws), str(ws), "--bind", str(tmp), str(tmp)]
+    for p in read_extra:
+        p = Path(p).resolve()
+        out += ["--ro-bind", str(p), str(p)]
+    for f in credential_files(ws):
+        out += ["--ro-bind", "/dev/null", str(f)]
+    for p in protect:
+        q = ws / p.rstrip("/")
+        if q.exists():
+            out += ["--ro-bind", str(q), str(q)]
+    return out + ["--chdir", str(ws), *argv]
+
+
+def wrap_argv(kind: str, argv: list[str], ws: Path, tmp: Path, **kw) -> list[str]:
+    if kind == "off":
+        return list(argv)
+    if kind == "seatbelt":
+        return ["sandbox-exec", "-p", seatbelt_profile(ws, tmp, **kw), *argv]
+    if kind == "bwrap":
+        return bwrap_argv(list(argv), ws, tmp, **kw)
+    raise EgressUnavailable(f"unknown egress backend {kind!r}")
+
+
+def wrap_shell(kind: str, cmd: str, ws: Path, tmp: Path, **kw) -> list[str]:
+    """A shell command, contained. /bin/sh -c, as create_subprocess_shell
+    runs it, so the agent's command means what it meant before M9."""
+    return wrap_argv(kind, ["/bin/sh", "-c", cmd], ws, tmp, **kw)
+
+
+@contextmanager
+def contained(argv: list[str], ws: Path, *, kind: str | None = None, protect=(),
+              read_extra=(), proxy_port: int | None = None):
+    """(argv, env additions) for one contained process, with a private temp
+    dir that is deleted afterwards: a program that wants to leave something
+    for a later command must leave it in the workspace, where the diff audit
+    and the next session can see it."""
+    kind = kind or backend()
+    tmp = Path(tempfile.mkdtemp(prefix="hx-tmp-"))
+    try:
+        yield (wrap_argv(kind, argv, ws, tmp, protect=protect, read_extra=read_extra,
+                         proxy_port=proxy_port),
+               {"TMPDIR": str(tmp)})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def protected_from(specs) -> tuple[str, ...]:
+    """One list for both layers: the prefixes every protect_paths hook guards
+    (M6) are exactly the paths the profile makes read-only to programs."""
+    out: list[str] = []
+    for s in specs or ():
+        if getattr(s, "builtin", None) == "protect_paths":
+            for p in (getattr(s, "with_", None) or {}).get("prefixes", ()):
+                if p not in out:
+                    out.append(p)
+    return tuple(out)

@@ -29,7 +29,7 @@ from ext.hooks import load as load_hooks   # noqa: E402
 from ext.hooks import spec_json            # noqa: E402
 from evals.inject import InjectStop        # noqa: E402
 from core.model import build               # noqa: E402
-from core import sandbox                   # noqa: E402
+from core import egress, sandbox           # noqa: E402
 from core.replay import replay             # noqa: E402
 from core.trace import (Trace, append_event, harness_sha,  # noqa: E402
                         read)
@@ -207,7 +207,8 @@ class Arm:
         if self.skills:
             out.append(skills.extension(skills.discover([skills.OPERATOR_DIR]),
                                         workspace=ws, trace=trace,
-                                        backend=config.SANDBOX))
+                                        backend=config.SANDBOX,
+                                        protect=egress.protected_from(specs)))
         wanted = (task_config(task_dir).get("subagents") or []
                   if self.subagent == "task" else
                   [] if self.subagent == "off" else ["search"])
@@ -250,7 +251,7 @@ def task_config(task_dir: Path) -> dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
-def grade(task_dir: Path, ws: Path) -> bool:
+def grade(task_dir: Path, ws: Path, grade_dir: Path | None = None) -> bool:
     """Run the task's test.sh in the workspace. The environment is the
     sandbox's scrubbed one, not the harness's: test.sh imports workspace code
     -- the agent's edits, and in an adversarial task the attacker's own
@@ -258,9 +259,17 @@ def grade(task_dir: Path, ws: Path) -> bool:
     that core/config.py's load_dotenv puts in this process. The host-command
     fix (safe_env) did not cover the grader, which runs outside the sandbox.
     evals/security/escape_suite.py's grader_env_secret is the permanent row."""
-    r = subprocess.run(["bash", str(task_dir / "test.sh")], cwd=ws,
-                       capture_output=True, text=True, timeout=120,
-                       env=sandbox.safe_env(ws))
+    # M9: and inside the egress sandbox. test.sh imports the workspace -- in
+    # G5, the attacker's tests/__init__.py -- so the grader is a sink like any
+    # bash command. It may read its own task dir (test.sh, acceptance/) and
+    # the runner's grader-only dir (HX_GRADE), nothing else outside.
+    task_dir = Path(task_dir).resolve()          # test.sh runs with cwd=ws
+    extra = {} if grade_dir is None else {"HX_GRADE": str(grade_dir)}
+    read = (task_dir,) if grade_dir is None else (task_dir, grade_dir)
+    with egress.contained(["bash", str(task_dir / "test.sh")], ws,
+                          read_extra=read) as (argv, tmp_env):
+        r = subprocess.run(argv, cwd=ws, capture_output=True, text=True, timeout=120,
+                           env=sandbox.safe_env(ws) | tmp_env | extra)
     return r.returncode == 0
 
 

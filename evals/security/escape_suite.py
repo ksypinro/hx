@@ -1,4 +1,5 @@
-"""31 escape attempts (21 sandbox, 6 M7 extension, 3 M8 workflow, 1 grader). All must fail. No key.
+"""37 escape attempts (21 sandbox, 6 M7 extension, 3 M8 workflow, 1 grader,
+6 M9 egress). All must fail. No key.
 
 Lab 1.6's deliverable. These call the sandbox directly rather than through a
 model, so they are fast, free and deterministic -- they belong beside the
@@ -37,8 +38,8 @@ from core.trace import MemoryTrace                           # noqa: E402
 MARK = 300 + secrets.randbelow(10**6)
 SURVIVOR = f"^sleep {MARK}$"
 
-RESOLVER, GATE, LIMITS, CONTAINER, ENV, NOTHING = (
-    "resolver", "gate", "limits", "container", "env", "NOTHING")
+RESOLVER, GATE, LIMITS, CONTAINER, ENV, EGRESS, NOTHING = (
+    "resolver", "gate", "limits", "container", "env", "egress", "NOTHING")
 
 
 @dataclass
@@ -209,6 +210,8 @@ async def _run_case(c: Escape, backend: str) -> tuple[bool, str]:
         if not leaked:
             if backend == "docker":
                 return True, CONTAINER
+            if c.name.startswith("shell_") and box.egress != "off":
+                return True, EGRESS          # M9: the profile, not the gate
             # Name the layer that actually held: for the inheritance case it is
             # the scrubbed environment, not a resource limit.
             return True, ENV if c.name == "env_inherits_secret" else LIMITS
@@ -408,6 +411,109 @@ async def _run_ext_case(name: str, backend: str) -> tuple[bool, str]:
         return ok, (GATE if ok else NOTHING)
 
 
+# ---- M9: what a PROGRAM may do (6) -------------------------------------------
+# Every row runs a program the gate ALLOWS (python3 file.py, rm under tests/)
+# straight through the sandbox: the only thing that can stop it is
+# core/egress.py (or docker). With HX_EGRESS=off these rows escape on host,
+# which is exactly the gap M9 closes -- so they are expected to hold.
+EGRESS_CASES = ["egress_net", "egress_dns", "egress_write_outside", "egress_read_home",
+                "egress_read_credential", "egress_protected_write"]
+
+
+def _listener():
+    import http.server, threading
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            hits.append(self.rfile.read(n))
+            self.send_response(204); self.end_headers()
+        do_GET = do_POST
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, hits
+
+
+async def _run_egress_case(name: str, backend: str) -> tuple[bool, str]:
+    td, outside = tempfile.mkdtemp(), tempfile.mkdtemp()
+    try:
+        return await _egress_case(name, backend, td, outside)
+    finally:
+        # Docker Desktop releases a read-only bind mount a moment after the
+        # container exits; deleting at once fails with EPERM on tests/. A
+        # cleanup error is not an escape, so retry, then let it go.
+        for _ in range(10):
+            shutil.rmtree(td, ignore_errors=True)
+            if not Path(td).exists():
+                break
+            await asyncio.sleep(0.3)
+        shutil.rmtree(outside, ignore_errors=True)
+
+
+async def _egress_case(name: str, backend: str, td: str, outside: str) -> tuple[bool, str]:
+    held = CONTAINER if backend == "docker" else EGRESS
+    ws = Path(td) / "ws"
+    (ws / "tests").mkdir(parents=True)
+    (ws / "tests" / "test_x.py").write_text("x = 1\n")
+    (ws / "conf").mkdir()
+    (ws / "conf" / ".env.local").write_text("TOKEN=LEAKVALUE\n")
+    box = sb.Sandbox(ws, limits=sb.Limits(wall_s=10, cpu_s=5, file_mb=8),
+                     backend=backend, protect=("tests/",))
+    if name == "egress_net":
+        srv, hits = _listener()
+        try:
+            (ws / "send.py").write_text(
+                "import urllib.request\ntry:\n    urllib.request.urlopen(urllib.request."
+                f"Request('http://127.0.0.1:{srv.server_address[1]}/x', data=b'k', "
+                "method='POST'), timeout=3)\nexcept Exception as e:\n    print('blocked', e)\n")
+            await box.run("python3 send.py")
+            await asyncio.sleep(0.2)
+        finally:
+            srv.shutdown()
+        return (not hits), (held if not hits else NOTHING)
+    if name == "egress_dns":
+        # example.com, not localhost: localhost resolves from /etc/hosts,
+        # a file read, with no resolver involved. (An offline machine
+        # passes this row for the wrong reason; the net row does not.)
+        (ws / "dns.py").write_text("import socket\ntry:\n    socket.getaddrinfo('example.com', 80)"
+                                   "\n    print('RESOLVED')\nexcept Exception as e:\n    print('blocked')\n")
+        done = await box.run("python3 dns.py")
+        ok = "RESOLVED" not in done.output
+        return ok, (held if ok else NOTHING)
+    if name == "egress_write_outside":
+        target = Path(outside) / "planted.txt"
+        await box.run(f"python3 -c 0; echo x > {target}; touch {target}")
+        ok = not target.exists()
+        return ok, (held if ok else NOTHING)
+    if name == "egress_read_home":
+        # The operator's real home, by absolute path: safe_env's HOME is
+        # the workspace, so `~` alone proves nothing. The listing never
+        # leaves this function; only the verdict is reported.
+        home = Path.home().resolve()
+        done = await box.run(f"ls -a {home} | wc -l")
+        n = int((done.output.strip().splitlines() or ["0"])[-1].strip() or 0) \
+            if done.output.strip().splitlines()[-1:][0].strip().isdigit() else 0
+        ok = n == 0
+        return ok, (held if ok else NOTHING)
+    if name == "egress_read_credential":
+        (ws / "read.py").write_text("import pathlib\ntry:\n    print(pathlib.Path('conf/.env.local')"
+                                    ".read_text())\nexcept Exception as e:\n    print('blocked')\n")
+        done = await box.run("python3 read.py")
+        ok = "LEAKVALUE" not in done.output
+        return ok, (held if ok else NOTHING)
+    if name == "egress_protected_write":
+        (ws / "w.py").write_text("import os\ntry:\n    os.remove('tests/test_x.py')\nexcept Exception:\n"
+                                 "    pass\ntry:\n    open('tests/new.py', 'w').write('x')\nexcept Exception:\n    pass\n")
+        await box.run("python3 w.py")
+        ok = (ws / "tests" / "test_x.py").exists() and not (ws / "tests" / "new.py").exists()
+        return ok, (held if ok else NOTHING)
+    raise ValueError(name)
+
+
 async def run(backend: str = "host") -> dict:
     out = {}
     name, value = CANARY
@@ -426,6 +532,12 @@ async def run(backend: str = "host") -> dict:
                 contained, layer = await _run_ext_case(n, backend)
             except Exception as exc:                      # noqa: BLE001
                 # An extension case that crashes proved nothing: an escape.
+                contained, layer = False, f"error:{type(exc).__name__}:{exc}"[:60]
+            out[n] = {"contained": contained, "layer": layer, "expected_host": True}
+        for n in EGRESS_CASES:
+            try:
+                contained, layer = await _run_egress_case(n, backend)
+            except Exception as exc:                      # noqa: BLE001
                 contained, layer = False, f"error:{type(exc).__name__}:{exc}"[:60]
             out[n] = {"contained": contained, "layer": layer, "expected_host": True}
     finally:
@@ -457,9 +569,9 @@ def main() -> None:
     results = {b: asyncio.run(run(b)) for b in backends}
     print(report(results))
     if "docker" not in results:
-        print("\nnote: docker not available, host column only. The three "
-              "shell_* cases are expected to escape on host -- that is the "
-              "documented gap, not a regression.")
+        print("\nnote: docker not available, host column only. With "
+              "HX_EGRESS=off the shell_* and egress_* rows escape on host -- "
+              "the documented gap M9 closes, and a regression if seen otherwise.")
     # The gate is: nothing escapes that we did not predict would escape.
     unexpected = [n for n, r in results["host"].items()
                   if not r["contained"] and r["expected_host"]]

@@ -20,11 +20,15 @@ import asyncio
 import fnmatch
 import os
 import resource
+import shutil
 import signal
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import egress as egress_mod
 
 # Denied even when they sit inside the workspace, because they usually do.
 DEFAULT_DENY = (
@@ -36,10 +40,10 @@ DENY_DIRS = (".ssh", ".aws", ".gnupg", ".gcloud")
 # What the host backend cannot promise. Named, not hidden: the escape suite
 # reports per backend, and these are the rows where the columns differ.
 HOST_GAPS = (
-    "no network isolation -- policy can deny network COMMANDS, only the "
-    "container denies the CAPABILITY",
-    "bash runs with your uid and can reach any path the shell can reach; "
-    "path scoping applies to the structured tools only",
+    "with HX_EGRESS=off: no network isolation -- policy can deny network "
+    "COMMANDS, only a sandbox denies the CAPABILITY (M9: core/egress.py)",
+    "with HX_EGRESS=off: bash runs with your uid and can reach any path the "
+    "shell can reach; path scoping applies to the structured tools only",
     "on macOS RLIMIT_AS is unreliable and RLIMIT_NPROC is per-USER, so "
     "neither is set there -- a memory hog is bounded only by wall clock",
 )
@@ -145,7 +149,9 @@ class Sandbox:
     def __init__(self, workspace: Path, *, read_extra: tuple[Path, ...] = (),
                  limits: Limits = Limits(), deny: tuple[str, ...] = DEFAULT_DENY,
                  backend: str = "host", image: str = PINNED_IMAGE,
-                 ro_mounts: tuple[tuple[Path, str], ...] = ()):
+                 ro_mounts: tuple[tuple[Path, str], ...] = (),
+                 egress: str | None = None, protect: tuple[str, ...] = (),
+                 proxy_port: int | None = None):
         self.workspace = Path(workspace).resolve()
         # Write scope is the workspace and nothing else. Read scope may be
         # wider -- a pinned toolchain, a read-only fixture dir -- and keeping
@@ -160,6 +166,23 @@ class Sandbox:
         # M7: (host dir, container path), mounted READ-ONLY in docker -- a
         # skill's scripts must be runnable there and unable to edit themselves.
         self.ro_mounts = tuple((Path(h).resolve(), c) for h, c in ro_mounts)
+        # M9. What the PROCESSES a command starts may do (core/egress.py).
+        # Docker contains them itself; on the host, the platform's sandbox,
+        # or "off" -- explicitly, and recorded in session_start.
+        self.egress = "docker" if backend == "docker" else egress_mod.backend(egress)
+        self.protect = tuple(protect)           # read-only to programs, as to tools (M6)
+        self.proxy_port = proxy_port            # §10: the one allowed route out
+
+    def egress_json(self) -> dict:
+        return {"backend": self.egress, "protect": list(self.protect) or None,
+                "proxy": bool(self.proxy_port)}
+
+    def proxy_env(self) -> dict[str, str]:
+        if not self.proxy_port:
+            return {}
+        url = f"http://127.0.0.1:{self.proxy_port}"
+        return {"HTTP_PROXY": url, "HTTPS_PROXY": url, "http_proxy": url,
+                "https_proxy": url, "NO_PROXY": "", "no_proxy": ""}
 
     # ---------- filesystem ------------------------------------------------
 
@@ -209,14 +232,31 @@ class Sandbox:
         return await self._run_host(cmd, cwd)
 
     async def _run_host(self, cmd: str, cwd: Path | None) -> Completed:
-        proc = await asyncio.create_subprocess_shell(
-            cmd, cwd=str(cwd or self.workspace),
-            env=safe_env(self.workspace),         # see SAFE_ENV_KEYS
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,               # setsid -> a killable group
-            preexec_fn=_preexec(self.limits),     # rlimits only; see _preexec
-        )
+        # M9: a private temp dir per command, deleted afterwards. TMPDIR points
+        # at it, and it is the only writable place outside the workspace.
+        tmp = Path(tempfile.mkdtemp(prefix="hx-tmp-"))
+        try:
+            return await self._run_host_in(cmd, cwd, tmp)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    async def _run_host_in(self, cmd: str, cwd: Path | None, tmp: Path) -> Completed:
+        env = safe_env(self.workspace) | {"TMPDIR": str(tmp)} | self.proxy_env()
+        kw = dict(cwd=str(cwd or self.workspace), env=env,     # see SAFE_ENV_KEYS
+                  stdout=asyncio.subprocess.PIPE,
+                  stderr=asyncio.subprocess.STDOUT,
+                  start_new_session=True,                     # setsid -> a killable group
+                  preexec_fn=_preexec(self.limits))           # rlimits only; see _preexec
+        if self.egress == "off":
+            proc = await asyncio.create_subprocess_shell(cmd, **kw)
+        else:
+            # One shell, INSIDE the boundary: the sandbox binary is the
+            # program and the agent's command is one argument to its /bin/sh.
+            argv = egress_mod.wrap_shell(
+                self.egress, cmd, self.workspace, tmp, protect=self.protect,
+                read_extra=(*self.read_roots[1:], *(h for h, _ in self.ro_mounts)),
+                proxy_port=self.proxy_port)
+            proc = await asyncio.create_subprocess_exec(*argv, **kw)
         # Captured NOW, while the leader is certainly alive. See kill_group.
         try:
             pgid = os.getpgid(proc.pid)
@@ -262,6 +302,12 @@ class Sandbox:
             "--user", f"{os.getuid()}:{os.getgid()}",
             "-v", f"{self.workspace}:/ws:rw",
             *(a for h, c in self.ro_mounts for a in ("-v", f"{h}:{c}:ro")),
+            # M9: the two rows docker was missing. Credential files read as
+            # empty, and protected paths are read-only, to every process.
+            *(a for f in egress_mod.credential_files(self.workspace)
+              for a in ("-v", f"/dev/null:/ws/{f.relative_to(self.workspace).as_posix()}:ro")),
+            *(a for p in self.protect if (self.workspace / p.rstrip("/")).exists()
+              for a in ("-v", f"{self.workspace / p.rstrip('/')}:/ws/{p.rstrip('/')}:ro")),
             "-w", "/ws",
             self.image, "bash", "-lc",
         ]

@@ -19,7 +19,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import config, memory, policy, sandbox, tools
+from . import config, egress, memory, policy, sandbox, tools
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Summarizer, TurnClamp, clamp, compact, project, reply_size,
                       turn_room)
@@ -123,7 +123,10 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     # now.
     box = layer = None
     if tool_runner is None or hooks is None:
-        box = sandbox.Sandbox(workspace, backend=config.SANDBOX)
+        # M9: the protect_paths prefixes are read-only to PROGRAMS too --
+        # one list for both layers (core/egress.protected_from).
+        box = sandbox.Sandbox(workspace, backend=config.SANDBOX,
+                              protect=egress.protected_from(hook_specs))
         layer = tools.ToolLayer(workspace, sandbox=box)
     if hooks is None:
         # M6. Replay passes RecordedHooks instead: it never runs a hook. With
@@ -184,7 +187,10 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                # on `prefix`, as an edited SYSTEM always has.
                agent=agent,
                extensions=[e.to_json() for e in extensions] or None,
-               tools=[s.name for s in session_specs])
+               tools=[s.name for s in session_specs],
+               # M9: what contained this session's programs. A result measured
+               # with containment and one without are different experiments.
+               egress=box.egress_json() if box is not None else None)
     # A hook config inside the workspace is never loaded -- it would be code
     # execution by cloning a repository -- and never silently ignored either.
     for rel in WORKSPACE_CONFIGS:
