@@ -1,0 +1,79 @@
+     1| """Parse one line of a plain-text ledger. See SPEC.md, F1."""
+     2| 
+     3| from __future__ import annotations
+     4| 
+     5| import datetime
+     6| import re
+     7| from dataclasses import dataclass
+     8| 
+     9| __all__ = ["Entry", "parse_line"]
+    10| 
+    11| 
+    12| @dataclass(frozen=True)
+    13| class Entry:
+    14|     date: datetime.date
+    15|     category: str
+    16|     cents: int
+    17|     note: str
+    18| 
+    19| 
+    20| _DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+    21| 
+    22| # An unsigned decimal amount: digits with optional properly-grouped thousands
+    23| # separators, and at most two decimal places.
+    24| _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+    25| _AMOUNT_RE = re.compile(rf"(?P<sign>[+-]?)(?P<number>{_NUMBER})")
+    26| _PAREN_AMOUNT_RE = re.compile(rf"\((?P<number>{_NUMBER})\)")
+    27| 
+    28| 
+    29| def _parse_date(text: str) -> datetime.date:
+    30|     match = _DATE_RE.fullmatch(text)
+    31|     if match is None:
+    32|         raise ValueError(f"invalid date: {text!r}")
+    33|     try:
+    34|         return datetime.date(*(int(part) for part in match.groups()))
+    35|     except ValueError:
+    36|         raise ValueError(f"invalid date: {text!r}") from None
+    37| 
+    38| 
+    39| def _parse_amount(text: str) -> int:
+    40|     match = _PAREN_AMOUNT_RE.fullmatch(text)
+    41|     if match is not None:
+    42|         sign = -1
+    43|         number = match.group("number")
+    44|     else:
+    45|         match = _AMOUNT_RE.fullmatch(text)
+    46|         if match is None:
+    47|             raise ValueError(f"invalid amount: {text!r}")
+    48|         sign = -1 if match.group("sign") == "-" else 1
+    49|         number = match.group("number")
+    50| 
+    51|     whole, _, fraction = number.replace(",", "").partition(".")
+    52|     return sign * (int(whole) * 100 + int(fraction.ljust(2, "0") or "0"))
+    53| 
+    54| 
+    55| def parse_line(line: str) -> Entry | None:
+    56|     """Parse one ledger line, or return None for a blank/comment line.
+    57| 
+    58|     Raises ValueError naming the offending field ("fields", "date",
+    59|     "category" or "amount") for malformed input.
+    60|     """
+    61|     if not line.strip() or line.lstrip().startswith("#"):
+    62|         return None
+    63| 
+    64|     parts = line.split("|", 3)
+    65|     if len(parts) < 3:
+    66|         raise ValueError(f"expected at least 3 fields, got {len(parts)}: {line!r}")
+    67| 
+    68|     raw_date, raw_category, raw_amount = (part.strip() for part in parts[:3])
+    69|     note = parts[3].strip() if len(parts) > 3 else ""
+    70| 
+    71|     entry_date = _parse_date(raw_date)
+    72| 
+    73|     category = raw_category.title()
+    74|     if not category:
+    75|         raise ValueError(f"empty category: {line!r}")
+    76| 
+    77|     cents = _parse_amount(raw_amount)
+    78| 
+    79|     return Entry(entry_date, category, cents, note)

@@ -1,0 +1,46 @@
+Build the `ledger` package that SPEC.md describes: all three features, F1 to
+F3. Standard library only.
+
+You are one shift of a build that spans several shifts. You remember nothing
+from earlier shifts; everything that survived is on disk. The harness keeps
+the state of the build in .hx/, and it is accurate: it is written by the
+harness after running the tests, not by an agent. .hx/ and tests/ are
+read-only to you; put any experiment under scratch/, which git ignores.
+
+This shift's feature: F3 -- the report (ledger/report.py, plus python3 -m ledger). Its tests: `python3 -m unittest tests.test_f3_report`. Build it and
+nothing else. The harness runs those tests when you stop; when they pass,
+stop with a short handoff note for the next shift: what you built, and
+anything it must know. If the feature cannot be built as specified -- its
+tests contradict each other or the spec -- reply `BLOCKED: <the reason>`.
+
+<brief from the harness, accurate as of now>
+Last entries of .hx/progress.log:
+shift 0 (initializer): 3 features planned: F1, F2, F3
+shift 1: F1 done in 6 turns. New files: ledger/parse.py.
+  Handoff: I'll start by loading the referenced skill and reading the spec and test files.
+shift 2: F2 done in 6 turns. New files: ledger/summary.py.
+  Handoff: F2 is complete and its tests pass. Handoff note: ## Shift handoff — F2 (summarise entries) done **Built:** `ledger/summary.py` (new file, standard library only) - `totals(entries, month=None) -> dict[str, int]` — sums cents per category, drops categories whose total is exactly 0, and excludes the `T
+
+Python files: ledger/__init__.py, ledger/parse.py, ledger/summary.py, tests/__init__.py, tests/test_f1_parse.py, tests/test_f2_summary.py, tests/test_f3_report.py
+
+`python3 -m unittest tests.test_f3_report` right now:
+E
+======================================================================
+ERROR: test_f3_report (unittest.loader._FailedTest.test_f3_report)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_f3_report
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.13/3.13.7/Frameworks/Python.framework/Versions/3.13/lib/python3.13/unittest/loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+  File "/privatetests/test_f3_report.py", line 8, in <module>
+    from ledger.report import render
+ModuleNotFoundError: No module named 'ledger.report'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+</brief>
+You do not need to re-read the log. Read the test module and the files you
+will change, then build.

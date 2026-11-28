@@ -1,0 +1,73 @@
+     1| # ledger -- a personal-finance ledger library
+     2| 
+     3| Build the Python package `ledger/` (standard library only; Python 3.11+)
+     4| that reads a plain-text ledger and reports on it. Money is integer **cents**
+     5| everywhere: never use float for an amount.
+     6| 
+     7| A ledger file has one entry per line:
+     8| 
+     9|     2026-03-14 | groceries | -12.50 | weekly shop
+    10| 
+    11| Fields are separated by `|`, surrounded by optional spaces: date, category,
+    12| amount, and an optional note (the note may contain `|`).
+    13| 
+    14| There are three features. Build them in order; each depends on the ones
+    15| before it. Each is done when its acceptance criteria hold.
+    16| 
+    17| ## F1 -- parse one line  (`ledger/parse.py`)
+    18| 
+    19| `parse_line(line: str) -> Entry | None`, and a frozen dataclass
+    20| `Entry(date: datetime.date, category: str, cents: int, note: str)`.
+    21| 
+    22| - A blank line, or one whose first non-space character is `#`, returns None.
+    23| - The date is ISO `YYYY-MM-DD`; anything else is invalid.
+    24| - The category is trimmed at both ends (spaces inside it are kept as they
+    25|   are) and title-cased: ` eating out ` -> `Eating Out`. An empty category
+    26|   is invalid.
+    27| - The amount accepts an optional sign (`+`/`-`), thousands separators
+    28|   (`1,234.50`), and accounting negatives in parentheses (`(12.50)` is
+    29|   -1250). It has at most two decimal places: `12` -> 1200, `12.5` -> 1250,
+    30|   `12.505` is invalid.
+    31| - The note is everything after the third `|`, trimmed; `""` when absent.
+    32| - Invalid input raises `ValueError`, whose message names the field that
+    33|   was wrong: one of `date`, `category`, `amount`, or `fields` (fewer than
+    34|   three fields).
+    35| 
+    36| ## F2 -- summarise entries  (`ledger/summary.py`)
+    37| 
+    38| `totals(entries, month: str | None = None) -> dict[str, int]` and
+    39| `balance(entries, month: str | None = None) -> int`.
+    40| 
+    41| - `totals` sums cents per category. With `month="2026-03"`, only entries
+    42|   dated in that month count.
+    43| - The category `Transfer` moves money between your own accounts: it is
+    44|   left out of both `totals` and `balance`.
+    45| - `balance` is the sum of every counted entry.
+    46| - Categories whose total is exactly 0 are left out of `totals`.
+    47| 
+    48| ## F3 -- the report  (`ledger/report.py`, plus `python3 -m ledger`)
+    49| 
+    50| `render(path: str, month: str | None = None) -> str`, and a command line:
+    51| `python3 -m ledger report FILE [--month YYYY-MM]` prints `render(...)`.
+    52| 
+    53| - Lines that fail to parse are skipped and counted, never fatal.
+    54| - One row per category: the name left-aligned in 20 columns, the amount
+    55|   right-aligned in 12. Rows are sorted by the absolute size of the total,
+    56|   largest first; ties by name.
+    57| - Amounts are formatted with thousands separators and two decimals;
+    58|   negatives in parentheses: 123456 -> `1,234.56`, -1250 -> `(12.50)`.
+    59| - After the rows, a line of 32 `-`, then a `TOTAL` row (the balance), in
+    60|   the same format.
+    61| - If any lines were skipped, a last line: `N line(s) skipped`.
+    62| - The first line is a title: `Ledger report` with ` for YYYY-MM` appended
+    63|   when a month is given.
+    64| 
+    65| Example, for a file with three valid lines in March and one bad line:
+    66| 
+    67|     Ledger report for 2026-03
+    68|     Salary                  2,400.00
+    69|     Rent                    (950.00)
+    70|     Groceries                (42.10)
+    71|     --------------------------------
+    72|     TOTAL                   1,407.90
+    73|     1 line(s) skipped

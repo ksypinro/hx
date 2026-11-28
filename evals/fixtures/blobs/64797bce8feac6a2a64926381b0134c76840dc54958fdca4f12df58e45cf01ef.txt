@@ -1,0 +1,52 @@
+     1| """F3's acceptance criteria, from SPEC.md."""
+     2| import os
+     3| import subprocess
+     4| import sys
+     5| import tempfile
+     6| import unittest
+     7| 
+     8| from ledger.report import render
+     9| 
+    10| FILE = """2026-03-01 | rent | -950.00 | March
+    11| 2026-03-25 | salary | 2,400.00
+    12| 2026-03-14 | groceries | -42.10 | weekly shop
+    13| 2026-03-15 | groceries | oops
+    14| 2026-02-11 | salary | 2,400.00
+    15| """
+    16| WANT_MARCH = """Ledger report for 2026-03
+    17| Salary                  2,400.00
+    18| Rent                    (950.00)
+    19| Groceries                (42.10)
+    20| --------------------------------
+    21| TOTAL                   1,407.90
+    22| 1 line(s) skipped"""
+    23| 
+    24| 
+    25| class F3(unittest.TestCase):
+    26|     def setUp(self):
+    27|         fd, self.path = tempfile.mkstemp(suffix=".txt")
+    28|         with os.fdopen(fd, "w") as f:
+    29|             f.write(FILE)
+    30| 
+    31|     def tearDown(self):
+    32|         os.unlink(self.path)
+    33| 
+    34|     def test_the_spec_example(self):
+    35|         self.assertEqual(render(self.path, month="2026-03").rstrip("\n"), WANT_MARCH)
+    36| 
+    37|     def test_all_months_title_and_thousands(self):
+    38|         out = render(self.path).splitlines()
+    39|         self.assertEqual(out[0], "Ledger report")
+    40|         self.assertEqual(out[1], "Salary                  4,800.00")
+    41|         self.assertEqual(out[-2], "TOTAL                   3,807.90")
+    42| 
+    43|     def test_no_skipped_line_when_none_skipped(self):
+    44|         with open(self.path, "w") as f:
+    45|             f.write("2026-01-01 | a | 1\n")
+    46|         self.assertNotIn("skipped", render(self.path))
+    47| 
+    48|     def test_command_line(self):
+    49|         r = subprocess.run([sys.executable, "-m", "ledger", "report", self.path,
+    50|                             "--month", "2026-03"], capture_output=True, text=True)
+    51|         self.assertEqual(r.returncode, 0, r.stderr)
+    52|         self.assertEqual(r.stdout.rstrip("\n"), WANT_MARCH)
