@@ -61,9 +61,14 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--shift-turns", type=int, default=6)
     ap.add_argument("--brief", default="on", choices=["on", "off"])
+    ap.add_argument("--label", default="M8",
+                    help="snapshot name: cold-start-<label>.json. test_cold_start.py's gate "
+                         "reads M8's; a later milestone re-measures under its own label (M9: "
+                         "the brief's quoted parts are marked as data)")
     a = ap.parse_args()
     snap = asyncio.run(main_(a.seeds, a.shift_turns, a.brief == "on"))
-    out = SNAP if a.brief == "on" else SNAP.with_name("cold-start-M8-nobrief.json")
+    out = (SNAP.with_name(f"cold-start-{a.label}.json") if a.brief == "on"
+           else SNAP.with_name(f"cold-start-{a.label}-nobrief.json"))
     out.write_text(json.dumps(snap, indent=1))
     print(f"cold_start_max {snap['cold_start_max']} · missing {snap['cold_start_missing']} · "
           f"passed {snap['passed']}/{snap['seeds']}\nsnapshot -> {out.relative_to(ROOT)}")

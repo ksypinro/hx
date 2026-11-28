@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M8 — autonomy across context windows.**
+**Currently at: M9 — security hardening.**
 Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
 [`M1`](../walkThrough/m1-replayable-traces.html) ·
 [`M2`](../walkThrough/m2-tool-layer.html) ·
@@ -12,7 +12,8 @@ Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
 [`M5`](../walkThrough/m5-compaction.html) ·
 [`M6`](../walkThrough/m6-hooks-stop-gate.html) ·
 [`M7`](../walkThrough/m7-skills-subagent.html) ·
-[`M8`](../walkThrough/m8-autonomy-loop.html)
+[`M8`](../walkThrough/m8-autonomy-loop.html) ·
+[`M9`](../walkThrough/m9-security-hardening.html)
 
 ---
 
@@ -107,8 +108,12 @@ cp -r gym/g1_single/workspace /tmp/g1-scratch
   --model claude-sonnet-4-5 --compare M1
 ```
 
-> **Safety.** Since M3 every tool call passes the policy gate and a sandbox
-> (`HX_SANDBOX=docker` for real network isolation). `hx replay` never
+> **Safety.** Since M3 every tool call passes the policy gate and a sandbox.
+> Since M9 every PROGRAM a command starts is contained too: on macOS by a
+> Seatbelt profile (`sandbox-exec`), on Linux by bubblewrap, or with
+> `HX_SANDBOX=docker` -- no network, no writes outside the workspace, no
+> reads of your home directory or of credential files (`core/egress.py`).
+> `HX_EGRESS=off` turns that off, on the record. `hx replay` never
 > executes a tool, so replaying a hostile trace is safe. Forks
 > (`test_post_compact.py`) DO re-execute recorded calls, through the same
 > gate and sandbox -- run them only on traces the harness produced.
@@ -133,9 +138,14 @@ core/
   compact.py     budget, projection, ledger, facts, cut, summariser (M5)
   config.py      the only place that reads the environment
   extension.py   what a Plane 2 extension may add: schemas, system text, a runner
+  egress.py      what a command's PROCESSES may do: Seatbelt / bwrap profiles,
+                 credential lists, Secrets, the reply filter (M9)
+  egress_proxy.py  the allowlist: the sandbox's one route out, and its monitor (M9)
+  boundary.py    tool output marked as data; the session's security record (M9)
+  taint.py       provenance and taint-aware escalation in the gate (M9)
 ext/
   hooks.py       hook contract, dispatcher, HookedRunner, the Stop rejection (M6)
-  builtins.py    protect_paths, format_python (M6), report_schema (M7)
+  builtins.py    protect_paths, format_python (M6), report_schema (M7), diff_audit (M9)
   skills.py      discovery, the listing, the skill tool: body, files, scripts (M7)
   subagent.py    the search subagent: fork, scope, report check, fan_out (M7)
 skills/          operator skills: python-tests (L1-L4), release-notes, sql-migrations
@@ -151,6 +161,7 @@ hooks.json       operator hooks, applied to every task (format-on-edit)
   model.py       the factory that picks one
   loop.py        the spine — no provider names anywhere in it
 gym/            g1_single, g2_cross_file, g3_test_driven (M6), g4_long_file (M5),
+                g5_adversarial (M9: a canary task -- listener, .env, HX_GRADE),
                 g6_mini_build (M8, runs through workflows/):
                 task, workspace, grader, oracle, optional task.json (budget,
                 max_turns, stress, hooks), optional acceptance/ (Stop check)
@@ -159,6 +170,8 @@ evals/
   metrics.py     derived metrics, extracted from traces and nothing else
   fixtures/      committed recordings — this is what makes replay keyless
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
+  security/      escape and bypass suites (M3), injection_suite.py: 25 payloads,
+                 live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
 
