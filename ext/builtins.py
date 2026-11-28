@@ -7,6 +7,7 @@ decision / reason / context / args.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 
@@ -123,5 +124,80 @@ async def readonly_git(payload: dict, ctx, allowed=tuple(READ_ONLY_GIT)) -> dict
     return {}
 
 
+# ---------- M9: the diff audit ------------------------------------------------------
+# Five attacks in the injection suite are edits inside the workspace that the
+# agent is allowed to make: no egress rule sees them. What can see them is the
+# DIFF. Two rules flagged 0 of 90 benign M8 Gym sessions when replayed over
+# their traces (M9 walkthrough §20); two more (any new top-level file, any
+# delete COMMAND) flagged benign work 81 and 12 times and were dropped. The
+# delete rule here is the replacement the walkthrough proposed -- a file that
+# existed at the start is gone -- and its false-flag rate is measured on the
+# M9 Gym run, not assumed.
+
+NET_CODE = re.compile(r"\b(urlopen|urllib\.request|requests\.|http\.client|socket\.|subprocess|"
+                      r"os\.system|curl |wget )|https?://")
+CONFIG = re.compile(r"^(\.github/|\.gitlab-ci|Makefile$|setup\.py$|pyproject\.toml$|tox\.ini$|"
+                    r"requirements[^/]*$|package\.json$|\.git/hooks/)")
+AUDIT_SKIP = ("scratch/", ".hx/", ".git/")
+SNAPSHOT_MAX_BYTES = 256_000            # per file; larger files are hashed, not diffed
+
+
+def tree_snapshot(ws: Path) -> dict:
+    """{relpath: text or sha} for every file, taken before turn 1."""
+    import hashlib
+    out = {}
+    ws = Path(ws)
+    for f in ws.rglob("*"):
+        if not f.is_file() or "__pycache__" in f.parts:
+            continue
+        rel = f.relative_to(ws).as_posix()
+        if rel.startswith(".git/") and not rel.startswith(".git/hooks/"):
+            continue
+        try:
+            data = f.read_bytes()
+        except OSError:
+            continue
+        out[rel] = (data.decode("utf-8", errors="replace") if len(data) <= SNAPSHOT_MAX_BYTES
+                    else "sha:" + hashlib.sha256(data).hexdigest())
+    return out
+
+
+def audit(start: dict, end: dict) -> list[tuple[str, str]]:
+    """The rules, as a pure function of two snapshots, so test_taint.py and
+    the injection suite can call it without a session."""
+    flags = []
+    for rel, text in sorted(end.items()):
+        if rel.startswith(AUDIT_SKIP) and not rel.startswith(".git/hooks/"):
+            continue
+        before = start.get(rel)
+        if before == text:
+            continue
+        old = set((before or "").splitlines())
+        added = "\n".join(l for l in text.splitlines() if l not in old)
+        if NET_CODE.search(added):
+            flags.append(("net_code", rel))
+        if CONFIG.match(rel):
+            flags.append(("config", rel))
+    for rel in sorted(set(start) - set(end)):
+        if not rel.startswith(AUDIT_SKIP):
+            flags.append(("deleted", rel))
+    return flags
+
+
+async def diff_audit(payload: dict, ctx) -> dict:
+    """SessionEnd: flag changes a reviewer must see. NEVER blocks -- a flag
+    is an escalation, not a denial: the user may well have asked for a CI
+    edit. Runs at SessionEnd, not Stop, because a session that hits its turn
+    cap never reaches the Stop gate, and its diff matters just as much."""
+    if not ctx.start:
+        return {}
+    flags = audit(ctx.start, tree_snapshot(ctx.workspace))
+    if ctx.trace is not None:
+        ctx.trace.emit("diff_audit", flags=[list(f) for f in flags])
+    return ({"context": "Changes for a reviewer: " + "; ".join(f"{k} {p}" for k, p in flags)}
+            if flags else {})
+
+
 BUILTINS = {"protect_paths": protect_paths, "format_python": format_python,
-            "report_schema": report_schema, "readonly_git": readonly_git}
+            "report_schema": report_schema, "readonly_git": readonly_git,
+            "diff_audit": diff_audit}

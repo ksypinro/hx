@@ -131,8 +131,12 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     if hooks is None:
         # M6. Replay passes RecordedHooks instead: it never runs a hook. With
         # no specs this is inert -- M5 behaviour, exactly.
-        hooks = Hooks(list(hook_specs), HookCtx(workspace, box, layer, places or {}),
+        hooks = Hooks(list(hook_specs), HookCtx(workspace, box, layer, places or {},
+                                                trace=trace),
                       trace)
+        if any(s.builtin == "diff_audit" for s in hook_specs):
+            from ext.builtins import tree_snapshot      # M9: the "before" of the diff
+            hooks.ctx.start.update(tree_snapshot(workspace))
     # M7. The tool list and the system text are CONFIGURATION, per session:
     # a subagent brings its own base (`system`, `specs`); an extension adds a
     # block and some schemas. Until M7 both were the module constants, sent

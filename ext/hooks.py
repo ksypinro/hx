@@ -119,6 +119,8 @@ class HookCtx:
     sandbox: object = None             # builtins resolve paths through it (M3)
     layer: object = None               # builtins that touch read-before-edit
     places: dict = field(default_factory=dict)   # {"acceptance": Path}: scrubbed
+    trace: object = None               # M9: builtins that record an event (diff_audit)
+    start: dict = field(default_factory=dict)    # M9: the tree before turn 1
 
 
 # ---------- configuration -------------------------------------------------------
