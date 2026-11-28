@@ -110,7 +110,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                       system: str | None = None, specs=None,
                       extensions: tuple[Extension, ...] = (),
                       agent: str | None = None,
-                      wrap_up: str | None = None) -> dict:
+                      wrap_up: str | None = None,
+                      handoff_after_compactions: int | None = None) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -269,6 +270,19 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                     pass
             if budget.tokens and last is not None:
                 projected = project(last, appended, reply=last_reply)
+                if (budget.enabled and projected > budget.high_water
+                        and handoff_after_compactions is not None
+                        and n_compactions >= handoff_after_compactions):
+                    # M8. A window that would compact again is working from a
+                    # summary of a summary. In a multi-shift run the loop
+                    # prefers a chosen boundary -- a handoff, with verified
+                    # state written for the next shift -- to another lossy
+                    # rewrite (curriculum 3.1: compaction is not handoff).
+                    trace.emit("handoff", turn=turn, projected=projected,
+                               compactions=n_compactions)
+                    stop_reason = "handoff"
+                    turn -= 1                      # this turn never happened
+                    break
                 if budget.enabled and projected > budget.high_water:
                     try:
                         ev = await do_compact(assemble(state, env, cfg), "projected",

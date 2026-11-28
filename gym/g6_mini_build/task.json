@@ -1,0 +1,11 @@
+{
+  "max_turns": 15,
+  "workflow": {"kind": "loop", "init_turns": 10, "max_shifts": 10,
+               "patience": 3, "budget_usd": 0.10, "brief": true},
+  "hooks": {
+    "PreToolUse": [
+      {"name": "protect-tests", "matcher": "edit_file|write_file",
+       "builtin": "protect_paths", "with": {"prefixes": ["tests/"]}}
+    ]
+  }
+}

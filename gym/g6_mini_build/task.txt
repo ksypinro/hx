@@ -1,0 +1,2 @@
+Build the `ledger` package that SPEC.md describes: all three features, F1 to
+F3. Standard library only.

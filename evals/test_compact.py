@@ -688,6 +688,22 @@ def test_pre_m5_fixtures_replay_unbounded():
         assert Budget.from_json(None).tokens is None
 
 
+def test_a_window_hands_off_instead_of_compacting_a_third_time():
+    """M8: in a multi-shift run, a window that would compact again is working
+    from a summary of a summary. It ends as `handoff` at a turn boundary, and
+    the loop starts a fresh shift from verified state instead."""
+    trace = MemoryTrace()
+    res = asyncio.run(run_session(
+        "audit big.py", Path("/nonexistent"), SizedFake(reads(24)), trace,
+        tool_runner=sized_tools(), max_turns=40, env=ENV, project_memory="",
+        budget=SMALL, handoff_after_compactions=2))
+    assert res["stop_reason"] == "handoff" and res["compactions"] == 2, res["stop_reason"]
+    ev = [e for e in trace.events if e["type"] == "handoff"]
+    assert len(ev) == 1 and ev[0]["compactions"] == 2
+    plain, _ = session(SizedFake(reads(24)), SMALL)            # without the rule: more
+    assert plain["compactions"] > 2
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         fn()

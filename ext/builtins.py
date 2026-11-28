@@ -90,5 +90,38 @@ async def report_schema(payload: dict, ctx) -> dict:
                        '"lines": "...", "note": "..."}], "confidence": "..."}')}
 
 
+# M8. Git subcommands a coder shift may run: reading only. The loop owns
+# commits (one per feature, trace ids in notes); a shift that commits,
+# checks out, restores or stashes can lose or forge the work the loop's
+# record depends on. push/remote/config/clean/reset were already denied (M3).
+READ_ONLY_GIT = {"log", "show", "diff", "status", "blame", "grep", "ls-files",
+                 "rev-parse", "shortlog", "describe", "cat-file", "notes"}
+
+
+async def readonly_git(payload: dict, ctx, allowed=tuple(READ_ONLY_GIT)) -> dict:
+    """PreToolUse on bash: refuse any git subcommand that writes."""
+    from core.shell import Unparseable, command_words
+    cmd = (payload.get("args") or {}).get("cmd")
+    if not isinstance(cmd, str) or "git" not in cmd:
+        return {}
+    try:
+        commands = command_words(cmd)
+    except Unparseable:
+        return {}                     # the gate refuses what it cannot parse
+    for words in commands:
+        if not words or words[0] != "git":
+            continue
+        args = [w for w in words[1:] if not w.startswith("-")]
+        sub = args[0] if args else ""
+        if sub == "notes" and len(args) > 1 and args[1] != "show":
+            sub = "notes " + args[1]
+        if sub not in allowed:
+            return {"decision": "block",
+                    "reason": (f"`git {sub}` is not available in a coder shift: the harness "
+                               "commits each feature itself. Use git log, show, diff or "
+                               "status to read history.")}
+    return {}
+
+
 BUILTINS = {"protect_paths": protect_paths, "format_python": format_python,
-            "report_schema": report_schema}
+            "report_schema": report_schema, "readonly_git": readonly_git}

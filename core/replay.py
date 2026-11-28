@@ -320,13 +320,8 @@ async def replay(path: str | Path) -> ReplayResult:
     # and TODAY's code: extensions (skills listing, subagent tool) and, for a
     # child session, its agent's own system prompt, tools and wrap-up.
     from ext import rebuild
-    from ext.subagent import AGENTS, WRAP_UP
     extensions = tuple(rebuild(d) for d in start.get("extensions") or [])
-    agent_kw = {}
-    if start.get("agent"):
-        spec = AGENTS[start["agent"]]
-        agent_kw = dict(system=spec.system, specs=list(spec.tools),
-                        agent=spec.name, wrap_up=WRAP_UP)
+    agent_kw = agent_config(start["agent"]) if start.get("agent") else {}
 
     overran = None
     try:
@@ -401,6 +396,24 @@ async def replay(path: str | Path) -> ReplayResult:
                         harness=session.header.get("harness", "unknown"),
                         turns=len(model.turns), calls=len(stub.expect),
                         divergences=div, children=children)
+
+
+def agent_config(name: str) -> dict:
+    """The run_session arguments a named agent runs with -- rebuilt from
+    TODAY's code, so an edited prompt diverges on `prefix`. M7: subagents.
+    M8: the initializer (its own prompt and tools) and the coder shift (the
+    base prompt, plus a wrap-up turn and the handoff rule)."""
+    from ext.subagent import AGENTS, WRAP_UP
+    if name in AGENTS:
+        spec = AGENTS[name]
+        return dict(system=spec.system, specs=list(spec.tools), agent=name, wrap_up=WRAP_UP)
+    from workflows import coder, init
+    if name == "initializer":
+        return dict(system=init.INIT_SYSTEM, specs=list(init.INIT_TOOLS), agent=name)
+    if name == "coder":
+        return dict(agent=name, wrap_up=coder.WRAP_UP,
+                    handoff_after_compactions=coder.HANDOFF_AFTER_COMPACTIONS)
+    raise KeyError(f"no agent named {name!r}")
 
 
 def compare_skills(session: Session) -> list[Divergence]:
