@@ -37,6 +37,9 @@ sys.path.insert(0, str(ROOT))
 
 from core.compact import clamp, Budget, project, reply_size   # noqa: E402
 from core.protocol import ToolCall, Turn, Usage               # noqa: E402
+from core.boundary import Security, mark, should_mark    # noqa: E402
+from core.loop import MAX_STOP_REJECTIONS                # noqa: E402
+from ext.hooks import HookResult, rejection_message      # noqa: E402
 from core.trace import read                              # noqa: E402
 
 CALIBRATED = "deepseek/deepseek-v4.1-flash"
@@ -51,11 +54,24 @@ def errors(path: Path) -> tuple[str, list[float]]:
     model = next((e.get("resolved_model") for e in resp if e.get("resolved_model")),
                  s.header.get("model", "?"))
     compacted = {e["turn"] for e in s.of("compaction")}
+    # M9: what the model was SHOWN, as the loop built it -- a session with a
+    # boundary saw each result inside its <data-NONCE> wrapper. Rebuilding
+    # from the raw output under-projected those sessions by up to 2.1%.
+    sec = Security.from_json(start.get("security"))
     outs: dict[int, list[str]] = {}
     for e in s.of("tool_call_end"):
         full = s.text(e.get("output", ""))
         seen = clamp(full, budget) or full
+        if should_mark(sec, e.get("error_kind")):
+            seen = mark(seen, sec.nonce)
         outs.setdefault(e["turn"], []).append(seen)
+    # A Stop rejection is appended to the next request too (M6). Its text is
+    # rebuilt from the recorded reason; uncounted, the M9 run's initializer
+    # rejections -- long tracebacks -- read as a 2.1% under-projection.
+    for e in s.of("stop_rejection"):
+        msg = rejection_message(HookResult(e.get("hook", ""), "block", s.text(e.get("reason", ""))),
+                                e.get("n", 1), MAX_STOP_REJECTIONS)
+        outs.setdefault(e["turn"], []).append(msg)
     by_turn = {e["turn"]: e for e in resp}
     errs = []
     for t, e in sorted(by_turn.items()):
