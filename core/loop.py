@@ -469,6 +469,12 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                         ok=False, error_kind="bad_args")
                 else:
                     result = await tool_runner(call, workspace)
+                # M8: shown as the trace will hold it -- secrets and this
+                # machine's identity replaced -- or the hashes replay
+                # recomputes from the recording would not match. Here, not in
+                # the runner stack: every runner (subagent, initializer)
+                # passes through, and replay's sink leaves its input alone.
+                result = replace(result, output=trace.as_recorded(result.output))
                 # M5: the protected evidence, kept as it happens -- from the
                 # ToolResult, so it never depends on a summary getting it right.
                 ledger.observe(turn, call, result)

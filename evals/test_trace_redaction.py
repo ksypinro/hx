@@ -12,10 +12,15 @@ name was one make_fixture away from being committed forever.
   3. make_fixture refuses a trace that still holds either -- or "/Users/" --
      in the trace, any session or subagent it carries, or any of their
      blobs. That is the seatbelt for a trace recorded before (1) existed.
+  4. The agent is shown what the trace will hold. Replay recomputes hashes
+     (a compaction's dropped_sha, a rejection's message_sha) from the
+     RECORDED text; if the live loop hashed the unredacted text instead,
+     every session that compacted away an `ls -la` would diverge.
 
 The name and the home are read at runtime, never written down here: this
 file is committed.
 """
+import asyncio
 import getpass
 import hashlib
 import json
@@ -27,8 +32,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.compact import Budget                                 # noqa: E402
+from core.context import Env                                    # noqa: E402
+from core.loop import run_session                               # noqa: E402
+from core.replay import replay                                  # noqa: E402
+from core.tools import ToolResult                               # noqa: E402
 from core.trace import SCHEMA, Trace, append_event, read        # noqa: E402
 from evals import make_fixture                                  # noqa: E402
+from evals.fake_model import FakeModel, SizedFake, call, says   # noqa: E402
+from ext.hooks import HookSpec                                  # noqa: E402
+
+ENV = Env(date="2026-11-28", platform="darwin", sandbox="host")
 
 USER = getpass.getuser()
 HOME = str(Path.home())
@@ -181,6 +195,74 @@ def test_make_fixture_refuses_a_run_whose_shift_has_a_leaky_child_blob():
         _session(traces, "shift1", [{"type": "subagent_return", "child": "kid"}])
         src = _session(traces, "run", [{"type": "shift_end", "session": "shift1"}], kind="run")
         _refused(src, fixtures, f"{ref}.txt", "login name")
+
+
+# ---------- 4: the agent is shown what the trace holds -----------------------------------
+
+class _Watching:
+    """A model double that keeps every history it is sent: what the agent saw."""
+
+    def __init__(self, inner):
+        self.inner, self.name, self.shown = inner, inner.name, []
+
+    async def complete(self, system, history, tools, *, cache=None):
+        self.shown.append(repr(history))
+        return await self.inner.complete(system, history, tools, cache=cache)
+
+
+async def _listing(c, ws) -> ToolResult:
+    """Two `ls -la`-style answers, then bulk: enough to force compactions
+    that fold the two listings away."""
+    head = _ls_la() + f"{HOME}/proj\n" if c.id in ("r0", "r1") else ""
+    body = "\n".join(f"{i:>6}| x = {i}  # " + "y" * 40 for i in range(1, 100))
+    return ToolResult(output=head + body)
+
+
+def test_a_session_that_compacted_away_a_listing_replays_identically():
+    reads = [says("", call(f"r{i}", "read_file", path="big.py", offset=i * 200))
+             for i in range(16)] + [says("Done.")]
+    model = _Watching(SizedFake(reads))
+    with tempfile.TemporaryDirectory() as td:
+        trace = Trace(root=td, provider="fake", model="fake/sized")
+        asyncio.run(run_session("audit big.py", Path(td), model, trace,
+                                tool_runner=_listing, max_turns=40, env=ENV,
+                                project_memory="",
+                                budget=Budget(tokens=12_000, high=0.80, low=0.45)))
+        folded = [e for e in read(trace.path).of("compaction")
+                  if e["dropped_tools"].get("read_file")]
+        assert folded, "the listings were never compacted away"
+        shown = "\n".join(model.shown)
+        assert "<user>  staff" in shown, "the agent never saw the listing"
+        assert not _named(shown) and HOME not in shown, "the agent saw the identity"
+        res = asyncio.run(replay(trace.path))
+    assert res.ok, res.report()
+
+
+def test_a_rejection_that_names_the_user_replays_identically():
+    """A Stop hook's reason is shown to the agent and hashed (message_sha)."""
+    check = ("import sys; "
+             f"print({HOME!r} + '/proj/calc.py is owned by ' + {USER!r}); "
+             "sys.exit(1 if 'a - b' in open('calc.py').read() else 0)")
+    fix = call("e1", "edit_file", path="calc.py", old_text="return a - b",
+               new_text="return a + b")
+    model = _Watching(FakeModel([says("", call("r1", "read_file", path="calc.py")),
+                                 says("Done."), says("", fix), says("Done.")]))
+    with tempfile.TemporaryDirectory() as td:
+        ws = Path(td) / "ws"
+        ws.mkdir()
+        (ws / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+        trace = Trace(root=Path(td) / "traces", provider="fake", model="fake/scripted")
+        asyncio.run(run_session(
+            "make add() add", ws, model, trace, env=ENV, project_memory="",
+            budget=Budget(tokens=None), max_turns=12,
+            hook_specs=[HookSpec(event="Stop", name="acceptance",
+                                 check=("python3", "-c", check))]))
+        assert read(trace.path).of("stop_rejection"), "the hook never rejected"
+        shown = "\n".join(model.shown)
+        assert "<home>/proj/calc.py is owned by <user>" in shown, shown[-600:]
+        assert not _named(shown) and HOME not in shown, "the agent saw the identity"
+        res = asyncio.run(replay(trace.path))
+    assert res.ok, res.report()
 
 
 if __name__ == "__main__":

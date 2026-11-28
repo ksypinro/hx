@@ -307,10 +307,13 @@ class Hooks:
             r = apply_failure_policy(spec, await call_hook(spec, full, self.ctx))
             # Everything a hook says may reach the model (a block reason, a
             # note): host paths out first, THEN cut to size -- a cut first
-            # once split a path and leaked half of it into the context.
+            # once split a path and leaked half of it into the context. M8:
+            # then as the trace will hold it, so message_sha replays.
             ws, places = self.ctx.workspace, self.ctx.places
-            r = replace(r, reason=fit(scrub(r.reason, ws, places)),
-                        context=fit(scrub(r.context, ws, places)))
+
+            def shown(text):
+                return fit(self.trace.as_recorded(scrub(text, ws, places)))
+            r = replace(r, reason=shown(r.reason), context=shown(r.context))
             self.trace.emit("hook_fired", event=event, hook=spec.name, turn=turn,
                             call_id=call_id, tool=tool, decision=r.decision,
                             reason=r.reason, context=r.context, error=r.error,

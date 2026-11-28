@@ -29,7 +29,7 @@ No key needed for the free suite — the replay fixtures are committed:
 ```bash
 source .venv/bin/activate
 python evals/test_smoke.py                 # loop, adapters, trace layer
-python evals/test_trace_redaction.py       # the login name and home never reach a trace or fixture
+python evals/test_trace_redaction.py       # the login name and home never reach a trace or fixture, and still replay
 python evals/test_replay.py                # replay + negative controls
 python evals/test_assemble_determinism.py  # M4 prefix property, M5 across a compaction
 python evals/test_compact.py               # M5: cut property, ledger, fallbacks, ceiling

@@ -169,6 +169,18 @@ class Trace:
                       "started": round(time.time(), 3),
                       "harness": harness_sha(), **self._scrub(meta)})
 
+    def as_recorded(self, text: str) -> str:
+        """`text` exactly as this trace will hold it.
+
+        The loop shows the agent tool output and hook reasons through this,
+        so the agent sees what the trace records. Replay feeds the recorded
+        text back and re-hashes it (a compaction's dropped_sha, a rejection's
+        message_sha); a live loop that hashed the raw text instead made every
+        session that compacted away an `ls -la` diverge (M8). Idempotent, so
+        the writer redacting it again changes nothing.
+        """
+        return redact(text, self.secrets, self.host)
+
     def _scrub(self, value):
         """Redact deeply.
 
@@ -177,7 +189,7 @@ class Trace:
         cannot compare it, so only top-level payloads move out of line.
         """
         if isinstance(value, str):
-            return redact(value, self.secrets, self.host)
+            return self.as_recorded(value)
         if isinstance(value, dict):
             return {k: self._scrub(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
@@ -221,6 +233,12 @@ class MemoryTrace:
         self.events: list[dict] = []
         self.path = None
         self._seq = 0
+
+    def as_recorded(self, text: str) -> str:
+        """Unchanged. Replay feeds this sink text that was redacted when it
+        was recorded; redacting it again, with the identity of whichever
+        machine is replaying, would make a replay depend on who runs it."""
+        return text
 
     def emit(self, type: str, **fields) -> dict:
         self._seq += 1
