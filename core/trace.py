@@ -13,6 +13,7 @@ nothing in the harness writes anywhere else.
 """
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
@@ -47,11 +48,45 @@ def live_secrets() -> list[str]:
     return sorted(vals, key=len, reverse=True)
 
 
-def redact(text: str, secrets: list[str]) -> str:
+def host_identity() -> list[tuple[re.Pattern, str]]:
+    """The machine's own name for its user, as (pattern, placeholder).
+
+    Not a secret, but personal, and it reaches a trace the first time the
+    agent runs `ls -la` (the owner column) or reads a traceback: found at M8,
+    one make_fixture from being committed.
+
+    The home directory goes first, longest form first: it contains the name,
+    and replacing the name first would leave "/Users/<user>" behind. Both
+    match whole words only -- "<name>s-laptop" is not the name, and
+    "<home>x" is not the home. A home of "/" would redact every path, so it
+    is never a pattern.
+    """
+    out: list[tuple[re.Pattern, str]] = []
+    try:
+        home = Path.home()
+        homes = {str(home), str(home.resolve())}
+    except (RuntimeError, OSError):            # no HOME and no passwd entry
+        homes = set()
+    for h in sorted(homes - {"", "/"}, key=len, reverse=True):
+        out.append((re.compile(re.escape(h) + r"(?!\w)"), "<home>"))
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):                # a uid with no passwd entry
+        user = ""
+    if user:
+        out.append((re.compile(rf"(?<!\w){re.escape(user)}(?!\w)"), "<user>"))
+    return out
+
+
+def redact(text: str, secrets: list[str], host=()) -> str:
+    # Secrets first: a secret that contains the user's name must still match
+    # as a whole, or the rest of it would be written out.
     for s in secrets:
         text = text.replace(s, "[redacted:env]")
     for rx in _SHAPES:
         text = rx.sub("[redacted:shape]", text)
+    for rx, mark in host:
+        text = rx.sub(mark, text)
     return text
 
 
@@ -127,11 +162,12 @@ class Trace:
         self.path = self.dir / f"{self.session_id}.jsonl"
         self.blobs = Blobs(self.dir)
         self.secrets = live_secrets()
+        self.host = host_identity()
         self._seq = 0
         self._append({"type": "header", "schema": SCHEMA,
                       "session": self.session_id,
                       "started": round(time.time(), 3),
-                      "harness": harness_sha(), **meta})
+                      "harness": harness_sha(), **self._scrub(meta)})
 
     def _scrub(self, value):
         """Redact deeply.
@@ -141,7 +177,7 @@ class Trace:
         cannot compare it, so only top-level payloads move out of line.
         """
         if isinstance(value, str):
-            return redact(value, self.secrets)
+            return redact(value, self.secrets, self.host)
         if isinstance(value, dict):
             return {k: self._scrub(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
@@ -209,6 +245,7 @@ def append_event(path: str | Path, type: str, **fields) -> dict:
     t.path = path
     t.blobs = Blobs(path.parent)
     t.secrets = live_secrets()
+    t.host = host_identity()
     with path.open(encoding="utf-8") as f:
         t._seq = sum(1 for line in f if line.strip()) - 1     # minus the header
     return t.emit(type, **fields)
