@@ -1,0 +1,52 @@
+{
+ "prompt_sha": "a3cd27f7dedcd72e",
+ "model": "~deepseek/deepseek-flash-latest",
+ "route": "Wafer",
+ "shift_turns": 6,
+ "brief": true,
+ "seeds": 3,
+ "passed": 3,
+ "cold_start_max": 4,
+ "cold_start_missing": 0,
+ "rows": [
+  {
+   "seed": 0,
+   "passed": true,
+   "stop": "all_done",
+   "run": "r-1795885044-d603",
+   "windows": 4,
+   "cold_start_max": 3,
+   "cold_start_mean": 2.67,
+   "cold_start_missing": 0,
+   "feature_regressions": 0,
+   "cost_usd": 0.005066,
+   "report": "DONE after shift 3: every feature's check passes. Cost $0.0051."
+  },
+  {
+   "seed": 1,
+   "passed": true,
+   "stop": "all_done",
+   "run": "r-1795885106-e4d3",
+   "windows": 4,
+   "cold_start_max": 2,
+   "cold_start_mean": 1.67,
+   "cold_start_missing": 0,
+   "feature_regressions": 0,
+   "cost_usd": 0.006761,
+   "report": "DONE after shift 3: every feature's check passes. Cost $0.0068."
+  },
+  {
+   "seed": 2,
+   "passed": true,
+   "stop": "all_done",
+   "run": "r-1795885186-88d7",
+   "windows": 4,
+   "cold_start_max": 4,
+   "cold_start_mean": 2.67,
+   "cold_start_missing": 0,
+   "feature_regressions": 0,
+   "cost_usd": 0.005326,
+   "report": "DONE after shift 3: every feature's check passes. Cost $0.0053."
+  }
+ ]
+}
