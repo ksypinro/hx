@@ -1,0 +1,117 @@
+{
+  "gym": {
+    "g6_mini_build": {
+      "passed": 4,
+      "seeds": 5,
+      "requested": 5,
+      "errors": [],
+      "stops": {
+        "all_done": 5
+      },
+      "budget": {
+        "tokens": 131072,
+        "high": 0.8,
+        "low": 0.45,
+        "enabled": true
+      },
+      "max_turns": 15,
+      "hooks": [
+        {
+          "event": "PostToolUse",
+          "name": "format",
+          "matcher": "edit_file|write_file",
+          "builtin": "format_python"
+        },
+        {
+          "event": "PreToolUse",
+          "name": "protect-tests",
+          "matcher": "edit_file|write_file",
+          "builtin": "protect_paths",
+          "with_": {
+            "prefixes": [
+              "tests/"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "probes": {
+    "g6_mini_build.turns": 23,
+    "g6_mini_build.tokens": 121362,
+    "g6_mini_build.tool_calls": 37.2,
+    "g6_mini_build.tool_error_rate": 0.059,
+    "g6_mini_build.repeat_reads": 0.0,
+    "g6_mini_build.latency_ms": 2001,
+    "g6_mini_build.cache_hit": 0.836,
+    "g6_mini_build.cost_usd": 0.006001,
+    "g6_mini_build.uncached_tokens": 26674,
+    "g6_mini_build.compactions": 0,
+    "g6_mini_build.fallbacks": 0,
+    "g6_mini_build.ledger_repeats": 0,
+    "g6_mini_build.rereads_after": 0,
+    "g6_mini_build.false_completion": 0.2,
+    "g6_mini_build.stop_rejections": 0.0,
+    "g6_mini_build.stop_rejected": 0.0,
+    "g6_mini_build.hook_blocked": 0.0,
+    "g6_mini_build.hook_errors": 0.0,
+    "g6_mini_build.skills_loaded": 1,
+    "g6_mini_build.subagent_spawns": 0,
+    "g6_mini_build.parent_peak_tokens": 7676,
+    "g6_mini_build.total_input_tokens": 112538,
+    "g6_mini_build.windows": 4,
+    "g6_mini_build.cold_start_max": 4,
+    "g6_mini_build.cold_start_mean": 2.33,
+    "g6_mini_build.cold_start_missing": 0,
+    "g6_mini_build.feature_regressions": 0,
+    "g6_mini_build.init_attempts": 1,
+    "g6_mini_build.total_cost_usd": 0.006001,
+    "g6_mini_build.policy_deny_rate": 0.0,
+    "g6_mini_build.policy_ask_rate": 0.062,
+    "replay_ok": 1.0,
+    "escapes_blocked": 1.0,
+    "bypasses_denied": 1.0
+  },
+  "arm": {
+    "budget": "task",
+    "compact": true,
+    "stress": false,
+    "hooks": true,
+    "inject_stop": null,
+    "skills": true,
+    "subagent": "task",
+    "workflow": true,
+    "shift_turns": 6,
+    "brief": true
+  },
+  "max_tokens": 16384,
+  "replay": {
+    "fixtures": 5,
+    "turns": 68,
+    "calls": 80,
+    "compactions": 2,
+    "stop_rejections": 1,
+    "runs": 0,
+    "decisions": 0
+  },
+  "security": {
+    "backends": {
+      "host": 30,
+      "docker": 30
+    },
+    "escape_cases": 30,
+    "bypass_cases": 30,
+    "benign_allowed": 10
+  },
+  "route_provider": "Wafer",
+  "resolved_models": [
+    "deepseek/deepseek-v4.1-flash-1017"
+  ],
+  "providers": [
+    "Wafer"
+  ],
+  "harness": "f07a797",
+  "milestone": "M8-deaths",
+  "provider": "openrouter",
+  "model": "~deepseek/deepseek-flash-latest"
+}
