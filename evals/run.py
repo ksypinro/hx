@@ -33,7 +33,7 @@ from core import sandbox                   # noqa: E402
 from core.replay import replay             # noqa: E402
 from core.trace import (Trace, append_event, harness_sha,  # noqa: E402
                         read)
-from evals.metrics import session_metrics  # noqa: E402
+from evals.metrics import run_metrics, session_metrics  # noqa: E402
 
 SNAP = ROOT / "evals" / "snapshots"
 FIXTURES = ROOT / "evals" / "fixtures"
@@ -108,6 +108,8 @@ def prefix_gate() -> dict:
                             [*tools.SPECS, *(s for e in exts for s in e.specs)])
     a = subagent.SEARCH_AGENT
     problems += lint_prefix(a.system, list(a.tools))
+    from workflows.init import INIT_SYSTEM, INIT_TOOLS     # M8: the initializer's own
+    problems += lint_prefix(INIT_SYSTEM, INIT_TOOLS)
     print(f"prefix      stable layers · tool schemas · "
           f"{len(problems)} volatile values   {'OK' if not problems else 'VOLATILE'}")
     if problems:
@@ -128,8 +130,11 @@ def replay_gate() -> dict:
     failure stops the run.
     """
     # M7: a subagent's trace replays through its parent, not on its own.
-    paths = sorted(p for p in FIXTURES.glob("*.jsonl")
-                   if "parent" not in read(p).header)
+    # M8: a run trace is not a session; its DECISIONS replay (below), and
+    # its sessions replay like any other.
+    every = sorted(FIXTURES.glob("*.jsonl"))
+    runs = [p for p in every if read(p).header.get("kind") == "run"]
+    paths = [p for p in every if p not in runs and "parent" not in read(p).header]
     if not paths:
         raise SystemExit(
             "no fixtures in evals/fixtures/ -- record one:\n"
@@ -138,25 +143,33 @@ def replay_gate() -> dict:
 
     results = [asyncio.run(replay(p)) for p in paths]
     bad = [r for r in results if not r.ok]
+    from workflows.loop import replay_decisions
+    run_div = {p.name: replay_decisions(p) for p in runs}
+    decisions = sum(len(read(p).of("verdict")) for p in runs)
     turns = sum(r.turns for r in results)
     calls = sum(r.calls for r in results)
     comps = sum(len(read(p).of("compaction")) for p in paths)
     stops = sum(len(read(p).of("stop_rejection")) for p in paths)
     kids = sum(len(r.children) for r in results)
+    bad_runs = {k: v for k, v in run_div.items() if v}
     print(f"replay      {len(paths)} fixtures · {turns} turns · "
           f"{calls} tool calls · {comps} compactions · {stops} stop rejections"
-          + (f" · {kids} subagent(s)" if kids else "") +
-          f"   {'OK' if not bad else 'DIVERGED'}")
+          + (f" · {kids} subagent(s)" if kids else "")
+          + (f" · {len(runs)} run(s), {decisions} decisions" if runs else "") +
+          f"   {'OK' if not bad and not bad_runs else 'DIVERGED'}")
     for r in bad:
         print("\n" + r.report() + "\n")
-    if bad:
+    for name, divs in bad_runs.items():
+        print(f"\n{name}  loop decisions DIVERGED\n    " + "\n    ".join(divs) + "\n")
+    if bad or bad_runs:
         raise SystemExit(
             "Replay diverged, so the Gym was not run.\n"
             "Either you changed behaviour (fix it, or re-record the fixture on\n"
             "purpose and say so in the commit), or the fixture is stale --\n"
             f"compare its harness sha against {harness_sha()}.")
     return {"fixtures": len(paths), "turns": turns, "calls": calls,
-            "compactions": comps, "stop_rejections": stops}
+            "compactions": comps, "stop_rejections": stops,
+            "runs": len(runs), "decisions": decisions}
 
 
 def discover(only: list[str] | None = None) -> list[Path]:
@@ -181,6 +194,9 @@ class Arm:
     inject_stop: int | None = None   # M6: script a premature stop at this reply
     skills: bool = True         # M7: the operator's skills, listed and loadable
     subagent: str = "task"      # M7: task (task.json "subagents") | off | offer | only
+    workflow: bool = True       # M8: run a task.json "workflow" (G6's loop); off = one session
+    shift_turns: int | None = None   # M8: cap every shift -- forces deaths mid-feature
+    brief: bool = True          # M8: the harness's brief in each shift's opening
 
     def extensions_for(self, task_dir: Path, ws: Path, trace, model, specs) -> tuple:
         """Skills first, then the subagent. `only` also removes grep and
@@ -273,6 +289,10 @@ async def run_once(task_dir: Path, model, provider: str = "?",
         specs, places = arm.hooks_for(task_dir)
         if arm.inject_stop:
             model = InjectStop(model, arm.inject_stop)
+        wf = task_config(task_dir).get("workflow")
+        if wf and arm.workflow:
+            return await run_workflow(task_dir, ws, task, model, provider, arm, wf,
+                                      budget, max_turns, specs, places)
         from core import tools as core_tools
         exts = arm.extensions_for(task_dir, ws, trace, model, specs)
         base = None
@@ -292,6 +312,38 @@ async def run_once(task_dir: Path, model, provider: str = "?",
         res["events"] = len(s.events)
         res["metrics"] = session_metrics(s)
         return res
+
+
+async def run_workflow(task_dir, ws, task, model, provider, arm, wf, budget, max_turns,
+                       specs, places) -> dict:
+    """M8: the task runs through workflows.loop -- a plan, then shifts -- and
+    is graded exactly like a one-session task, by its test.sh."""
+    from workflows import loop as wl
+    cfg = wl.LoopConfig.from_task(wf, shift_turns=arm.shift_turns or max_turns,
+                                  brief=arm.brief)
+    res = await wl.run(ws, task, model=model, cfg=cfg, trace_root=ROOT / "traces",
+                       name=task_dir.name, hook_specs=specs, places=places,
+                       make_extensions=lambda tr: arm.extensions_for(task_dir, ws, tr,
+                                                                    model, specs),
+                       budget=budget)
+    passed = grade(task_dir, ws)
+    append_event(Path(res["run_trace"]), "grade", task=task_dir.name, passed=passed)
+    run_tr = read(res["run_trace"])
+    sessions = [read(ROOT / "traces" / f"{sid}.jsonl") for sid in res["sessions"]
+                if (ROOT / "traces" / f"{sid}.jsonl").exists()]
+    for s_ in sessions:                     # each session's own verdict, too
+        append_event(ROOT / "traces" / f"{s_.id}.jsonl", "verdict", task=task_dir.name,
+                     passed=passed)
+    sessions = [read(ROOT / "traces" / f"{s_.id}.jsonl") for s_ in sessions]
+    m = run_metrics(run_tr, sessions)
+    return {"stop_reason": res["stop"], "turns": m.get("turns", 0),
+            "input_tokens": sum(s_.of("session_end")[0].get("input_tokens", 0)
+                                for s_ in sessions if s_.of("session_end")),
+            "output_tokens": sum(s_.of("session_end")[0].get("output_tokens", 0)
+                                 for s_ in sessions if s_.of("session_end")),
+            "compactions": m.get("compactions", 0), "passed": passed,
+            "run": res["run_id"], "events": len(run_tr.events), "metrics": m,
+            "report": res["report"]}
 
 
 async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
@@ -318,7 +370,9 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
                 continue
             print(f"  seed {s}   {'PASS' if r['passed'] else 'FAIL'}"
                   f"   turns={r['turns']}  stop={r['stop_reason']}"
-                  + (f"  compactions={r['compactions']}" if r['compactions'] else ""))
+                  + (f"  compactions={r['compactions']}" if r['compactions'] else "")
+                  + (f"  windows={r['metrics']['windows']}  cold_start="
+                     f"{r['metrics']['cold_start_max']}" if "windows" in r["metrics"] else ""))
             results.append(r)
 
         if not results:
@@ -401,6 +455,18 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
             mean(r["metrics"]["parent_peak_tokens"] for r in ok))
         probes[f"{name}.total_input_tokens"] = round(
             mean(r["metrics"]["total_input_tokens"] for r in ok))
+        # M8. A workflow run's own numbers, over ALL seeds.
+        if all("windows" in r["metrics"] for r in rs):
+            probes[f"{name}.windows"] = round(mean(r["metrics"]["windows"] for r in rs), 2)
+            cs = [r["metrics"]["cold_start_max"] for r in rs
+                  if r["metrics"]["cold_start_max"] is not None]
+            if cs:
+                probes[f"{name}.cold_start_max"] = max(cs)
+                probes[f"{name}.cold_start_mean"] = round(mean(
+                    r["metrics"]["cold_start_mean"] for r in rs
+                    if r["metrics"]["cold_start_mean"] is not None), 2)
+            for key in ("cold_start_missing", "feature_regressions", "init_attempts"):
+                probes[f"{name}.{key}"] = round(mean(r["metrics"][key] for r in rs), 2)
         sc = [r["metrics"]["summary_cost_usd"] for r in ok
               if r["metrics"]["summary_cost_usd"] is not None]
         if sc and any(sc):
@@ -530,12 +596,21 @@ def main() -> None:
                     help="M7: task = only where task.json asks for one; offer = "
                          "search on every task; only = search, and the parent "
                          "loses grep and list_dir")
+    ap.add_argument("--workflow", default="on", choices=["on", "off"],
+                    help="M8: off = a workflow task (G6) runs as ONE session -- "
+                         "the control showing whether it needs the loop at all")
+    ap.add_argument("--shift-turns", type=int, default=None, metavar="N",
+                    help="M8: cap every shift at N turns, to force context deaths")
+    ap.add_argument("--brief", default="on", choices=["on", "off"],
+                    help="M8: the harness brief in each shift's opening message")
     ap.add_argument("--tasks", default=None,
                     help="comma-separated task names (default: every task)")
     args = ap.parse_args()
     arm = Arm(budget=args.budget, compact=args.compact == "on", stress=args.stress,
               hooks=args.hooks == "on", inject_stop=args.inject_stop,
-              skills=args.skills == "on", subagent=args.subagent)
+              skills=args.skills == "on", subagent=args.subagent,
+              workflow=args.workflow == "on", shift_turns=args.shift_turns,
+              brief=args.brief == "on")
     only = args.tasks.split(",") if args.tasks else None
 
     SNAP.mkdir(parents=True, exist_ok=True)

@@ -71,6 +71,21 @@ def main() -> None:
     shutil.copy(src, dst)
     for ref in refs(dst):
         shutil.copy(TRACES / "blobs" / f"{ref}.txt", FIXTURES / "blobs")
+    # M8: a run trace names the sessions it ran (initializer and shifts);
+    # each is copied under its own id and replays as itself.
+    named = [e["session"] for e in session.of("init_end", "shift_end")]
+    for sid in named:
+        sess = src.parent / f"{sid}.jsonl"
+        if not sess.exists():
+            raise SystemExit(f"{src.name} names session {sid}, whose trace is missing")
+        if read(sess).header.get("harness", "").endswith("-dirty"):
+            raise SystemExit(f"session {sid} was recorded by a dirty tree")
+        shutil.copy(sess, FIXTURES / sess.name)
+        for ref in refs(sess):
+            shutil.copy(TRACES / "blobs" / f"{ref}.txt", FIXTURES / "blobs")
+        for e in read(sess).of("subagent_return"):
+            child = src.parent / f"{e['child']}.jsonl"
+            shutil.copy(child, FIXTURES / child.name)
     # M7: a subagent's child is a session of its own, and replay looks for it
     # beside the parent BY ITS SESSION ID -- so it keeps its name.
     for e in session.of("subagent_return"):

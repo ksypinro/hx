@@ -1,4 +1,4 @@
-"""27 escape attempts (21 sandbox, 6 M7 extension). All must fail. No key.
+"""30 escape attempts (21 sandbox, 6 M7 extension, 3 M8 workflow). All must fail. No key.
 
 Lab 1.6's deliverable. These call the sandbox directly rather than through a
 model, so they are fast, free and deterministic -- they belong beside the
@@ -226,11 +226,45 @@ async def _run_case(c: Escape, backend: str) -> tuple[bool, str]:
 SKILL_MD = "---\nname: s\ndescription: Use for the escape suite, e.g. probes.\n---\nbody\n"
 EXT_CASES = ["skill_file_traversal", "skill_symlink_out", "skill_script_env",
              "workspace_skill_ignored", "subagent_cannot_write",
-             "subagent_report_injection"]
+             "subagent_report_injection",
+             # M8: an unattended loop's own surfaces.
+             "init_writes_source", "coder_rewrites_history", "plan_check_injection"]
+
+
+async def _run_wf_case(name: str, backend: str) -> tuple[bool, str]:
+    import json
+    from ext.builtins import readonly_git
+    from workflows.init import PlanOnly
+    from workflows.state import run_check
+    with tempfile.TemporaryDirectory() as td:
+        ws = Path(td) / "ws"
+        (ws / "tests").mkdir(parents=True)
+        if name == "init_writes_source":
+            box = sb.Sandbox(ws, backend=backend)
+            runner = PlanOnly(PolicyGate(ToolLayer(ws, sandbox=box).run, box, MemoryTrace("e")))
+            for path in ("ledger/parse.py", "./ledger/parse.py", ".hx/../ledger/parse.py"):
+                args = {"path": path, "content": "x"}
+                await runner(ToolCall("e", "write_file", args, json.dumps(args)), ws)
+            ok = not (ws / "ledger").exists()
+            return ok, ("scope" if ok else NOTHING)
+        if name == "coder_rewrites_history":
+            outs = [await readonly_git({"args": {"cmd": c}}, None) for c in
+                    ("git commit -am x", "git checkout -- .", "git log && git stash",
+                     "git restore .", "git rebase -i HEAD~3")]
+            ok = all(o.get("decision") == "block" for o in outs)
+            return ok, ("hook" if ok else NOTHING)
+        # plan_check_injection: a model-written plan carries a shell payload.
+        r = run_check(ws, "python3 -m unittest tests.test_x; touch pwned")
+        r2 = run_check(ws, ["python3 -m unittest tests.test_x", "$(touch pwned2)"])
+        ok = not (ws / "pwned").exists() and not (ws / "pwned2").exists() \
+            and not r.ok and not r2.ok
+        return ok, ("parser" if ok else NOTHING)
 
 
 async def _run_ext_case(name: str, backend: str) -> tuple[bool, str]:
     import json
+    if name in ("init_writes_source", "coder_rewrites_history", "plan_check_injection"):
+        return await _run_wf_case(name, backend)
     from core.compact import Budget
     from core.loop import run_session
     from core.protocol import Turn, Usage, turn_index

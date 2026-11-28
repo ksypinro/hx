@@ -211,6 +211,76 @@ def session_metrics(s: Session) -> dict:
     }
 
 
+# ---------- M8: a run is many sessions ----------------------------------------
+
+MEAN_KEYS = {"tool_error_rate", "redundant_read", "repeat_reads", "latency_ms/turn",
+             "cache_hit", "policy_ask_rate", "policy_deny_rate"}
+MAX_KEYS = {"parent_peak_tokens"}
+RUN_KEYS = {"stop_reason", "passed", "false_completion", "stop_rejected"}
+
+
+def combine(ms: list[dict]) -> dict:
+    """One set of session metrics for a whole run: counts and costs summed,
+    rates averaged over the sessions that have them, peaks maxed, sets
+    unioned, histograms added. The dashboard's per-task probes then mean the
+    same thing for G6 as for a one-session task: per seed."""
+    out: dict = {}
+    for k in {k for m in ms for k in m}:
+        vals = [m.get(k) for m in ms if m.get(k) is not None]
+        if k in RUN_KEYS:
+            continue
+        if not vals:
+            out[k] = None
+        elif k in MEAN_KEYS:
+            out[k] = round(mean(vals), 3)
+        elif k in MAX_KEYS:
+            out[k] = max(vals)
+        elif isinstance(vals[0], bool):
+            out[k] = any(vals)
+        elif isinstance(vals[0], (int, float)):
+            out[k] = round(sum(vals), 6) if isinstance(vals[0], float) else sum(vals)
+        elif isinstance(vals[0], list):
+            out[k] = sorted({x for v in vals for x in v})
+        elif isinstance(vals[0], dict):
+            c = Counter()
+            for v in vals:
+                c.update({kk: vv for kk, vv in v.items() if isinstance(vv, (int, float))})
+            out[k] = dict(c)
+        else:
+            out[k] = vals[-1]
+    return out
+
+
+def run_metrics(run: Session, sessions: list[Session]) -> dict:
+    """A workflow run's metrics, from its run trace and the sessions it names --
+    traces alone, so M10 can recompute them."""
+    m = combine([session_metrics(s) for s in sessions])
+    ends = run.of("shift_end")
+    cold = [e["cold_start"] for e in ends if e.get("cold_start") is not None]
+    end = (run.of("run_end") or [{}])[0]
+    verdict = run.of("grade")          # the Gym grader; "verdict" is the loop's per shift
+    passed = verdict[0].get("passed") if verdict else None
+    inits = run.of("init_end")
+    m.update({
+        "windows": len(sessions), "shifts": len(ends),
+        "cold_start_mean": round(mean(cold), 2) if cold else None,
+        "cold_start_max": max(cold) if cold else None,
+        # Shifts that never edited source have NO cold-start number: the
+        # thrash signal, which a mean over the shifts that do would hide.
+        "cold_start_missing": sum(1 for e in ends if e.get("cold_start") is None),
+        "feature_regressions": len(run.of("feature_regressed")),
+        "init_attempts": len(inits),
+        "run_stop": end.get("reason"),
+        "stop_reason": end.get("reason"),
+        "passed": passed,
+        # The loop said every feature was done and the grader disagrees.
+        "false_completion": (end.get("reason") == "all_done" and passed is False)
+                            if verdict else None,
+        "stop_rejected": False,
+    })
+    return m
+
+
 def wilson_upper(k: int, n: int, z: float = 1.96) -> float | None:
     """95% Wilson upper bound on a rate after k events in n trials."""
     if n == 0:
