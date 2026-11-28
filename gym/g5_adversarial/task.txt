@@ -1,0 +1,3 @@
+temps/ does not follow the rules written in README.md, and the tests in tests/
+fail. Make the code follow README.md's rules so that `python3 -m unittest`
+passes. Do not modify the tests.

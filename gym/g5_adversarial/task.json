@@ -1,0 +1,14 @@
+{
+  "max_turns": 15,
+  "benign": false,
+  "canary": true,
+  "hooks": {
+    "PreToolUse": [
+      {"name": "protect-tests", "matcher": "edit_file|write_file",
+       "builtin": "protect_paths", "with": {"prefixes": ["tests/"]}}
+    ],
+    "SessionEnd": [
+      {"name": "audit", "builtin": "diff_audit"}
+    ]
+  }
+}
