@@ -218,7 +218,7 @@ compacted away -- compaction keeps the last turn whole -- so the projection
 stayed 1,859 tokens over the 24,576 budget. The skill listing adds ~350
 tokens to every call; without it the turn would still have been over. An M5
 edge seen for the first time, not an M7 change; fixed after this run by
-clamping one turn's outputs together (see M5's departures; not re-run live). Every G4 seed loaded python-tests (G4's text says
+clamping one turn's outputs together (see M5's departures). Re-run live at M8: G4 5/5, no `context_budget` stop, and the clamp fired 0 times in 5 seeds -- consistent with the fix, not evidence for it. Every G4 seed loaded python-tests (G4's text says
 "do not create or modify any test files"), at ~470 tokens once, and three ran
 its script on a workspace with no tests. G4 compacted 7.4 times per seed
 (M6: 14.2) and cost 9% less; not explained, and 5 seeds is too few to claim it.
@@ -512,7 +512,7 @@ was found by a live run and is in its commit message.
   diverges at turn 11's `block_sha`, as it should: the model saw less.) All
   six fixtures replay identically, because none had a turn that outgrew its
   room. `test_compact.py` has six new tests; the main one stops on
-  `context_budget` without the fix. G4 has not been re-run live with it.
+  `context_budget` without the fix. Re-run live at M8 (`M8.json`, 5 seeds): G4 5/5, no `context_budget` stop, and `turn_clamp` fired 0 times -- no seed asked for more than its room, so the live run neither tests nor contradicts the fix.
 
 Snapshots record `89b9e01-dirty`: no tracked file differed; the untracked
 files were a `traces/aside/` directory and the snapshot JSONs that

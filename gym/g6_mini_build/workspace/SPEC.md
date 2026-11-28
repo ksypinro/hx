@@ -21,8 +21,9 @@ before it. Each is done when its acceptance criteria hold.
 
 - A blank line, or one whose first non-space character is `#`, returns None.
 - The date is ISO `YYYY-MM-DD`; anything else is invalid.
-- The category is trimmed and title-cased: ` eating out ` -> `Eating Out`.
-  An empty category is invalid.
+- The category is trimmed at both ends (spaces inside it are kept as they
+  are) and title-cased: ` eating out ` -> `Eating Out`. An empty category
+  is invalid.
 - The amount accepts an optional sign (`+`/`-`), thousands separators
   (`1,234.50`), and accounting negatives in parentheses (`(12.50)` is
   -1250). It has at most two decimal places: `12` -> 1200, `12.5` -> 1250,
