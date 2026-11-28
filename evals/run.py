@@ -480,7 +480,7 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
     for task_dir in discover(only):
         status = check_verifier(task_dir)
         print(f"verifier   {task_dir.name:<14} {status}")
-        if status != "ok":
+        if not status.startswith("ok"):     # G5: "ok (7 controls)"
             raise SystemExit(f"Fix {task_dir.name}'s grader before evaluating.")
         results, errors = [], []
         for s in range(seeds):
