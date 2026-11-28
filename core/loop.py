@@ -19,10 +19,10 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import config, egress, memory, policy, sandbox, tools
+from . import boundary, config, egress, memory, policy, sandbox, taint, tools
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Summarizer, TurnClamp, clamp, compact, project, reply_size,
-                      turn_room)
+                      estimate, turn_room)
 from .context import ContextConfig, Env, assemble
 from .extension import Extension, system_for
 from .model import ContextExceeded, ModelError
@@ -111,7 +111,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                       extensions: tuple[Extension, ...] = (),
                       agent: str | None = None,
                       wrap_up: str | None = None,
-                      handoff_after_compactions: int | None = None) -> dict:
+                      handoff_after_compactions: int | None = None,
+                      security=_AUTO) -> dict:
     # max_turns is a parameter, not just the constant, because it is
     # configuration and the trace records it. Replay re-runs a session under
     # the cap it was recorded with, so raising the default does not
@@ -146,12 +147,21 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
     session_specs = [*(specs if specs is not None else tools.SPECS),
                      *(s for e in extensions for s in e.specs)]
     session_system = system_for(extensions, base_system)
+    # M9. Captured once, recorded, and passed back by replay -- like env. A
+    # pre-M9 trace replays with security=None: no clause, no marking, no taint.
+    if security is _AUTO:
+        security = boundary.Security.capture()
+    if security is not None and security.nonce:
+        session_system += "\n\n" + boundary.CLAUSE     # static: the prefix stays shared
+    taint_state = None
+    if tool_runner is None and security is not None and security.taint:
+        taint_state = taint.Taint.for_session(workspace)
     if tool_runner is None:
         # The default stack, outermost first: hooks -> [extensions] -> policy
         # gate -> tool layer -> sandbox. Each is a runner wrapping a runner,
         # which is why nothing else in this function changed when M3, M6 or
         # M7 landed. Hooks see every call, a skill or a search included.
-        inner = policy.PolicyGate(layer.run, box, trace)
+        inner = policy.PolicyGate(layer.run, box, trace, taint=taint_state)
         for e in reversed(extensions):      # the first extension is outermost
             if e.wrap:
                 inner = e.wrap(inner)
@@ -194,7 +204,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                tools=[s.name for s in session_specs],
                # M9: what contained this session's programs. A result measured
                # with containment and one without are different experiments.
-               egress=box.egress_json() if box is not None else None)
+               egress=box.egress_json() if box is not None else None,
+               security=security.to_json() if security is not None else None)
     # A hook config inside the workspace is never loaded -- it would be code
     # execution by cloning a repository -- and never silently ignored either.
     for rel in WORKSPACE_CONFIGS:
@@ -463,7 +474,13 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                              projected=project(last, appended, reply=last_reply),
                              reply=reply_size(reply),
                              compact_next=(turn + 1) in budget.force_turns)
-            fitter = TurnClamp(*room, len(reply.tool_calls)) if room else None
+            # M9: each result is shown inside the boundary's wrapper, whose
+            # tokens come out of the same room -- or a fitted turn overflows by
+            # exactly that much (test_compact's M7 case caught it).
+            wrap_cost = (estimate(boundary.mark("", security.nonce)) + 1
+                         if security is not None and security.nonce else 0)
+            fitter = (TurnClamp(*room, len(reply.tool_calls), overhead=wrap_cost)
+                      if room else None)
             for call in reply.tool_calls:
                 trace.emit("tool_call_start", turn=turn, id=call.id,
                            tool=call.name, args=call.args, raw_args=call.raw_args)
@@ -508,6 +525,16 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                            output_sha=digest(result.output),
                            ms=round((time.perf_counter() - t1) * 1000))
                 seen = result.output if seen is None else seen
+                # M9: what tainted the session, and the run's own files.
+                if taint_state is not None:
+                    taint_state.observe(call.name, call.args, result.ok)
+                # M9: data reaches the model inside the session's wrapper;
+                # harness text (a refusal, a block) stays outside it. The trace
+                # above holds the raw output; replay re-wraps with the nonce.
+                if boundary.should_mark(security, result.error_kind):
+                    if boundary.spoof_suspected(seen):
+                        trace.emit("spoof_suspected", turn=turn, id=call.id)
+                    seen = boundary.mark(seen, security.nonce)
                 state["history"].append(ToolStep(call.id, call.name, seen))
                 appended.append(seen)
                 refused_in_a_row = (refused_in_a_row + 1
@@ -530,6 +557,8 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                    compactions=n_compactions, stop_rejections=rejections)
         raise
 
+    if taint_state is not None:
+        taint_state.prov.save(workspace)     # M9: survives windows (M8's .hx/)
     trace.emit("session_end", stop_reason=stop_reason, turns=turn,
                input_tokens=tok_in, output_tokens=tok_out,
                compactions=n_compactions, stop_rejections=rejections)

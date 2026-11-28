@@ -157,11 +157,12 @@ class PolicyGate:
     the structured tools whose paths already passed, and the shell rules
     default to ask rather than allow."""
 
-    def __init__(self, inner, sandbox, trace, *, approve=None):
+    def __init__(self, inner, sandbox, trace, *, approve=None, taint=None):
         self.inner = inner
         self.sandbox = sandbox
         self.trace = trace
         self.approve = approve          # None => headless
+        self.taint = taint              # M9: core/taint.Taint, or None
         self.decisions: list[Decision] = []
 
     def decide(self, call: ToolCall) -> Decision:
@@ -170,8 +171,17 @@ class PolicyGate:
                             "the arguments were not valid JSON, so the gate "
                             "cannot see what this call would do.")
         if call.name == "bash":
-            return _bash(call, self.sandbox)
-        return _path_tool(call, self.sandbox)
+            d = _bash(call, self.sandbox)
+        else:
+            d = _path_tool(call, self.sandbox)
+        # M9: one more stage, on what M3 ALLOWED. Taint can turn an allow into
+        # an ask, never a deny into an allow: a bug in it costs utility, not
+        # safety.
+        if d.outcome == ALLOW and self.taint is not None:
+            t = self.taint.decide(call.name, call.args)
+            if t is not None:
+                return Decision(ASK, *t)
+        return d
 
     def _refusal(self, call: ToolCall, d: Decision, *, headless=False,
                  refused=False) -> str:

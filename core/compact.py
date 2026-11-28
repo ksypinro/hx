@@ -319,8 +319,11 @@ def cut_for_turn(call, text: str, *, allow: int) -> str:
 class TurnClamp:
     """Shares one turn's room out across its calls, in call order."""
 
-    def __init__(self, room: int, basis: str, calls: int):
+    def __init__(self, room: int, basis: str, calls: int, overhead: int = 0):
         self.room, self.basis, self.left, self.calls = room, basis, room, calls
+        # M9: tokens every result costs on top of its text -- the boundary's
+        # <data-...> wrapper. Zero without one, so pre-M9 replays are unchanged.
+        self.overhead = overhead
         self.tokens = self.shown = 0
         self.cut: list[dict] = []
 
@@ -330,11 +333,12 @@ class TurnClamp:
         # Once one result is cut, every later one is the note alone: leftover
         # reserve would otherwise show a stray line or two past a withheld
         # window -- a hole the model has to notice.
-        allow = 0 if self.cut else self.left - NOTE_RESERVE * self.calls
+        allow = 0 if self.cut else (self.left - (NOTE_RESERVE + self.overhead) * self.calls
+                                    - self.overhead)
         cost = estimate(text)
-        self.tokens += cost
-        shown = None if cost <= allow else cut_for_turn(call, text, allow=allow)
-        used = cost if shown is None else estimate(shown)
+        self.tokens += cost + self.overhead
+        shown = None if cost <= allow else cut_for_turn(call, text, allow=max(allow, 0))
+        used = (cost if shown is None else estimate(shown)) + self.overhead
         self.left -= used
         self.shown += used
         if shown is not None:

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .compact import Budget, Summary
+from .boundary import Security
 from ext.hooks import BLOCK, HookResult, spec_from_json
 from .context import Env
 from .loop import MAX_TURNS, run_session
@@ -341,6 +342,9 @@ async def replay(path: str | Path) -> ReplayResult:
                           summarize=summ,
                           # M6: the RECORDED hook decisions; nothing runs.
                           hooks=RecordedHooks(session),
+                          # M9: the RECORDED boundary -- the same nonce, so the
+                          # same bytes; None for pre-M9 traces, which had none.
+                          security=Security.from_json(start.get("security")),
                           extensions=extensions, **agent_kw)
     except OverranRecording as exc:
         overran = exc

@@ -17,6 +17,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from core.boundary import Security
 from core.model import ModelError
 from core.trace import Trace, read
 
@@ -344,7 +345,8 @@ async def run(ws: Path, task: str, *, model, cfg: LoopConfig, trace_root: Path,
         feature = state.feature(fid)
         run["shift"] += 1
         n = run["shift"]
-        b = brief(state, feature) if cfg.brief else ""
+        sec = Security.capture()              # M9: one nonce for the brief and its shift
+        b = brief(state, feature, nonce=sec.nonce) if cfg.brief else ""
         rt.emit("shift_start", shift=n, feature=fid, cost_so_far=round(run["cost"], 6),
                 idle_s=round(time.monotonic() - last_end, 2), brief=bool(b))
 
@@ -360,7 +362,7 @@ async def run(ws: Path, task: str, *, model, cfg: LoopConfig, trace_root: Path,
                     trace_root=trace_root, max_turns=cfg.shift_turns, brief_text=b,
                     hook_specs=hook_specs, places=places, make_extensions=make_extensions,
                     budget=budget, handoff_after_compactions=cfg.handoff_after_compactions,
-                    trace_cb=in_flight), timeout=cfg.shift_timeout_s)
+                    trace_cb=in_flight, security=sec), timeout=cfg.shift_timeout_s)
                 break
             except asyncio.TimeoutError:
                 shift = shift_from_trace(run["in_flight"]["trace"], n, fid, "timeout")

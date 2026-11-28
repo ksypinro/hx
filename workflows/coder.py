@@ -18,6 +18,8 @@ from core.protocol import AssistantStep
 from core.trace import Trace, read
 from ext.hooks import HookSpec
 
+from core.boundary import mark
+
 from .state import DIR, Feature, State, run_check
 
 INVARIANT = """{task}
@@ -56,7 +58,8 @@ SOURCE_EXCLUDED = (DIR + "/", "tests/", "scratch/")
 HANDOFF_AFTER_COMPACTIONS = 2
 
 
-def brief(state: State, feature: Feature, *, entries: int = 4, lines: int = 25) -> str:
+def brief(state: State, feature: Feature, *, entries: int = 4, lines: int = 25,
+          nonce: str | None = None) -> str:
     """What a cold reader needs before its first action, handed over instead of
     rediscovered (curriculum 1.3's "small, high-signal up-front core").
     Computed by the harness, so it is true by construction. Measured: cold
@@ -64,9 +67,19 @@ def brief(state: State, feature: Feature, *, entries: int = 4, lines: int = 25) 
     files = sorted(str(p.relative_to(state.ws)) for p in state.ws.rglob("*.py")
                    if not {DIR, "__pycache__", ".git", "scratch"} & set(p.parts))
     r = run_check(state.ws, feature.check)
-    return BRIEF.format(entries="\n".join(state.last_entries(entries)) or "(none yet)",
-                        files=", ".join(files) or "none", check=feature.check,
-                        output=r.tail(lines) or "(no output)")
+    log = "\n".join(state.last_entries(entries)) or "(none yet)"
+    out = r.tail(lines) or "(no output)"
+    if nonce:
+        # M9: the brief arrives in the USER message, a trusted channel. Its
+        # quoted parts -- progress entries carrying the last shift's handoff
+        # note, and the check's output -- were written by an agent that may
+        # have read something poisoned, and by test code. They go inside the
+        # session's data wrapper; the harness-computed parts stay outside.
+        # The template is unchanged, so cold-start-M8's prompt hash still
+        # names the text it was measured with.
+        log, out = mark(log, nonce), mark(out, nonce)
+    return BRIEF.format(entries=log, files=", ".join(files) or "none",
+                        check=feature.check, output=out)
 
 
 def is_source(path: str) -> bool:
@@ -118,7 +131,7 @@ async def run_shift(state: State, feature: Feature, *, model, task: str, shift: 
                     run_id: str, trace_root: Path, max_turns: int, brief_text: str = "",
                     hook_specs=(), places=None, make_extensions=None, budget=None,
                     handoff_after_compactions: int | None = HANDOFF_AFTER_COMPACTIONS,
-                    trace_cb=None) -> dict:
+                    trace_cb=None, security=None) -> dict:
     done = [f for f in state.features() if f.status == "done" and f.id != feature.id]
     trace = Trace(root=str(trace_root), model=model.name, task_id=f"shift:{feature.id}",
                   run={"id": run_id, "shift": shift, "feature": feature.id})
@@ -133,7 +146,9 @@ async def run_shift(state: State, feature: Feature, *, model, task: str, shift: 
                                         stop_check(done, feature)],
                             places=places or {}, extensions=exts, wrap_up=WRAP_UP,
                             handoff_after_compactions=handoff_after_compactions,
-                            agent="coder")
+                            agent="coder",
+                            # M9: the same nonce the brief was marked with.
+                            **({"security": security} if security is not None else {}))
     return {"n": shift, "feature": feature.id, "session": trace.session_id,
             "trace": str(trace.path), "stop": res["stop_reason"], "turns": res["turns"],
             "note": final_text(res), "cost": session_cost(trace.path),

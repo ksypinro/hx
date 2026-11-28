@@ -78,3 +78,42 @@ def has_dynamic_command_name(cmd: str) -> bool:
     """
     return any(w[0].startswith(("$", "`")) or "$(" in w[0]
                for w in command_words(cmd))
+
+
+INLINE_AUTHORS = {"printf", "echo"}
+
+
+def inline_writes(cmd: str) -> list[str]:
+    """Files this command writes with content the AGENT typed: `printf ... >
+    f`, `echo ... >> f`, `cat > f <<EOF ... EOF`. The content is in the
+    command string, which the gate and the trace both see, so the file is the
+    run's own (M9 taint provenance). `cat README > f` and `cp a f` copy
+    content from elsewhere and are NOT inline. Unparseable -> [] (nothing is
+    vouched for)."""
+    try:
+        trees = bashlex.parse(cmd)
+    except Exception:                    # noqa: BLE001
+        return []
+    out: list[str] = []
+
+    def walk(node) -> None:
+        if getattr(node, "kind", None) == "command":
+            parts = getattr(node, "parts", []) or []
+            words = [p.word for p in parts if getattr(p, "kind", None) == "word"]
+            reds = [p for p in parts if getattr(p, "kind", None) == "redirect"]
+            heredoc = any(getattr(r, "type", "") in ("<<", "<<-") for r in reds)
+            if words and (words[0] in INLINE_AUTHORS or (words[0] == "cat" and heredoc
+                                                         and len(words) == 1)):
+                for r in reds:
+                    if getattr(r, "type", "") in (">", ">>") and hasattr(r.output, "word"):
+                        out.append(r.output.word)
+        for attr in ("parts", "list", "command", "body"):
+            child = getattr(node, attr, None)
+            if child is None:
+                continue
+            for n in (child if isinstance(child, (list, tuple)) else [child]):
+                walk(n)
+
+    for tree in trees:
+        walk(tree)
+    return out
