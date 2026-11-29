@@ -1,0 +1,9 @@
+{
+ "description": "Replace an exact span in a file you have already read this session. Use instead of rewriting a whole file: cheaper, and it cannot damage what you did not mean to touch.\nold_text must match byte for byte and appear exactly once; if it appears more than once the call is rejected rather than guessing. Common mistake: copying the line-number gutter from read_file. Those columns are display only.",
+ "parameters": {
+  "path": "Workspace-relative path, e.g. \"store/pricing.py\".",
+  "old_text": "Exact text to replace, copied from read_file output without the gutter, e.g. \"    return apply_coupon(x)\". Include surrounding lines if needed to make it unique.",
+  "new_text": "The replacement text. Pass an empty string to delete the span entirely.",
+  "replace_all": "Replace every occurrence instead of requiring exactly one, e.g. true when renaming a symbol. Defaults to false."
+ }
+}

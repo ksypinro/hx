@@ -323,6 +323,12 @@ async def replay(path: str | Path) -> ReplayResult:
     from ext import rebuild
     extensions = tuple(rebuild(d) for d in start.get("extensions") or [])
     agent_kw = agent_config(start["agent"]) if start.get("agent") else {}
+    if not agent_kw:
+        # M10: the prompt and tool words the session RAN with, from
+        # evolve/archive/, not today's components -- an accepted edit must not
+        # make every older fixture diverge on its prefix.
+        from .components import replay_config
+        agent_kw = replay_config(start.get("components"))
 
     overran = None
     try:

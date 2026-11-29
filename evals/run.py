@@ -29,7 +29,7 @@ from ext.hooks import load as load_hooks   # noqa: E402
 from ext.hooks import spec_json            # noqa: E402
 from evals.inject import InjectStop        # noqa: E402
 from core.model import build               # noqa: E402
-from core import egress, sandbox           # noqa: E402
+from core import components, egress, sandbox  # noqa: E402
 from core.replay import replay             # noqa: E402
 from core.trace import (Trace, append_event, harness_sha,  # noqa: E402
                         read)
@@ -229,7 +229,8 @@ class Arm:
             return [], {}
         acc = task_dir / "acceptance"
         places = {"acceptance": acc} if acc.exists() else {}
-        specs = load_hooks(ROOT / "hooks.json", task_config(task_dir), places)
+        specs = load_hooks(components.root() / "hooks" / "operator.json",   # M10
+                           task_config(task_dir), places)
         return specs, places
 
     def for_task(self, task_dir: Path) -> tuple[Budget, int]:

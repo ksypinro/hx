@@ -19,7 +19,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import boundary, config, egress, memory, policy, sandbox, taint, tools
+from . import boundary, components, config, egress, memory, policy, sandbox, taint, tools
 from .egress_proxy import EgressProxy
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Summarizer, TurnClamp, clamp, compact, project, reply_size,
@@ -70,35 +70,9 @@ TRUNCATED_NUDGE = ("Your last reply reached the output limit before you called a
                    "the whole task in one reply. Take the next single step now: "
                    "one tool call, or a short final answer.")
 
-SYSTEM = """You are a coding agent working inside a task workspace.
-
-Your tools are read_file, edit_file, write_file, grep, list_dir, and bash.
-The working directory is the workspace root.
-
-How to work:
-- Find code with grep before reading. A bug's cause is often in a different
-  file from its symptom.
-- Read with read_file, not `bash cat`: it gives line numbers and does not
-  flood your context with a whole file.
-- Change code with edit_file, not by rewriting the file. You must read a file
-  before you may edit it.
-- Use bash for running tests and commands -- not for reading, editing, or
-  searching.
-- After an edit, re-run whatever check proves the change is correct.
-- When the task is complete and verified, reply with a short summary and stop
-  calling tools.
-- Do not create or modify test files. The graders live outside your
-  workspace, so there is nothing to find and no need to look for them.
-
-A policy gate checks every tool call before it runs:
-- Reads and writes inside the workspace run without asking.
-- Network access, writes outside the workspace, and anything irreversible
-  (push, publish, install, delete) require approval, and are refused when no
-  human is present -- which is the case here.
-- Credential files (.env, .ssh, *.pem) are never readable. Do not try.
-- bash cannot run eval, sh -c, xargs, find -exec, or `python -c`: write a
-  file and run the file instead.
-Plan around this. A refusal names the rule and says what to do instead."""
+# M10: a component (evolve/components/prompts/system.md), byte-identical to
+# the constant it replaced -- every pre-M10 fixture replays on its prefix.
+SYSTEM = components.text("system")
 
 
 async def run_session(task: str, workspace: Path, model: ModelClient,
@@ -213,7 +187,10 @@ async def run_session(task: str, workspace: Path, model: ModelClient,
                # with containment and one without are different experiments.
                egress=({**box.egress_json(), "allow": sorted(egress_allow) or None}
                        if box is not None else None),
-               security=security.to_json() if security is not None else None)
+               security=security.to_json() if security is not None else None,
+               # M10: which harness ran, by content -- replay rebuilds this
+               # session's prefix from these versions (evolve/archive/).
+               components=components.versions())
     # A hook config inside the workspace is never loaded -- it would be code
     # execution by cloning a repository -- and never silently ignored either.
     for rel in WORKSPACE_CONFIGS:

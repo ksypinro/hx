@@ -22,7 +22,8 @@ Where hooks sit:
                (do_compact), SessionEnd. These change control flow or the
                compacted block, so replay serves them from the recording.
 
-Configuration comes from the operator (hooks.json at the hx root) and the
+Configuration comes from the operator (evolve/components/hooks/operator.json
+since M10; hooks.json at the hx root before) and the
 task (task.json) -- never from the workspace. A hook config the agent can
 edit is a Stop gate the agent can delete.
 """

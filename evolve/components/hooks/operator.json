@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {"name": "format", "matcher": "edit_file|write_file", "builtin": "format_python"}
+    ]
+  }
+}

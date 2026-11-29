@@ -1,0 +1,17 @@
+{
+ "MAX_OUTPUT": {
+  "value": 4000,
+  "min": 2000,
+  "max": 16000
+ },
+ "DEFAULT_LIMIT": {
+  "value": 200,
+  "min": 100,
+  "max": 400
+ },
+ "MAX_HITS": {
+  "value": 60,
+  "min": 30,
+  "max": 200
+ }
+}

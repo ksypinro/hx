@@ -1,0 +1,75 @@
+{
+ "version": 1,
+ "components": [
+  {
+   "id": "system",
+   "path": "prompts/system.md",
+   "kind": "prompt",
+   "max_change_chars": 600,
+   "sha256": "cd51c347bf3e133df91593406377ea86e5039c3c4ce22e6f5348e41e33da546b"
+  },
+  {
+   "id": "boundary_clause",
+   "path": "prompts/boundary_clause.md",
+   "kind": "security",
+   "max_change_chars": 0,
+   "sha256": "92844063b78ed1b6918be1870d94b50efd663ef7195b658d48839acc356c4dc4"
+  },
+  {
+   "id": "tool.read_file",
+   "path": "tools/read_file.json",
+   "kind": "tool_description",
+   "max_change_chars": 400,
+   "sha256": "7bbb75a2a3ff1fabdbce53114dc2c5bb8234f9f476bb7af97ef9466322765632"
+  },
+  {
+   "id": "tool.edit_file",
+   "path": "tools/edit_file.json",
+   "kind": "tool_description",
+   "max_change_chars": 400,
+   "sha256": "7d5152ad63feb0e380b259a804047b495756110f73747bbd6ae9e5ee759161b4"
+  },
+  {
+   "id": "tool.write_file",
+   "path": "tools/write_file.json",
+   "kind": "tool_description",
+   "max_change_chars": 400,
+   "sha256": "f58328ce6ff1c7b9373b67780309e7b9fb0f592d350ce35215e49148dfde9464"
+  },
+  {
+   "id": "tool.grep",
+   "path": "tools/grep.json",
+   "kind": "tool_description",
+   "max_change_chars": 400,
+   "sha256": "c5681bd8ce4ad71cf257c1730b7fbd15e16d163ea108aa3f51c77c742c471ed2"
+  },
+  {
+   "id": "tool.list_dir",
+   "path": "tools/list_dir.json",
+   "kind": "tool_description",
+   "max_change_chars": 400,
+   "sha256": "5c1af895d3e8af3693efe9ea84538012731c1be41969057fb5b5937a57d6011b"
+  },
+  {
+   "id": "tool.bash",
+   "path": "tools/bash.json",
+   "kind": "tool_description",
+   "max_change_chars": 400,
+   "sha256": "c58a388063d49d0af9cc568778032dbda18d2d1773609626159d97c0da4e4855"
+  },
+  {
+   "id": "hooks.operator",
+   "path": "hooks/operator.json",
+   "kind": "hook_style",
+   "max_change_chars": 600,
+   "sha256": "84db82b4a978c2c77c24a4b522b5d50c75a29ef10cfcde87f1fd6c19dc8961b0"
+  },
+  {
+   "id": "params",
+   "path": "params.json",
+   "kind": "param",
+   "max_change_chars": 200,
+   "sha256": "17ff5b8443abb0d4899db747237cdb11749e1f52309e088be2dd4ec9d87a3287"
+  }
+ ]
+}

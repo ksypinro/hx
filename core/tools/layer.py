@@ -17,16 +17,17 @@ import hashlib
 import re
 from pathlib import Path
 
+from .. import components
 from ..protocol import ToolCall
 from ..sandbox import Sandbox
 from .result import ToolResult
 from .specs import SPECS
 
 TIMEOUT_S = 60
-MAX_OUTPUT = 4000
-DEFAULT_LIMIT = 200
+MAX_OUTPUT = components.param("MAX_OUTPUT")      # M10: params.json, bounded
+DEFAULT_LIMIT = components.param("DEFAULT_LIMIT")
 MAX_LINE = 500          # a minified bundle must not eat the whole window
-MAX_HITS = 60
+MAX_HITS = components.param("MAX_HITS")
 IGNORED_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".pytest_cache"}
 
 # M0 built this phrase inline. Naming it made truncation detectable by
