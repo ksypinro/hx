@@ -1,0 +1,8 @@
+{
+ "description": "Read a window of a text file, with absolute line numbers in a gutter. Use instead of `bash cat`: it does not flood the context, and the numbers give you something to refer to. Long files come back a window at a time; the truncation notice names the exact next call.",
+ "parameters": {
+  "path": "Workspace-relative path, e.g. \"store/pricing.py\".",
+  "offset": "0-based line to start from, e.g. 200 to continue after a truncated first window. Omit to read from the top.",
+  "limit": "How many lines to return, e.g. 50 for a quick look. Defaults to 200."
+ }
+}

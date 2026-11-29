@@ -1,0 +1,1 @@
+{"ts": 1795926311.792, "proposal": "r1-p2", "metric": "refused:shell.unlisted.grep", "scope": "per session, g4_long_file", "baseline": 0.103, "expected": 0.03, "falsified_if": "> 0.08", "measured_seed": 0.05, "measured_candidate": null, "verdict": "n/a", "decision": "reject"}

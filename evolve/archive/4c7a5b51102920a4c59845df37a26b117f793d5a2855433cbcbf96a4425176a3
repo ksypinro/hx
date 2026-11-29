@@ -1,0 +1,9 @@
+{
+ "description": "Search file contents for a regular expression; returns matching lines as path:line: text. Start here when a bug's cause is somewhere other than its symptom. Search a short distinctive substring, not a whole line -- long patterns miss on whitespace you cannot see. This tool has no context option: you get matching lines only. To see the body around a hit, read_file with offset = (returned line number - 1) and limit 40. Do not reach for `bash grep -A/-B/-n`: the grep binary is not on the gate's allowlist and the whole call is refused.",
+ "parameters": {
+  "pattern": "Python regular expression, e.g. \"def line_total\".",
+  "path": "Directory to search under, e.g. \"store\". Defaults to the workspace root.",
+  "glob": "Filename pattern to restrict the search, e.g. \"*.py\". Defaults to every file.",
+  "ignore_case": "Match case-insensitively, e.g. true when unsure of capitalisation. Defaults to false."
+ }
+}
