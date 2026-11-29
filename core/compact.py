@@ -608,13 +608,47 @@ class Summarizer:
 
 # ---------- the block -------------------------------------------------------
 
+class Requests:
+    """M11. The user's messages, verbatim, in order -- written by the harness
+    from what was sent, never by the summariser from what it remembers. Same
+    reason as the Ledger: the thing that must survive compaction is never the
+    thing you ask a model to remember.
+
+    Empty with one exchange: that request is the opening, already protected,
+    and an empty render keeps every pre-M11 block -- and its block_sha --
+    byte-identical.
+    """
+    KEEP = 8          # the newest eight verbatim; older ones are counted
+    CAP = 600         # chars each; the full text is in the trace
+
+    def __init__(self):
+        self.items: list[tuple[int, str]] = []
+
+    def observe(self, n: int, text: str) -> None:
+        self.items.append((n, text))
+
+    def render(self) -> str:
+        if len(self.items) < 2:
+            return ""
+        older = len(self.items) - self.KEEP
+        lines = ["The user's messages, verbatim, oldest first. The newest is "
+                 "the one you are working on."]
+        if older > 0:
+            lines.append(f"({older} earlier request(s) not shown)")
+        for n, text in self.items[-self.KEEP:]:
+            t = text if len(text) <= self.CAP else text[:self.CAP] + " [...]"
+            lines.append(f"[{n}] {t}")
+        return "\n".join(lines)
+
+
 def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int,
-                 extra: str = "") -> str:
+                 extra: str = "", requests: str = "") -> str:
     return (f'<compacted-context compaction="{n}" turns="1-{turns}">\n'
             "Earlier turns were removed to stay within the context budget. "
             "The task is in the first message, unchanged. What follows is "
             "what the harness recorded, then your own summary.\n"
-            f"<what-did-not-work>\n{ledger.render()}\n</what-did-not-work>\n"
+            + (f"<requests>\n{requests}\n</requests>\n" if requests else "")   # M11
+            + f"<what-did-not-work>\n{ledger.render()}\n</what-did-not-work>\n"
             f"<harness-facts>\n{facts.render()}\n</harness-facts>\n"
             + (f"{extra}\n" if extra else "")   # M6: PreCompact hook context
             + f"<summary>\n{body}\n</summary>\n"
@@ -666,7 +700,7 @@ def plan_cut(history, view, budget: Budget, tools) -> tuple[int, int]:
 
 async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
                   ledger: Ledger, facts: Facts, summarize, tools, n: int,
-                  force_eviction: bool = False, extra: str = ""):
+                  force_eviction: bool = False, extra: str = "", requests: str = ""):
     """One compaction. Returns (new_history, event_fields). Never raises for
     a model-shaped reason: a failed summary falls back to the eviction digest.
 
@@ -692,7 +726,7 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
     body = s.text if s.ok else evicted_digest(dropped)
 
     folded = turn_index(history[:cut])                 # turns now inside the block
-    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra),
+    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra, requests),
                           turns=folded)
     new = [opening, block, *kept]
 

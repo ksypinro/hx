@@ -85,6 +85,7 @@ class CachePlan:
 @dataclass(frozen=True)
 class UserStep:
     text: str
+    exchange: int | None = None     # M11: set on the message that opens exchange 2, 3 ...
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,13 @@ def step_json(step: Step) -> dict:
     a trace recorded against one provider replay against another.
     """
     if isinstance(step, UserStep):
-        return {"role": "user", "text": step.text}
+        d = {"role": "user", "text": step.text}
+        if step.exchange is not None:
+            # M11. Absent from every pre-M11 step, so no fixture's context_sha
+            # moves; present from exchange 2 on, so the hash sees where
+            # requests begin (M16 counts them, M17 rewinds to them).
+            d["exchange"] = step.exchange
+        return d
     if isinstance(step, CompactedStep):
         # Its own role in the canonical form, so context_sha covers the block
         # and a compacted history can never hash like an uncompacted one.

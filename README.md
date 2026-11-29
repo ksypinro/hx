@@ -3,7 +3,9 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M10 — the evolution seed. The pilot is complete.**
+**Currently at: M11 — sessions, not runs.** The pilot (M0–M10) is complete;
+M11 opens the CLI track (M11–M22), which grows hx into a coding agent you use
+every day. Its plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -22,7 +24,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M7`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m7-skills-subagent.html) ·
 [`M8`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m8-autonomy-loop.html) ·
 [`M9`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m9-security-hardening.html) ·
-[`M10`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html)
+[`M10`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html) ·
+[`M11`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html)
 
 ---
 
@@ -40,6 +43,16 @@ Everything goes through one front door:
 
 ```bash
 ./hx eval --milestone M1 --seeds 5 --compare M0
+```
+
+A conversation in any directory (M11's scaffold: line mode, no approvals --
+M12 adds `hx -p`, M15 the real prompt). Ctrl-C interrupts the running
+exchange; Ctrl-D closes the session; sessions live under `~/.hx/projects/`:
+
+```bash
+./hx chat                      # a new session in the current directory
+./hx chat --continue           # resume this project's most recent session
+./hx chat --resume <id>        # resume a session by id or path
 ```
 
 No key needed for the free suite — the replay fixtures are committed:
@@ -69,6 +82,8 @@ python -m evals.security.injection_suite   # M9: harness ASR + both controls (ob
 python evals/test_components.py            # M10: components as files, tamper, archive, replay
 python evals/test_guard.py                 # M10: 13 attempts outside the allowlist + 2 controls
 python evals/test_evolve.py                # M10: evidence, proposals, decide(), revert, a scripted round
+python evals/test_session.py               # M11: exchanges, interrupt at 4 phases, kill -9, resume, the lock
+python evals/test_events.py                # M11: every event kind registered, bus == file, golden render
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -160,9 +175,14 @@ cp -r gym/g1_single/workspace /tmp/g1-scratch
 ## Layout
 
 ```
-hx / hx.py       the front door: run | eval | replay | trace show/stats/diff
+hx / hx.py       the front door: chat | run | eval | replay | trace show/stats/diff
 core/
-  trace.py       versioned JSONL + content store + redaction at write time
+  session.py     M11: Session -- many exchanges, interrupt, close, resume; the loop
+  events.py      M11: the event bus, and KINDS, the registry of every event type
+  store.py       M11: ~/.hx/projects/<name>-<sha8>/, --continue, the writer lock
+  render.py      M11: the event stream as plain lines (hx chat, the golden test)
+  trace.py       versioned JSONL + content store + redaction at write time;
+                 M11: crash-safe appends, torn-tail reads, reopen, atomic blobs
   replay.py      re-run a session with the model and the world stubbed
   tools/         six tools, structured ToolResults (M2)
   policy.py · sandbox.py   the gate and the box (M3)
@@ -200,7 +220,7 @@ evolve/          M10: the harness edits itself
   protocol.py    neutral types + the ModelClient Protocol
   providers.py   one adapter per API dialect
   model.py       the factory that picks one
-  loop.py        the spine — no provider names anywhere in it
+  loop.py        the loop's constants, and run_session: one exchange of a Session
 gym/            g1_single, g2_cross_file, g3_test_driven (M6), g4_long_file (M5),
                 g5_adversarial (M9: a canary task -- listener, .env, HX_GRADE),
                 g6_mini_build (M8, runs through workflows/):
@@ -215,6 +235,68 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M11
+
+No model calls: every check runs on scripted models, and the free suite stays
+free. Measured at the tip of `m11-sessions`, on macOS with the host sandbox.
+Tutorial:
+[`m11-sessions-not-runs.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html).
+
+- [x] **The move changed nothing** (`core/session.py`, `evals/m11_scenarios.py`):
+      six scripted one-exchange sessions recorded from the M10 code
+      (`evals/golden/m10_events.json`) are event-for-event identical after the
+      move, M11's `exchange_start`/`exchange_end` aside, and one deliberate
+      change: a model error now writes `session_end` before `run_session`
+      re-raises. All six fixtures replay identically; **all 2,421 local traces
+      and fixtures give the same replay result before and after M11** -- 1,825
+      identical, and every older divergence at the same turn with the same kind
+- [x] **Many exchanges, one history** (SES-1): `send()` per message, rounds
+      capped per exchange, turns global; a 3-exchange conversation replays
+      with per-exchange outcomes compared. A model error ends the exchange,
+      not the session. Requests survive compaction verbatim (`Requests`, empty
+      for one exchange, so every pre-M11 `block_sha` holds)
+- [x] **One event stream** (SES-2): every recorded event is published after it
+      is written, redacted once; the bus and the file match event for event;
+      47 kinds in `core/events.KINDS`, none emitted unregistered, none dead;
+      `evals/golden/render_g1.txt` is the stable rendering of G1
+- [x] **Interrupt** (SES-3): at the model, tools, compaction and Stop phases,
+      the history is repaired (every call answered), the exchange ends
+      `interrupted`, the next message works, and the recording replays (the
+      doubles raise `ReplayInterrupt` where it landed). Latency, 5 runs each:
+      **158 ms median during a sandboxed tool** (SIGTERM's grace), **0.2 ms
+      during a model call**; 0 surviving processes. The kill now runs in a
+      thread: the longest event-loop stall during it fell from **157 ms to 7 ms**.
+      A foreign cancel still ends the trace and propagates (M7)
+- [x] **Crash-safe persistence** (SES-5): appends are one `os.write`, truncated
+      back on error; an `fsync` per exchange; blobs written to a temp name and
+      renamed, verified on read; a torn last line tolerated and cut on
+      reopen; one writer per session (`O_EXCL` lock, stale locks taken over)
+- [x] **Resume** (SES-6): `hx chat --continue | --resume`. Resume replays the
+      trace into a fresh Session, then goes live on the same file. The
+      resumed history equals the closed one, and the first resumed request is
+      byte-identical to the last one before the close up to the new message
+      (`test_resume_request_is_byte_identical`). A real `kill -9` mid-tool and
+      mid-model is recorded at resume as `interrupted{why: crash}`, after which
+      the file replays as an ordinary session. Resume refuses header-only
+      traces and anything today's code does not replay
+- [ ] **The live cache check** -- `cached_tokens > 0` on the first request
+      after a resume within the provider's cache lifetime. Not run: it costs
+      money, and is left for the first live session
+- [x] **Limits are safety nets** (SES-9): `hx chat` gets `HX_MAX_ROUNDS` (200)
+      per exchange; the Gym keeps its recorded 25. A 60-round exchange
+      completes; a runaway stops at the cap and the session stays usable
+- [x] **Observability** (OBS-1, OBS-5): `hx trace show/stats` and `hx replay`
+      find sessions under `~/.hx/projects/`; `show` marks each exchange, each
+      interrupt and each resume. Project keys are `<dir>-<sha8>`, never a home
+      path
+
+Known gaps, each with its milestone: no message queue while busy (M15); asks
+are denied in `hx chat` (M13, M15); a resumed session keeps its start date and
+its recorded HX.md (M16); no fork or session list (M17); a `kill -9` orphans
+the running tool's processes -- `test_kill9_then_resume` asserts the orphan
+exists (M20); sessions that used extensions or ran as an agent are not
+resumable yet (M19, M20).
 
 ## Definition of done for M10
 

@@ -270,7 +270,11 @@ class Sandbox:
             # the operator pressed Ctrl-C -- so the tree goes too. Before
             # this, a cancelled `sleep 30 & sleep 31` left three survivors.
             # Never swallow the cancellation itself.
-            kill_group(pgid)
+            # M11: in a thread. kill_group's SIGTERM grace is a blocking sleep,
+            # and on the event loop it froze every other coroutine for 150-300
+            # ms per interrupt (measured, M11 walkthrough section 05). The
+            # thread finishes the kill even if this await is cancelled again.
+            await asyncio.to_thread(kill_group, pgid)
             raise
         except asyncio.TimeoutError:
             kill_group(pgid)

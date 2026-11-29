@@ -142,11 +142,20 @@ class Blobs:
         h = hashlib.sha256(text.encode("utf-8")).hexdigest()
         path = self.dir / f"{h}.txt"
         if not path.exists():                    # write-once, never rewrite
-            path.write_text(text, encoding="utf-8")
+            # M11: to a temp name, then an atomic rename. A blob killed
+            # mid-write under its FINAL name would be permanent -- put() skips
+            # names that exist -- and every later event with this hash would
+            # read garbage.
+            tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
         return h
 
     def get(self, ref: str) -> str:
-        return (self.dir / f"{ref}.txt").read_text(encoding="utf-8")
+        text = (self.dir / f"{ref}.txt").read_text(encoding="utf-8")
+        if len(ref) == 64 and hashlib.sha256(text.encode("utf-8")).hexdigest() != ref:
+            raise ValueError(f"blob {ref[:12]} does not match its hash: corrupt")
+        return text
 
 
 # ---------- writers --------------------------------------------------------
@@ -154,8 +163,12 @@ class Blobs:
 class Trace:
     """Append-only JSONL. Line 1 is always the header, and is not an event."""
 
+    bus = None              # M11: a core.events.Events the session attaches
+    torn_tail_bytes = 0     # M11: what reopen() cut off a torn last line
+    _lock = None
+
     def __init__(self, root: str | Path = "traces",
-                 session_id: str | None = None, **meta):
+                 session_id: str | None = None, *, lock: bool = False, **meta):
         self.session_id = session_id or f"{int(time.time())}-{uuid.uuid4().hex[:6]}"
         self.dir = Path(root)
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -164,6 +177,9 @@ class Trace:
         self.secrets = live_secrets()
         self.host = host_identity()
         self._seq = 0
+        if lock:                                   # M11: the store's sessions (I4)
+            from .store import acquire
+            self._lock = acquire(self.path)
         self._append({"type": "header", "schema": SCHEMA,
                       "session": self.session_id,
                       "started": round(time.time(), 3),
@@ -197,23 +213,89 @@ class Trace:
         return value
 
     def _pack(self, value):
-        value = self._scrub(value)
+        return self._pack_clean(self._scrub(value))
+
+    def _pack_clean(self, value):
+        """_pack for a value already redacted: emit() scrubs once and shares
+        the result between the file and the bus."""
         if isinstance(value, str) and len(value) > INLINE_MAX:
             return {"ref": self.blobs.put(value), "chars": len(value),
                     "preview": value[:160]}
         return value
 
     def _append(self, rec: dict) -> None:
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, default=str, ensure_ascii=False) + "\n")
+        """M11: one os.write on an O_APPEND descriptor, looping only on a short
+        write; on any error, truncate back to where the line began, so the
+        file never holds half an event (a full disk, section 14)."""
+        data = (json.dumps(rec, default=str, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        start = os.lseek(fd, 0, os.SEEK_END)      # one writer (the lock): ours
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+        except OSError:
+            os.ftruncate(fd, start)
+            raise
+        finally:
+            os.close(fd)
 
     def emit(self, type: str, **fields) -> dict:
         self._seq += 1
-        rec = {"seq": self._seq, "ts": round(time.time(), 3),
-               "session": self.session_id, "type": type,
-               **{k: self._pack(v) for k, v in fields.items()}}
+        head = {"seq": self._seq, "ts": round(time.time(), 3),
+                "session": self.session_id, "type": type}
+        clean = {k: self._scrub(v) for k, v in fields.items()}     # redact ONCE
+        rec = {**head, **{k: self._pack_clean(v) for k, v in clean.items()}}
         self._append(rec)
+        if self.bus is not None:
+            # M11: after _append -- on disk first, on screen second. Full text,
+            # not blob refs, but the SAME redacted text the file holds.
+            self.bus.publish({**head, **clean})
         return rec
+
+    def sync(self) -> None:
+        """M11: once per exchange, not per event -- a power cut loses at most
+        the running exchange, which resume already treats as a crash."""
+        try:
+            fd = os.open(self.path, os.O_RDONLY)
+        except FileNotFoundError:
+            return
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def release(self) -> None:
+        if self._lock is not None:
+            from .store import release
+            release(self._lock)
+            self._lock = None
+
+    @classmethod
+    def reopen(cls, path: str | Path) -> "Trace":
+        """M11: append to a session that already has a header -- resume. Takes
+        the writer lock (I4) and cuts a torn last line off BEFORE appending, or
+        it would sit in the middle of the file forever."""
+        from .store import acquire
+        path = Path(path)
+        t = object.__new__(cls)
+        t.session_id, t.dir, t.path = path.stem, path.parent, path
+        t.blobs = Blobs(path.parent)
+        t.secrets, t.host = live_secrets(), host_identity()
+        t.bus = None
+        t._lock = acquire(path)
+        raw = path.read_bytes()
+        keep = raw if raw.endswith(b"\n") else raw[:raw.rfind(b"\n") + 1]
+        if keep:
+            try:
+                json.loads(keep.splitlines()[-1])
+            except json.JSONDecodeError:           # a torn line that ends in \n
+                keep = keep[:keep.rstrip(b"\n").rfind(b"\n") + 1]
+        t.torn_tail_bytes = len(raw) - len(keep)
+        if t.torn_tail_bytes:
+            os.truncate(path, len(keep))
+        t._seq = sum(1 for line in keep.splitlines() if line.strip()) - 1   # minus header
+        return t
 
 
 class MemoryTrace:
@@ -228,11 +310,12 @@ class MemoryTrace:
     time.
     """
 
-    def __init__(self, session_id: str = "replay"):
+    def __init__(self, session_id: str = "replay", bus=None):
         self.session_id = session_id
         self.events: list[dict] = []
         self.path = None
         self._seq = 0
+        self.bus = bus             # M11: a replay can be rendered too
 
     def as_recorded(self, text: str) -> str:
         """Unchanged. Replay feeds this sink text that was redacted when it
@@ -245,6 +328,8 @@ class MemoryTrace:
         rec = {"seq": self._seq, "ts": 0.0, "session": self.session_id,
                "type": type, **fields}
         self.events.append(rec)
+        if self.bus is not None:
+            self.bus.publish(rec)
         return rec
 
 
@@ -271,8 +356,10 @@ def append_event(path: str | Path, type: str, **fields) -> dict:
 
 # ---------- reader ---------------------------------------------------------
 
-class Session:
-    """A trace loaded back, with blob refs resolved on demand."""
+class Recording:
+    """A trace loaded back, with blob refs resolved on demand. Called Session
+    until M11, when core/session.py's live Session arrived; the old name stays
+    as an alias for code that imported it."""
 
     def __init__(self, header: dict, events: list[dict], blobs: Blobs):
         self.header, self.events, self._blobs = header, events, blobs
@@ -291,10 +378,24 @@ class Session:
         return value or ""
 
 
-def read(path: str | Path) -> Session:
+Session = Recording          # pre-M11 name
+
+
+def read(path: str | Path, *, torn_tail_ok: bool = False) -> Recording:
+    """torn_tail_ok (M11, resume): an unparseable LAST line is the event that
+    was being written when the writer died -- it never happened. A bad line
+    anywhere else is corruption, and still raises."""
     path = Path(path)
     with path.open(encoding="utf-8") as f:
-        lines = [json.loads(l) for l in f if l.strip()]
+        raw = [l for l in f if l.strip()]
+    lines = []
+    for i, l in enumerate(raw):
+        try:
+            lines.append(json.loads(l))
+        except json.JSONDecodeError:
+            if torn_tail_ok and i == len(raw) - 1:
+                break
+            raise ValueError(f"{path}:{i + 1}: corrupt line in the middle of a trace") from None
     if not lines or lines[0].get("type") != "header":
         raise ValueError(f"{path}: no header line -- an M0 trace? Re-record it.")
     head = lines[0]
@@ -302,4 +403,4 @@ def read(path: str | Path) -> Session:
         raise ValueError(
             f"{path}: schema v{head.get('schema')}, this build reads v{SCHEMA}. "
             "Migrate the trace or re-record it.")
-    return Session(head, lines[1:], Blobs(path.parent))
+    return Recording(head, lines[1:], Blobs(path.parent))

@@ -76,6 +76,12 @@ ROUTE_PROVIDER = os.getenv("HX_ROUTE_PROVIDER", "").strip()
 # experiment only.
 UNSAFE_PREFIX_EXPERIMENT = os.getenv("HX_UNSAFE_PREFIX_EXPERIMENT", "") == "1"
 
+# M11. Rounds per exchange for an interactive session (`hx chat`). The Gym
+# keeps loop.MAX_TURNS = 25, recorded in every fixture; 96 of 2,176 finished
+# recorded sessions stopped there. A conversation gets room, and the existing
+# breakers (truncation, stop rejections, budget refusals) stay.
+MAX_ROUNDS = int(os.getenv("HX_MAX_ROUNDS", "200"))
+
 # M5. The harness's context budget, in tokens -- configuration, not the
 # model's window. 131,072 is 12.5% of DeepSeek's 1M window, under Sonnet's
 # 200k price tier and Gemma's 262k window, and never binds on G1/G2 by

@@ -348,7 +348,7 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
     """A session as a transcript. The view you actually use at 2am."""
     h = s.header
     start = (s.of("session_start") or [{}])[0]
-    end = (s.of("session_end") or [{}])[0]
+    end = (s.of("session_end") or [{}])[-1]     # M11: a resumed session has one per segment
     m = session_metrics(s)
 
     out = [
@@ -364,8 +364,32 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
     rejections = {e["turn"]: e for e in s.of("stop_rejection", "stop_rejected")}
     # M7: a search call's child, by call id -- the link to follow.
     kids = {e["call_id"]: e for e in s.of("subagent_return")}
+    # M11: what happened between model responses -- a new user message, an
+    # interrupt, a resume -- shown where it happened.
+    marks = s.of("exchange_start", "interrupted", "session_resumed")
+
+    def between(lo: int, hi: float) -> list[str]:
+        lines = []
+        for e in marks:
+            if not lo < e["seq"] < hi:
+                continue
+            if e["type"] == "exchange_start" and e.get("exchange", 1) > 1:
+                first = (s.text(e.get("text")) or "").splitlines() or [""]
+                lines += ["", f"> user, exchange {e['exchange']}: {first[0][:70]}"]
+            elif e["type"] == "interrupted":
+                lines.append(f"  [interrupted during {e.get('at')} ({e.get('why')}); "
+                             f"answered {e.get('repaired') or []}]")
+            elif e["type"] == "session_resumed":
+                lines += ["", f"~ resumed: exchange {e.get('exchange')}, turn {e.get('turn')}, "
+                              f"{e.get('model')} · replayed in {e.get('replay_ms')} ms"]
+        return lines
+
+    last_seq = 0
     for resp in s.of("model_response"):
         t = resp["turn"]
+        if turn is None:
+            out += between(last_seq, resp["seq"])
+        last_seq = resp["seq"]
         if turn is not None and t != turn:
             continue
         c = comps.get(t)
@@ -418,6 +442,7 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
                 out.append(f"     {line}")
 
     if turn is None:
+        out += between(last_seq, float("inf"))
         out += ["", "- end ".ljust(58, "-"),
                 f"  stop_reason  {end.get('stop_reason')}" +
                 (f"        verdict  {'PASS' if m['passed'] else 'FAIL'}"

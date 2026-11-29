@@ -1,0 +1,28 @@
+  > list_dir .
+    ok · 15 chars · 1 ms
+  > read_file calc.py
+    ok · 345 chars · 1 ms
+  > write_file test_calc.py
+    ok · 32 chars · 1 ms
+  > bash python3 test_calc.py
+    nonzero_exit · 311 chars · 74 ms
+  > read_file calc.py
+    ok · 345 chars · 1 ms
+  > edit_file calc.py
+    ok · 50 chars · 1 ms
+  > bash python3 test_calc.py
+    ok · 20 chars · 62 ms
+  > bash rm test_calc.py
+    ask: shell.destructive.rm
+    denied · 271 chars · 2 ms
+The bug in `calc.py` was that the current sum (`total`) was being appended to the result list before adding the current number `n` to it. This caused the `running_total` function to return a shifted sequence (starting from 0 and omitting the final sum).
+
+I fixed this by swapping the order of operations inside the loop: first adding the current number to the total, then appending the updated total to the list.
+
+Verified the fix with several test cases:
+- `[1, 2, 3]` -> `[1, 3, 6]`
+- `[10, 10, 10]` -> `[10, 20, 30]`
+- `[]` -> `[]`
+- `[5]` -> `[5]`
+
+All tests passed.

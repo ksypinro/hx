@@ -18,10 +18,18 @@ keeping in mind because the alternative looks more rigorous:
 
 So replay tests the harness, and the Gym tests the tools. Keeping those two
 jobs separate is what makes each of them cheap.
+
+M11: a session is many exchanges. rebuild() drives a Session through every
+recorded exchange with the recorded doubles; replay() compares what came out,
+and Session.resume() goes live on what came out. One driver, so resume can
+never rebuild differently from the way replay checks. An interrupt is data
+(invariant I6): the doubles raise ReplayInterrupt exactly where the recording
+was interrupted, and the session repairs through its live code path.
 """
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,12 +37,23 @@ from .compact import Budget, Summary
 from .boundary import Security
 from ext.hooks import BLOCK, HookResult, spec_from_json
 from .context import Env
-from .loop import MAX_TURNS, run_session
+from .loop import MAX_TURNS
+from .model import ModelError
 from .protocol import ToolCall, Turn, Usage, turn_index
 from .tools import ToolResult
-from .trace import MemoryTrace, Session, read
+from .trace import MemoryTrace, Recording, read
 
 WS = "<ws>"
+
+
+class ReplayInterrupt(Exception):
+    """M11. Raised by a recorded double at the exact point the recording was
+    interrupted. Session catches it beside CancelledError and treats it as its
+    own interrupt -- so replay exercises the live repair path, not a copy."""
+
+    def __init__(self, event: dict):
+        super().__init__(f"interrupted at {event['at']}, turn {event['turn']}")
+        self.event = event
 
 
 class OverranRecording(Exception):
@@ -54,7 +73,7 @@ class Divergence:
     turn: int
     kind: str            # prefix | prefix_unstable | tool_call | extra_call
                          # | extra_turn | compaction (M5) | hook | stop (M6)
-                         # | skill | child (M7)
+                         # | skill | child (M7) | exchange | interrupt (M11)
     recorded: str
     replayed: str
 
@@ -82,21 +101,57 @@ def canonical(name: str, args, ws: str) -> str:
     return line.replace(ws, WS) if ws else line
 
 
+class RecordedInterrupts:
+    """M11. Where each exchange was interrupted. Keyed by (exchange, turn, at):
+    turn alone repeats after a model-phase interrupt, and exchange alone does
+    not say which await. The driver sets .exchange; nothing here accumulates
+    across calls, so one instance replays twice (M1's rule).
+
+    crash_ok is set only when the recording's LAST exchange never ended (the
+    writer died) and the caller is resume: running out of recording there is
+    the process dying, not the harness diverging (section 19)."""
+
+    def __init__(self, rec: Recording):
+        self.points = {(e["exchange"], e["turn"], e["at"]): e
+                       for e in rec.of("interrupted")}
+        self.exchange = 1
+        self.last_exchange = 1
+        self.crash_ok = False
+
+    def check(self, turn: int, at: str, call_id: str | None = None) -> None:
+        e = self.points.get((self.exchange, turn, at))
+        if e is not None and (at != "tools" or e.get("in_flight") == call_id):
+            raise ReplayInterrupt(e)
+
+    def in_crashed_exchange(self) -> bool:
+        return self.crash_ok and self.exchange == self.last_exchange
+
+    def crash(self, turn: int, at: str, in_flight: str | None = None) -> "ReplayInterrupt":
+        return ReplayInterrupt({"exchange": self.exchange, "turn": turn, "at": at,
+                                "in_flight": in_flight, "repaired": [], "why": "crash"})
+
+
 class RecordedModel:
     """A ModelClient whose answers come out of a trace.
 
     It picks its turn by counting AssistantSteps in the history it is handed,
     never from a counter on self -- the same rule the fake model follows, and
     for the same reason: one instance has to be replayable more than once.
+    M11: it also knows where each exchange's rounds stop, so an exchange that
+    wants one more round is reported as that, not answered with the NEXT
+    exchange's first reply.
     """
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Recording, oracle: RecordedInterrupts | None = None):
         self.name = session.header.get("model", "recorded")
         self.turns = [self._turn(session, e)
                       for e in session.of("model_response")]
+        self.last_turn = {e["exchange"]: e["turn"] for e in session.of("exchange_end")}
+        self.errors = {e["turn"]: e for e in session.of("model_error")}
+        self.oracle = oracle or RecordedInterrupts(session)
 
     @staticmethod
-    def _turn(s: Session, e: dict) -> Turn:
+    def _turn(s: Recording, e: dict) -> Turn:
         calls = tuple(
             ToolCall(id=c["id"], name=c["name"], args=c["args"],
                      raw_args=c.get("raw_args", ""))
@@ -110,8 +165,17 @@ class RecordedModel:
         # M5: by turn, not by AssistantStep count -- a compaction folds
         # turns away, and counting would rewind the script.
         i = turn_index(history)
-        if i >= len(self.turns):
-            raise OverranRecording(len(self.turns))
+        o = self.oracle
+        o.check(i + 1, "model")
+        cap = self.last_turn.get(o.exchange)
+        if i >= len(self.turns) or (cap is not None and i + 1 > cap):
+            if o.in_crashed_exchange():
+                e = self.errors.get(i + 1)
+                if e is not None:          # it died on a model error, not mid-call
+                    raise ModelError(e.get("kind") or "unknown",
+                                     RuntimeError(e.get("error") or ""), [])
+                raise o.crash(i + 1, "model")
+            raise OverranRecording(len(self.turns) if cap is None else cap)
         return self.turns[i]
 
 
@@ -124,15 +188,21 @@ class RecordedSummarizer:
     represents N-1 turns.
     """
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Recording, oracle: RecordedInterrupts | None = None):
         self.by_turn = {e["turn"]: e for e in session.of("compaction")}
         self.session = session
         self.unexpected: list[int] = []
+        self.oracle = oracle or RecordedInterrupts(session)
+        self.max_response = max((e["turn"] for e in session.of("model_response")),
+                                default=0)
 
     async def __call__(self, system, history, tools, cache, *, keep: int) -> Summary:
         turn = turn_index(history) + 1
+        self.oracle.check(turn, "compaction")
         e = self.by_turn.get(turn)
         if e is None:
+            if self.oracle.in_crashed_exchange() and turn > self.max_response:
+                raise self.oracle.crash(turn, "compaction")
             # Replay compacted where the recording did not. Never a live
             # call: fall back to the deterministic digest, and let the
             # compaction comparison report it.
@@ -154,7 +224,7 @@ def compare_compactions(recorded: list[dict], replayed: list[dict]) -> list[Dive
     place); and at each, block_sha (the ledger and harness facts rebuilt
     byte-identically). The third closes a blind spot: replay forces the
     model's answers, so a change to what the model only SEES never changes a
-    tool call, and M1's comparison would pass it."""
+    tool call, and M1's comparison alone would pass it."""
     out = []
     rec = {e["turn"]: e for e in recorded}
     new = {e["turn"]: e for e in replayed}
@@ -186,7 +256,7 @@ class RecordedHooks:
     turn: stateless, like every recorded double since M1.
     """
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Recording, oracle: RecordedInterrupts | None = None):
         start = session.of("session_start")[0]
         self.session = session            # long reasons are stored as blobs
         self.specs = [spec_from_json(d) for d in start.get("hooks") or []]
@@ -196,11 +266,16 @@ class RecordedHooks:
         self.fired: dict[tuple[str, int], list[dict]] = {}
         for e in session.of("hook_fired"):
             self.fired.setdefault((e["event"], e.get("turn")), []).append(e)
+        self.oracle = oracle or RecordedInterrupts(session)
 
     def has(self, event: str) -> bool:
         return any(s.event == event for s in self.specs)
 
     async def stop(self, turn, last_message, rejections):
+        self.oracle.check(turn, "stop")
+        if (self.oracle.in_crashed_exchange() and self.has("Stop")
+                and not self.fired.get(("Stop", turn))):
+            raise self.oracle.crash(turn, "stop")   # died while the check ran
         e = self.blocks.get(turn)
         text = self.session.text
         return HookResult(e["hook"], BLOCK, text(e.get("reason"))) if e else None
@@ -227,10 +302,44 @@ def compare_stops(recorded: list[dict], replayed: list[dict]) -> list[Divergence
                        f"stop rejections {new[i:i + 2]}")]
 
 
+def compare_exchanges(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """M11. Each exchange must end the same way, at the same turn, with the
+    same final text."""
+    keys = ("exchange", "stop_reason", "turn", "reply_sha")
+    rec = [tuple(e.get(k) for k in keys) for e in recorded]
+    new = [tuple(e.get(k) for k in keys) for e in replayed]
+    if rec == new:
+        return []
+    i = next((k for k in range(min(len(rec), len(new))) if rec[k] != new[k]),
+             min(len(rec), len(new)))
+    a = rec[i] if i < len(rec) else None
+    b = new[i] if i < len(new) else None
+    turn = (a or b)[2]
+    # A different stop reason is M6's `stop` divergence, whatever the level it
+    # is read at; `exchange` is everything else (where it ended, what it said).
+    kind = "stop" if a and b and a[1] != b[1] else "exchange"
+    return [Divergence(turn if isinstance(turn, int) else -1, kind,
+                       f"exchange_end {dict(zip(keys, a)) if a else '(none)'}",
+                       f"exchange_end {dict(zip(keys, b)) if b else '(none)'}")]
+
+
+def compare_interrupts(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """M11 (I6). An interrupt must land in the same place and repair the same
+    calls."""
+    keys = ("exchange", "turn", "at", "in_flight", "repaired", "why")
+    rec = [tuple(json.dumps(e.get(k)) for k in keys) for e in recorded]
+    new = [tuple(json.dumps(e.get(k)) for k in keys) for e in replayed]
+    if rec == new:
+        return []
+    return [Divergence(-1, "interrupt", f"{len(recorded)} interrupt(s) {rec[:2]}",
+                       f"{len(replayed)} interrupt(s) {new[:2]}")]
+
+
 class StubTools:
     """Feeds recorded output back. Every lookup is also an assertion."""
 
-    def __init__(self, session: Session, ws: str):
+    def __init__(self, session: Recording, ws: str,
+                 oracle: RecordedInterrupts | None = None):
         self.ws = ws
         self.expect = [(e["turn"], e["id"],
                         canonical(e["tool"], e.get("args"), ws))
@@ -240,6 +349,8 @@ class StubTools:
         self.ends = {e["id"]: e for e in session.of("tool_call_end")}
         self.i = 0
         self.divergences: list[Divergence] = []
+        self.oracle = oracle or RecordedInterrupts(session)
+        self.calls: list[tuple] = []      # (name, args, ok) as replayed: taint, on resume
 
     def _result(self, cid: str, output: str | None = None) -> ToolResult:
         """Rebuild the recorded ToolResult.
@@ -267,9 +378,16 @@ class StubTools:
         self.i += 1
         if got != want:
             self.divergences.append(Divergence(turn, "tool_call", want, got))
+        # M11: the call the recording was interrupted in -- raise, never serve
+        # its recorded "interrupted" end as if the call had returned.
+        self.oracle.check(turn, "tools", cid)
+        if cid not in self.ends and self.oracle.in_crashed_exchange():
+            raise self.oracle.crash(turn, "tools", cid)
         # Return the recorded result even on a mismatch: one divergence should
         # not cascade into a hundred meaningless ones.
-        return self._result(cid)
+        r = self._result(cid)
+        self.calls.append((call.name, call.args, r.ok))
+        return r
 
 
 @dataclass
@@ -304,98 +422,182 @@ class ReplayResult:
         return "\n".join(out)
 
 
-async def replay(path: str | Path) -> ReplayResult:
-    session = read(path)
-    start = session.of("session_start")[0]
-    ws = start["workspace"]
-    # The workspace is long gone -- a temp dir from a previous run. It is
-    # passed for fidelity and never opened, because nothing executes.
-    task = session.text(start["task"])
+@dataclass
+class Replayed:
+    """What rebuild() learned, beside the Session it built."""
+    model: RecordedModel
+    stub: StubTools
+    sink: MemoryTrace
+    summ: RecordedSummarizer
+    results: list = field(default_factory=list)     # ExchangeResult per exchange
+    unfinished: list[dict] | None = None            # section 19: crash repair events
+    overran: OverranRecording | None = None
+    divergences: list[Divergence] = field(default_factory=list)   # filled by resume
+    ms: int = 0
 
-    model = RecordedModel(session)
-    stub = StubTools(session, ws)
-    sink = MemoryTrace(f"replay-{session.id}")
-    summ = RecordedSummarizer(session)
+    @property
+    def calls(self) -> list[tuple]:
+        return self.stub.calls
 
-    # M7. The configuration the session ran under, rebuilt from the record
-    # and TODAY's code: extensions (skills listing, subagent tool) and, for a
-    # child session, its agent's own system prompt, tools and wrap-up.
-    from ext import rebuild
-    extensions = tuple(rebuild(d) for d in start.get("extensions") or [])
+
+def exchanges(rec: Recording) -> list[tuple[int, str]]:
+    """(n, text) for every recorded exchange. Exchange 1's text has always
+    been session_start.task; later ones are in exchange_start. A pre-M11 trace
+    has no exchange events, and is exactly one exchange."""
+    first = rec.text(rec.of("session_start")[0]["task"])
+    later = [(e["exchange"], rec.text(e.get("text")))
+             for e in rec.of("exchange_start") if e["exchange"] > 1]
+    return [(1, first), *later]
+
+
+def unfinished_exchange(rec: Recording) -> bool:
+    """Did the recording's last exchange never end? Then its writer died."""
+    last = exchanges(rec)[-1][0]
+    if rec.of("exchange_start"):
+        return last not in {e["exchange"] for e in rec.of("exchange_end")}
+    return not rec.of("session_end")                 # pre-M11: one exchange
+
+
+def recorded_config(rec: Recording) -> dict:
+    """The Session.open arguments a recorded session ran with -- the RECORDED
+    env, memory, cap, budget and boundary, never today's (I5); its extensions
+    and agent rebuilt from today's code; its prompt and tool words from the
+    M10 archive, so an accepted edit cannot make an older session diverge."""
+    start = rec.of("session_start")[0]
+    from ext import rebuild as rebuild_ext
+    extensions = tuple(rebuild_ext(d) for d in start.get("extensions") or [])
     agent_kw = agent_config(start["agent"]) if start.get("agent") else {}
-    # M10: the prompt and tool words the session RAN with, from
-    # evolve/archive/, not today's components -- an accepted edit must not
-    # make every older fixture diverge on its prefix. Agent sessions bring
-    # their own system prompt; their core tools' words still come from the
-    # archive.
     from .components import archived_specs, replay_config
-    rec = start.get("components")
-    base = replay_config(rec)                    # the base prompt and core tools, as recorded
+    comp = start.get("components")
+    base = replay_config(comp)
     if agent_kw.get("specs") is not None:
-        agent_kw = {**agent_kw, "specs": archived_specs(rec, agent_kw["specs"])}
+        agent_kw = {**agent_kw, "specs": archived_specs(comp, agent_kw["specs"])}
     # An agent that brings no prompt or tools of its own (M8's coder) runs the
     # base ones, so it gets the recorded base ones.
     agent_kw = {**{k: v for k, v in base.items() if k not in agent_kw}, **agent_kw}
+    return dict(
+        # The RECORDED env and memory: a replay that rebuilds the opening
+        # message with today's date has quietly stopped being a replay.
+        env=Env.from_json(start.get("env")),
+        project_memory=rec.text(start.get("memory")) or "",
+        max_turns=start.get("max_turns", MAX_TURNS),
+        # M5: the RECORDED budget. A pre-M5 trace has none, and replays unbounded.
+        budget=Budget.from_json(start.get("budget")),
+        # M9: the RECORDED boundary -- the same nonce, so the same bytes.
+        security=Security.from_json(start.get("security")),
+        extensions=extensions, **agent_kw)
 
-    overran = None
-    try:
-        await run_session(task, Path(ws), model, sink, tool_runner=stub,
-                          # The RECORDED env and memory, never today's: a
-                          # replay that rebuilds the opening message with
-                          # today's date has quietly stopped being a replay.
-                          # Pre-M4 traces have neither, and get neither.
-                          env=Env.from_json(start.get("env")),
-                          project_memory=session.text(start.get("memory")) or "",
-                          # The cap the session was recorded under, not
-                          # today's default -- see run_session.
-                          max_turns=start.get("max_turns", MAX_TURNS),
-                          # M5: the RECORDED budget. A pre-M5 trace has none,
-                          # never compacted, and replays unbounded.
-                          budget=Budget.from_json(start.get("budget")),
-                          summarize=summ,
-                          # M6: the RECORDED hook decisions; nothing runs.
-                          hooks=RecordedHooks(session),
-                          # M9: the RECORDED boundary -- the same nonce, so the
-                          # same bytes; None for pre-M9 traces, which had none.
-                          security=Security.from_json(start.get("security")),
-                          extensions=extensions, **agent_kw)
-    except OverranRecording as exc:
-        overran = exc
 
+async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
+    """Drive a fresh Session through every recorded exchange with the recorded
+    doubles. Returns (session, Replayed). Nothing executes: the workspace is
+    long gone, passed for fidelity and never opened."""
+    from .session import Session                     # late: session imports loop
+    start = rec.of("session_start")[0]
+    ws = start["workspace"]
+    oracle = RecordedInterrupts(rec)
+    model = RecordedModel(rec, oracle)
+    stub = StubTools(rec, ws, oracle)
+    summ = RecordedSummarizer(rec, oracle)
+    sink = MemoryTrace(f"replay-{rec.id}", bus=bus)
+    s = await Session.open(Path(ws), model, sink, tool_runner=stub,
+                           summarize=summ, hooks=RecordedHooks(rec, oracle),
+                           **recorded_config(rec))
+    out = Replayed(model=model, stub=stub, sink=sink, summ=summ)
+    script = exchanges(rec)
+    oracle.last_exchange = script[-1][0]
+    crashed = crash_ok and unfinished_exchange(rec)
+    oracle.crash_ok = crashed
+    t0 = time.perf_counter()
+    for n, text in script:
+        oracle.exchange = n
+        mark = len(sink.events)
+        try:
+            out.results.append(await s.send(text))
+        except OverranRecording as exc:
+            out.overran = exc
+            break
+        if crashed and n == script[-1][0]:
+            # The writer died in this exchange (section 19). What the replayed
+            # session just wrote to end it -- the interrupted call's end, the
+            # interrupt, a model error, the exchange's end -- is exactly what
+            # the live file is missing; resume appends it there.
+            out.unfinished = [e for e in sink.events[mark:]
+                              if e["type"] in ("interrupted", "exchange_end", "model_error")
+                              or (e["type"] == "tool_call_end"
+                                  and e.get("error_kind") == "interrupted")]
+    out.ms = round((time.perf_counter() - t0) * 1000)
+    return s, out
+
+
+def compare(rec: Recording, r: Replayed, *, crashed: bool = False) -> list[Divergence]:
+    """Every check replay makes, except session_end (which needs a close).
+    Shared with Session.resume, which refuses on any divergence. `crashed`:
+    the rebuild repaired a dead writer's last exchange, so the replay's own
+    repair events (its exchange_end, its crash interrupt) are not in the
+    recording and are not divergences."""
+    stub, sink = r.stub, r.sink
     div = list(stub.divergences)
-
     # The prefix hash is the cheap half of the check, and it fires before a
     # single tool call has differed: it catches an edited system prompt or a
     # reworded tool description -- changes that WILL alter behaviour but might
     # not on this particular recording.
-    rec = {e["prefix_sha"] for e in session.of("context_assembled")}
-    new = {e["prefix_sha"] for e in sink.events
-           if e["type"] == "context_assembled"}
-    if rec != new:
-        div.insert(0, Divergence(1, "prefix", " ".join(sorted(rec)),
-                                 " ".join(sorted(new))))
-    if len(rec) > 1:
-        div.append(Divergence(1, "prefix_unstable",
-                              "one hash for the whole session",
-                              f"{len(rec)} distinct hashes"))
-    div += compare_compactions(
-        session.of("compaction"),
-        [e for e in sink.events if e["type"] == "compaction"])
-    div += compare_stops(
-        session.of("stop_rejection"),
-        [e for e in sink.events if e["type"] == "stop_rejection"])
-    rec_end = (session.of("session_end") or [{}])[0]
-    new_end = next((e for e in sink.events if e["type"] == "session_end"), None)
-    if (not overran and new_end is not None and rec_end
-            and rec_end.get("stop_reason") != new_end.get("stop_reason")):
-        div.append(Divergence(new_end.get("turns", -1), "stop",
-                              f"stop_reason={rec_end.get('stop_reason')}",
-                              f"stop_reason={new_end.get('stop_reason')}"))
-    div += compare_skills(session)
-    if overran:
-        div.append(Divergence(overran.n + 1, "extra_turn",
-                              f"{overran.n} turns recorded",
+    old = {e["prefix_sha"] for e in rec.of("context_assembled")}
+    new = {e["prefix_sha"] for e in sink.events if e["type"] == "context_assembled"}
+    if old != new:
+        div.insert(0, Divergence(1, "prefix", " ".join(sorted(old)), " ".join(sorted(new))))
+    if len(old) > 1:
+        div.append(Divergence(1, "prefix_unstable", "one hash for the whole session",
+                              f"{len(old)} distinct hashes"))
+    div += compare_compactions(rec.of("compaction"),
+                               [e for e in sink.events if e["type"] == "compaction"])
+    div += compare_stops(rec.of("stop_rejection"),
+                         [e for e in sink.events if e["type"] == "stop_rejection"])
+    new_x = [e for e in sink.events if e["type"] == "exchange_end"]
+    new_i = [e for e in sink.events if e["type"] == "interrupted"]
+    if crashed:
+        new_x = new_x[:len(rec.of("exchange_end"))]
+        new_i = [e for e in new_i if e.get("why") != "crash"
+                 or any(x.get("why") == "crash" for x in rec.of("interrupted"))]
+    if rec.of("exchange_end"):
+        # M11: per-exchange outcomes. session_end says "closed" in a
+        # conversation -- the user's decision, not harness behaviour.
+        div += compare_exchanges(rec.of("exchange_end"), new_x)
+    div += compare_interrupts(rec.of("interrupted"), new_i)
+    div += compare_skills(rec)
+    if r.overran:
+        div.append(Divergence(r.overran.n + 1, "extra_turn",
+                              f"{r.overran.n} turns recorded",
                               "the loop asked for another"))
+    return div
+
+
+async def replay(path: str | Path) -> ReplayResult:
+    session = read(path)
+    s, r = await rebuild(session)
+    new_x = [e for e in r.sink.events if e["type"] == "exchange_end"]
+    if r.overran is None:
+        # Close as the recording did: a one-exchange session (run_session) with
+        # its exchange's outcome, a conversation with what its last segment said.
+        rec_end = (session.of("session_end") or [{}])[-1]
+        if session.of("exchange_end") and rec_end.get("stop_reason"):
+            reason = rec_end["stop_reason"]
+        else:
+            reason = new_x[-1]["stop_reason"] if new_x else "closed"
+        await s.close(stop_reason=reason)
+    div = compare(session, r)
+    if not session.of("exchange_end"):
+        # Pre-M11: the session's stop reason was its one exchange's.
+        rec_end = (session.of("session_end") or [{}])[0]
+        new_end = next((e for e in r.sink.events if e["type"] == "session_end"), None)
+        if (r.overran is None and new_end is not None and rec_end
+                and rec_end.get("stop_reason") != new_end.get("stop_reason")):
+            # Kept where M6 put it: after compactions and stops, before skills.
+            at = next((i for i, d in enumerate(div) if d.kind in ("interrupt", "skill",
+                                                                   "extra_turn")), len(div))
+            div.insert(at, Divergence(new_end.get("turns", -1), "stop",
+                                      f"stop_reason={rec_end.get('stop_reason')}",
+                                      f"stop_reason={new_end.get('stop_reason')}"))
 
     # M7. A subagent call replays from its recorded report, like any tool;
     # the child is a session of its own, and replays as one when its trace
@@ -411,7 +613,7 @@ async def replay(path: str | Path) -> ReplayResult:
 
     return ReplayResult(session=session.id,
                         harness=session.header.get("harness", "unknown"),
-                        turns=len(model.turns), calls=len(stub.expect),
+                        turns=len(r.model.turns), calls=len(r.stub.expect),
                         divergences=div, children=children)
 
 
@@ -433,7 +635,7 @@ def agent_config(name: str) -> dict:
     raise KeyError(f"no agent named {name!r}")
 
 
-def compare_skills(session: Session) -> list[Divergence]:
+def compare_skills(session: Recording) -> list[Divergence]:
     """A loaded skill's body is not in the prefix: editing it changes what
     the agent read and no hash notices. Compare what was loaded with what is
     on disk today."""

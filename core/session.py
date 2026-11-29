@@ -1,0 +1,829 @@
+"""M11 -- a session: many exchanges, one history, one trace.
+
+    open()       build the stack once -- the setup phase of M10's run_session
+    send(text)   one exchange: the user's message, then rounds until the model
+                 stops calling tools (M0's loop, unchanged inside)
+    interrupt()  stop the running exchange; keep what finished; answer every
+                 unanswered tool call (walkthrough section 15)
+    close()      session_end, SessionEnd hooks, the proxy -- the teardown phase
+    resume()     replay the trace into a fresh session, then go live (section 17)
+
+Vocabulary: a ROUND is one model call and its tool results; the trace calls it
+a `turn`, and every recorded trace says so. An EXCHANGE is one user message
+and every round it causes. Claude Code calls an exchange a "turn"; hx cannot.
+
+Six invariants hold this module up (walkthrough section 06):
+  I1 pairing      before any model call, every tool call has exactly one answer
+  I2 trace=truth  this object's state is a function of its trace and the code
+  I3 prefix       system, tools, memory and env are fixed at open
+  I4 one writer   one process appends to a session's trace at a time
+  I5 recorded     replay and resume use what session_start recorded
+  I6 interrupts   are recorded where they landed, and replay lands them there
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime
+import time
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+
+from . import boundary, config, egress, memory, policy, sandbox, taint, tools
+from . import components
+from . import loop as _loop
+from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
+                      Requests, Summarizer, TurnClamp, clamp, compact, estimate, project,
+                      reply_size, turn_room)
+from .context import ContextConfig, Env
+from .egress_proxy import EgressProxy
+from .events import Events
+from .extension import Extension, system_for
+from .model import ContextExceeded, ModelError
+from .protocol import (AssistantStep, ToolStep, UserStep, call_json, step_json,
+                       turn_index)
+from .tools import ToolResult
+from .trace import digest
+
+from ext.hooks import WORKSPACE_CONFIGS, HookCtx, HookedRunner, Hooks
+from ext.hooks import spec_json as hook_spec_json
+from ext.skills import WORKSPACE_SKILL_DIRS
+
+_AUTO = object()   # "capture it yourself" -- distinct from env=None
+
+# The loop's constants stay in core/loop.py, where every importer (and two
+# negative controls that monkeypatch loop.SYSTEM and loop.MAX_STOP_REJECTIONS)
+# expects them. Read through the module, at use time, so a patch takes effect.
+
+# M11: what an interrupted call, a call never started, and an abandoned
+# request say to the model. CONSTANTS: replay rebuilds the repaired history
+# byte for byte, so nothing here may depend on a clock or a count.
+INTERRUPTED_CALL = ("[interrupted: the user stopped this call before it finished. "
+                    "Anything it changed may be half-done; check before relying on it.]")
+NOT_RUN = "[not run: the user interrupted before this call started.]"
+INTERRUPTED_REPLY = "[The user interrupted this request before you replied.]"
+
+
+class SessionBusy(RuntimeError):
+    """send() while an exchange is running. M15 replaces this with a queue."""
+
+
+class CannotResume(RuntimeError):
+    """A trace this harness cannot rebuild. Never guessed around."""
+
+
+@dataclass(frozen=True)
+class ExchangeResult:
+    exchange: int          # 1, 2, 3 ... per session
+    stop_reason: str       # end_turn | max_turns | interrupted | model_error | ...
+    rounds: int            # model calls this exchange made
+    reply: str             # the final text, scrubbed for display (M9)
+    input_tokens: int      # this exchange only
+    output_tokens: int
+    error: Exception | None = None     # the ModelError, when stop_reason says so
+
+
+@dataclass
+class _Phase:
+    """Where the exchange is waiting -- where an interrupt would land."""
+    at: str = "between"                # model | tools | compaction | stop | between
+    call_id: str | None = None
+    t0: float = field(default_factory=time.perf_counter)
+
+    def elapsed_ms(self) -> int:
+        return round((time.perf_counter() - self.t0) * 1000)
+
+
+@dataclass
+class _Exchange:
+    """State that belongs to one exchange (walkthrough section 09). Everything
+    else lives on the Session."""
+    n: int
+    rounds: int = 0
+    stop_reason: str = "max_turns"
+    truncated_in_a_row: int = 0
+    rejections: int = 0
+    refused_in_a_row: int = 0          # M7: tool results with error_kind "budget"
+    tok_in: int = 0
+    tok_out: int = 0
+    last_text: str = ""
+    error: Exception | None = None
+
+
+def unanswered(history) -> list:
+    """Calls in the newest assistant step that have no ToolStep yet -- the
+    exact set I1 says must be empty before the next model call."""
+    for i in range(len(history) - 1, -1, -1):
+        if isinstance(history[i], AssistantStep):
+            done = {s.call_id for s in history[i + 1:] if isinstance(s, ToolStep)}
+            return [c for c in history[i].turn.tool_calls if c.id not in done]
+    return []
+
+
+class Session:
+    def __init__(self):                       # use open() or resume()
+        self.history: list = []
+        self.exchange = 0                     # exchanges begun
+        self.turn = 0                         # round number in progress (trace `turn`)
+        self.started = False                  # session_start written?
+        self.closed = False
+        self.bus = Events()
+        self.requests = Requests()
+        self._running: asyncio.Task | None = None
+        self._interrupt = False
+        self._why = "user"
+        self._phase = _Phase()
+        self._lock = None
+
+    # ---------- open: the setup phase of M10's run_session -------------------
+
+    @classmethod
+    async def open(cls, workspace, model, trace, *, tool_runner=None,
+                   max_turns: int | None = None, env=_AUTO,
+                   project_memory: str | None = None,
+                   budget: Budget | None = None, summarize=None,
+                   fork_of: dict | None = None, hook_specs=(),
+                   places: dict | None = None, hooks=None,
+                   system: str | None = None, specs=None,
+                   extensions: tuple[Extension, ...] = (),
+                   agent: str | None = None,
+                   wrap_up: str | None = None,
+                   handoff_after_compactions: int | None = None,
+                   security=_AUTO, egress_allow: tuple = ()) -> "Session":
+        s = cls()
+        s.workspace, s.model, s.trace = workspace, model, trace
+        s.max_turns = max_turns if max_turns is not None else _loop.MAX_TURNS
+        s.fork_of, s.agent = fork_of, agent
+        s.wrap_up, s.handoff_after_compactions = wrap_up, handoff_after_compactions
+        s.egress_allow, s.extensions = tuple(egress_allow), tuple(extensions)
+        s.hook_specs, s.places = tuple(hook_specs), places
+        s._attach(trace)
+        # max_turns is a parameter, not just the constant, because it is
+        # configuration and the trace records it. Replay re-runs a session under
+        # the cap it was recorded with. From M11 it caps each EXCHANGE.
+        #
+        # A fresh ToolLayer per session unless one is supplied. Its
+        # read-before-edit state must not outlive the session: a read from a
+        # session that ended an hour ago cannot be allowed to authorise an edit
+        # now.
+        s.box = s.layer = s.proxy = None
+        if tool_runner is None or hooks is None:
+            await s._build_sandbox()
+        if hooks is None:
+            hooks = s._live_hooks()
+        s.hooks = hooks
+        # M7. The tool list and the system text are CONFIGURATION, per session:
+        # a subagent brings its own base (`system`, `specs`); an extension adds a
+        # block and some schemas. With no extensions they are the module
+        # constants, byte for byte, so every M1-M6 fixture keeps its prefix_sha.
+        base_system = system or _loop.SYSTEM
+        s.session_specs = [*(specs if specs is not None else tools.SPECS),
+                           *(sp for e in extensions for sp in e.specs)]
+        s.session_system = system_for(extensions, base_system)
+        # M9. Captured once, recorded, and passed back by replay -- like env. A
+        # pre-M9 trace replays with security=None: no clause, no marking, no taint.
+        if security is _AUTO:
+            security = boundary.Security.capture()
+        s.security = security
+        if security is not None and security.nonce:
+            s.session_system += "\n\n" + boundary.CLAUSE   # static: the prefix stays shared
+        s.taint_state = None
+        if tool_runner is None and security is not None and security.taint:
+            s.taint_state = taint.Taint.for_session(workspace)
+        if tool_runner is None:
+            tool_runner = s._runner_stack()
+        s.tool_runner = tool_runner
+        # Captured ONCE, here -- the caller's job, never _loop.assemble()'s -- and
+        # recorded, so replay rebuilds the identical opening message.
+        if env is _AUTO:
+            env = Env.capture(config.SANDBOX)
+        s.env = env
+        if project_memory is None:
+            project_memory = memory.load(memory.discover(workspace))
+        s.project_memory = project_memory
+        # M5. The budget is configuration, like max_turns: recorded, and
+        # replay passes the recorded one back. The summariser is the second
+        # model call path, injected so replay can serve it from the recording.
+        s.budget = budget if budget is not None else Budget(tokens=config.CONTEXT_BUDGET)
+        s.summarize = summarize if summarize is not None else Summarizer(model)
+        s.ledger, s.facts = Ledger(), Facts()
+        # The projection anchor and the totals: SESSION state (section 09).
+        s.tok_in = s.tok_out = 0
+        s.last = None             # the anchor: the previous reply's reported usage
+        s.last_reply = 0          # ...and that reply's size as it will be re-sent
+        s.appended: list[str] = []  # added to the history since that reply
+        s.since: int | None = None  # turns since the last compaction; None = never
+        s.n_compactions = 0
+        s.summary_cost = 0.0
+        s.rejections_total = 0
+        s.spec_json = [asdict(t) for t in s.session_specs]
+        return s
+
+    def _attach(self, trace) -> None:
+        self.trace = trace
+        trace.bus = self.bus
+
+    async def _build_sandbox(self) -> None:
+        # M9: an allowlist means a proxy, the sandbox's one route out (§10).
+        if self.egress_allow:
+            self.proxy = await EgressProxy(self.egress_allow, egress.Secrets(self.workspace),
+                                           self.trace).start()
+        # M9: the protect_paths prefixes are read-only to PROGRAMS too --
+        # one list for both layers (core/egress.protected_from).
+        self.box = sandbox.Sandbox(self.workspace, backend=config.SANDBOX,
+                                   protect=egress.protected_from(self.hook_specs),
+                                   proxy_port=self.proxy.port if self.proxy else None)
+        self.layer = tools.ToolLayer(self.workspace, sandbox=self.box)
+
+    def _live_hooks(self) -> Hooks:
+        # M6. Replay passes RecordedHooks instead: it never runs a hook. With
+        # no specs this is inert -- M5 behaviour, exactly.
+        hooks = Hooks(list(self.hook_specs),
+                      HookCtx(self.workspace, self.box, self.layer, self.places or {},
+                              trace=self.trace), self.trace)
+        if any(sp.builtin == "diff_audit" for sp in self.hook_specs):
+            from ext.builtins import tree_snapshot      # M9: the "before" of the diff
+            hooks.ctx.start.update(tree_snapshot(self.workspace))
+        return hooks
+
+    def _runner_stack(self):
+        # The default stack, outermost first: hooks -> [extensions] -> policy
+        # gate -> tool layer -> sandbox. Each is a runner wrapping a runner,
+        # which is why nothing else changed when M3, M6 or M7 landed.
+        secrets = egress.Secrets(self.workspace) if self.box.egress != "off" else None
+        inner = policy.PolicyGate(self.layer.run, self.box, self.trace,
+                                  taint=self.taint_state, secrets=secrets)
+        for e in reversed(self.extensions):    # the first extension is outermost
+            if e.wrap:
+                inner = e.wrap(inner)
+        return HookedRunner(inner, self.hooks, self.layer)
+
+    # ---------- the first message writes session_start ------------------------
+
+    def _begin(self, text: str) -> None:
+        """session_start carries the first message as `task`, so a one-exchange
+        session's trace is what M10 wrote, field for field."""
+        if self.started:
+            return
+        box, hooks = self.box, self.hooks
+        self.trace.emit(
+            "session_start", task=text, workspace=str(self.workspace),
+            model=self.model.name, max_turns=self.max_turns,
+            env=self.env.to_json() if self.env else None,
+            memory=self.project_memory or None,   # text, so replay can rebuild it
+            route_provider=config.ROUTE_PROVIDER or None,
+            unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None,
+            budget=self.budget.to_json(), chars_per_token=CHARS_PER_TOKEN,
+            estimator=ESTIMATOR,
+            max_tokens=getattr(self.model, "max_tokens", None),
+            fork_of=self.fork_of,
+            hooks=[hook_spec_json(h) for h in hooks.specs] or None,
+            hooks_sha=hooks.sha if hooks.specs else None,
+            # M7. Replay rebuilds the prefix from these and TODAY's code.
+            agent=self.agent,
+            extensions=[e.to_json() for e in self.extensions] or None,
+            tools=[sp.name for sp in self.session_specs],
+            # M9: what contained this session's programs.
+            egress=({**box.egress_json(), "allow": sorted(self.egress_allow) or None}
+                    if box is not None else None),
+            security=self.security.to_json() if self.security is not None else None,
+            # M10: which harness ran, by content.
+            components=components.versions())
+        # A hook config inside the workspace is never loaded -- it would be code
+        # execution by cloning a repository -- and never silently ignored either.
+        for rel in WORKSPACE_CONFIGS:
+            if (Path(self.workspace) / rel).exists():
+                self.trace.emit("hook_config_ignored", path=rel)
+        for rel in WORKSPACE_SKILL_DIRS:
+            if (Path(self.workspace) / rel).exists():
+                self.trace.emit("skill_config_ignored", path=rel)
+        self.started = True
+
+    # ---------- send: one exchange ---------------------------------------------
+
+    @property
+    def busy(self) -> bool:
+        """An exchange is running: Ctrl-C means interrupt, not exit."""
+        return self._running is not None
+
+    def events(self):
+        """Every recorded event as it is written, plus display-only events."""
+        return self.bus.subscribe()
+
+    async def send(self, text: str) -> ExchangeResult:
+        if self._running is not None:
+            raise SessionBusy("an exchange is running: interrupt() it or wait")
+        if self.closed:
+            raise RuntimeError("the session is closed")
+        self._begin(text)                                   # session_start, once
+        self.exchange += 1
+        n = self.exchange
+        self.trace.emit("exchange_start", exchange=n,
+                        # exchange 1's text is session_start.task already
+                        text=text if n > 1 else None)
+        if n == 1:
+            self.history = [UserStep(text)]                 # the opening: protected (M5)
+        else:
+            self.history.append(UserStep(text, exchange=n))
+            self.appended.append(text)                      # M5's projection counts it
+        self.requests.observe(n, text)
+        self._interrupt, self._why = False, "user"
+        self._running = asyncio.create_task(self._exchange(n))
+        try:
+            return await self._running
+        finally:
+            self._running = None
+            self._phase = _Phase()
+
+    def interrupt(self, why: str = "user") -> None:
+        if self._running is None or self._interrupt:
+            return                                # idempotent: Esc twice is one interrupt
+        self._interrupt, self._why = True, why
+        self._running.cancel()
+
+    async def _compact(self, view, trigger: str, *, projected: int,
+                       force_eviction: bool = False) -> dict:
+        self.n_compactions += 1
+        self._phase = _Phase("compaction")
+        # M6: PreCompact -- "persist state that must survive". Fails open: the
+        # budget binds, and compaction cannot wait on a broken hook. Its
+        # context goes INTO the block, so replay serves it from the trace.
+        pre = await self.hooks.run("PreCompact", {"trigger": trigger,
+                                                  "projected": projected,
+                                                  "ledger": self.ledger.render()},
+                                   turn=self.turn)
+        extra = "\n".join(f'<hook-context name="{r.hook}">\n{r.context}\n</hook-context>'
+                          for r in pre if r.context)
+        self.history, ev = await compact(
+            self.history, view, turn=self.turn, trigger=trigger, budget=self.budget,
+            ledger=self.ledger, facts=self.facts, summarize=self.summarize,
+            tools=self.session_specs, n=self.n_compactions,
+            force_eviction=force_eviction, extra=extra,
+            requests=self.requests.render())
+        self._phase = _Phase()
+        self.summary_cost += ev["summary_cost_usd"] or 0.0
+        b = self.budget
+        self.trace.emit("compaction", turn=self.turn, projected=projected,
+                        budget=b.tokens,
+                        high=b.high_water if b.tokens else None,
+                        low=b.low_water if b.tokens else None, **ev)
+        return ev
+
+    def _context_assembled(self, assembled) -> None:
+        system, history = assembled.system, list(assembled.history)
+        self.trace.emit(
+            "context_assembled", turn=self.turn, n_steps=len(history),
+            # The stable head of the context: identical every turn until a
+            # prompt or a tool description changes.
+            prefix_sha=digest({"system": system, "tools": self.spec_json}),
+            context_sha=digest([step_json(st) for st in history]))
+
+    def _record_model_error(self, exc: ModelError) -> None:
+        # Record every attempt before the error leaves, so a failed seed's
+        # trace says WHY -- the eval runner only sees the exception.
+        for a in exc.attempts:
+            self.trace.emit("model_retry", turn=self.turn, **a)
+        self.trace.emit("model_error", turn=self.turn, kind=exc.kind,
+                        error=str(exc.cause)[:300])
+
+    async def _exchange(self, n: int) -> ExchangeResult:
+        x = _Exchange(n)
+        trace, budget, env, hooks = self.trace, self.budget, self.env, self.hooks
+        try:
+            for x.rounds in range(1, self.max_turns + 1):
+                # The round number comes from the history, not a loop counter:
+                # global, monotonic, and M10's `turn` exactly for exchange 1.
+                self.turn = turn_index(self.history) + 1
+                turn = self.turn
+                system_text = self.session_system
+                if (self.wrap_up and x.rounds == self.max_turns and x.rounds > 1):
+                    # M7: a subagent's last allowed round. Ask for the answer
+                    # while one round remains -- the move M5 made for a
+                    # truncated reply.
+                    self.history.append(UserStep(self.wrap_up))
+                    self.appended.append(self.wrap_up)
+                    trace.emit("wrap_up", turn=turn)
+                if config.UNSAFE_PREFIX_EXPERIMENT:
+                    # The plan's deliberate experiment: a fresh timestamp ahead
+                    # of everything, every turn. _loop.assemble() stays pure.
+                    system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
+                                   f"\n\n{self.session_system}")
+                cfg = ContextConfig(system=system_text, memory=self.project_memory)
+                state = {"history": self.history}
+
+                # M5 -- the trigger. Top of the round: every result of the
+                # previous round is appended and no call is in flight.
+                if (budget.force_turns and turn in budget.force_turns
+                        and budget.enabled and self.last is not None):
+                    # The stress arm (M5): compact at a fixed turn, whatever size.
+                    try:
+                        await self._compact(_loop.assemble(state, env, cfg), "forced",
+                                            projected=project(self.last, self.appended,
+                                                              reply=self.last_reply))
+                        self.since = 0
+                        state = {"history": self.history}
+                    except NothingToCompact:
+                        pass
+                if budget.tokens and self.last is not None:
+                    projected = project(self.last, self.appended, reply=self.last_reply)
+                    if (budget.enabled and projected > budget.high_water
+                            and self.handoff_after_compactions is not None
+                            and self.n_compactions >= self.handoff_after_compactions):
+                        # M8. Prefer a chosen boundary -- a handoff -- to another
+                        # lossy rewrite (curriculum 3.1).
+                        trace.emit("handoff", turn=turn, projected=projected,
+                                   compactions=self.n_compactions)
+                        x.stop_reason = "handoff"
+                        self.turn -= 1                 # this turn never happened
+                        break
+                    if budget.enabled and projected > budget.high_water:
+                        try:
+                            ev = await self._compact(_loop.assemble(state, env, cfg),
+                                                     "projected", projected=projected)
+                            projected, self.since = ev["after_tokens"], 0
+                            state = {"history": self.history}
+                        except NothingToCompact:
+                            pass                       # the ceiling below decides
+                    if projected > budget.tokens:
+                        # The token ceiling (curriculum 1.1).
+                        trace.emit("budget_stop", turn=turn, projected=projected,
+                                   budget=budget.tokens, enabled=budget.enabled)
+                        x.stop_reason = "context_budget"
+                        self.turn -= 1                 # this turn never happened
+                        break
+
+                assembled = _loop.assemble(state, env, cfg)
+                system, history = assembled.system, list(assembled.history)
+                self._context_assembled(assembled)
+
+                # One call, one normalised Turn.
+                t0 = time.perf_counter()
+                self._phase = _Phase("model")
+                try:
+                    reply = await self.model.complete(system, history, self.session_specs,
+                                                      cache=assembled.plan)
+                except ContextExceeded as exc:
+                    # The provider's real window disagreed with our estimate. One
+                    # emergency compaction -- eviction only -- then ONE retry.
+                    for a in exc.attempts:
+                        trace.emit("model_retry", turn=turn, **a)
+                    trace.emit("model_error", turn=turn, kind=exc.kind,
+                               error=str(exc.cause)[:300])
+                    try:
+                        await self._compact(assembled, "context_length",
+                                            projected=project(self.last, self.appended,
+                                                              reply=self.last_reply),
+                                            force_eviction=True)
+                    except NothingToCompact:
+                        raise exc from None
+                    self.since = 0
+                    assembled = _loop.assemble({"history": self.history}, env, cfg)
+                    system, history = assembled.system, list(assembled.history)
+                    self._context_assembled(assembled)
+                    self._phase = _Phase("model")
+                    reply = await self.model.complete(system, history, self.session_specs,
+                                                      cache=assembled.plan)
+                self._phase = _Phase()
+                latency_ms = round((time.perf_counter() - t0) * 1000)
+                for a in reply.meta.get("retries", []):
+                    trace.emit("model_retry", turn=turn, **a)
+
+                self.tok_in += reply.usage.input_tokens
+                self.tok_out += reply.usage.output_tokens
+                x.tok_in += reply.usage.input_tokens
+                x.tok_out += reply.usage.output_tokens
+                trace.emit(
+                    "model_response", turn=turn,
+                    finish_reason=reply.finish_reason,
+                    input_tokens=reply.usage.input_tokens,
+                    output_tokens=reply.usage.output_tokens,
+                    cached_tokens=reply.usage.cached_tokens,
+                    cache_write_tokens=reply.usage.cache_write_tokens,
+                    cost_usd=reply.usage.cost_usd,
+                    served_by=reply.meta.get("served_by"),
+                    injected=reply.meta.get("injected") or None,
+                    resolved_model=reply.meta.get("resolved_model"),
+                    wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
+                    latency_ms=latency_ms,
+                    since_compaction=self.since,
+                    text=reply.text,
+                    # A call that is never executed -- M3 denies it -- still happened.
+                    tool_calls=[call_json(c) for c in reply.tool_calls])
+
+                self.history.append(AssistantStep(reply))
+                if reply.text:
+                    x.last_text = reply.text
+                if reply.usage.input_tokens:
+                    self.last, self.last_reply, self.appended = (
+                        reply.usage, reply_size(reply), [])
+                else:
+                    # No reported size: keep the last real anchor; count this
+                    # reply as new content on top of it.
+                    self.appended.append(reply.text + "".join(c.raw_args
+                                                              for c in reply.tool_calls))
+                if self.since is not None:
+                    self.since += 1
+
+                if not reply.tool_calls:
+                    if reply.finish_reason == "length":
+                        # M5: a reply cut off at max_tokens with no tool call is
+                        # NOT a finished exchange. Ask for one step; twice in a
+                        # row, stop and say why.
+                        x.truncated_in_a_row += 1
+                        trace.emit("reply_truncated", turn=turn,
+                                   output_tokens=reply.usage.output_tokens,
+                                   text_chars=len(reply.text),
+                                   in_a_row=x.truncated_in_a_row)
+                        if x.truncated_in_a_row > _loop.MAX_TRUNCATED:
+                            x.stop_reason = "output_limit"
+                            break
+                        self.history.append(UserStep(_loop.TRUNCATED_NUDGE))
+                        self.appended.append(_loop.TRUNCATED_NUDGE)
+                        continue
+                    # M6 -- the Stop gate. A reply with no tool calls is a CLAIM
+                    # that the task is done; a Stop hook checks it.
+                    self._phase = _Phase("stop")
+                    block = await hooks.stop(turn, reply.text, x.rejections)
+                    self._phase = _Phase()
+                    if block is not None:
+                        if x.rejections >= _loop.MAX_STOP_REJECTIONS:
+                            trace.emit("stop_rejected", turn=turn, rejections=x.rejections,
+                                       hook=block.hook, reason=block.reason)
+                            x.stop_reason = "stop_rejected"
+                            break
+                        x.rejections += 1
+                        self.rejections_total += 1
+                        msg = _loop.rejection_message(block, x.rejections, _loop.MAX_STOP_REJECTIONS)
+                        trace.emit("stop_rejection", turn=turn, n=x.rejections,
+                                   hook=block.hook, reason=block.reason,
+                                   message_sha=digest(msg))
+                        self.ledger.observe_stop(turn, block)   # survives compaction
+                        self.history.append(UserStep(msg))
+                        self.appended.append(msg)               # M5's projection counts it
+                        continue
+                    x.stop_reason = "end_turn"
+                    break
+                x.truncated_in_a_row = 0
+                await self._run_tools(reply, assembled, x)
+                if x.refused_in_a_row >= _loop.MAX_BUDGET_REFUSALS:
+                    # M7. A spawn cap that only returns an error is a trap, not a
+                    # budget: three refusals in a row end the exchange.
+                    trace.emit("tool_budget_stop", turn=turn, refusals=x.refused_in_a_row)
+                    x.stop_reason = "tool_budget"
+                    break
+        except ModelError as exc:
+            # A failed call ends the EXCHANGE. The history is untouched (the call
+            # produced nothing), so the user can simply send again.
+            self._record_model_error(exc)
+            x.stop_reason, x.error = "model_error", exc
+        except asyncio.CancelledError:
+            if not self._interrupt:
+                # Somebody else's cancellation -- a parent abandoning a subagent.
+                # M7's rule: end the trace, never swallow it.
+                await self._abort("cancelled")
+                raise
+            return await self._on_interrupt(x)
+        except _replay_interrupt() as exc:
+            return await self._on_interrupt(x, recorded=exc.event)
+        return self._end_exchange(x)
+
+    async def _run_tools(self, reply, assembled, x: _Exchange) -> None:
+        trace, turn, security = self.trace, self.turn, self.security
+        # M7 fix: the room ALL of this turn's results may fill, decided before
+        # any is appended.
+        room = turn_room(self.history, assembled, self.budget, self.session_specs,
+                         projected=project(self.last, self.appended, reply=self.last_reply),
+                         reply=reply_size(reply),
+                         compact_next=(turn + 1) in self.budget.force_turns)
+        # M9: each result is shown inside the boundary's wrapper, whose tokens
+        # come out of the same room.
+        wrap_cost = (estimate(boundary.mark("", security.nonce)) + 1
+                     if security is not None and security.nonce else 0)
+        fitter = (TurnClamp(*room, len(reply.tool_calls), overhead=wrap_cost)
+                  if room else None)
+        for call in reply.tool_calls:
+            trace.emit("tool_call_start", turn=turn, id=call.id,
+                       tool=call.name, args=call.args, raw_args=call.raw_args)
+            t1 = time.perf_counter()
+            self._phase = _Phase("tools", call.id, t1)
+            if call.args is None:
+                # The adapter could not parse the arguments. Hand the failure
+                # back as tool output so the model can retry.
+                result = ToolResult(
+                    output=("Error: arguments were not valid JSON. Re-issue "
+                            "the call with a valid JSON object. Got: "
+                            f"{call.raw_args[:200]}"),
+                    ok=False, error_kind="bad_args")
+            else:
+                result = await self.tool_runner(call, self.workspace)
+            self._phase = _Phase()
+            # M8: shown as the trace will hold it.
+            result = replace(result, output=trace.as_recorded(result.output))
+            # M5: the protected evidence, kept as it happens.
+            self.ledger.observe(turn, call, result)
+            seen = clamp(result.output, self.budget)
+            if fitter is not None:
+                seen = fitter.fit(call, result.output if seen is None else seen) or seen
+            self.facts.observe(turn, call,
+                               result if seen is None else replace(result, output=seen))
+            trace.emit("tool_call_end", turn=turn, id=call.id,
+                       output_chars=len(result.output), output=result.output,
+                       ok=result.ok, error_kind=result.error_kind,
+                       exit_code=result.exit_code,
+                       truncated=result.truncated or seen is not None,
+                       changed=result.changed,
+                       output_sha=digest(result.output),
+                       ms=round((time.perf_counter() - t1) * 1000))
+            seen = result.output if seen is None else seen
+            if self.taint_state is not None:
+                self.taint_state.observe(call.name, call.args, result.ok)
+            # M9: data reaches the model inside the session's wrapper.
+            if boundary.should_mark(security, result.error_kind):
+                if boundary.spoof_suspected(seen):
+                    trace.emit("spoof_suspected", turn=turn, id=call.id)
+                seen = boundary.mark(seen, security.nonce)
+            self.history.append(ToolStep(call.id, call.name, seen))
+            self.appended.append(seen)
+            x.refused_in_a_row = (x.refused_in_a_row + 1
+                                  if result.error_kind == "budget" else 0)
+        if fitter is not None and fitter.cut:
+            trace.emit("turn_clamp", turn=turn, **fitter.to_json())
+
+    # ---------- interrupt ------------------------------------------------------
+
+    async def _on_interrupt(self, x: _Exchange, recorded: dict | None = None
+                            ) -> ExchangeResult:
+        """Repair the history for the phase the exchange was in (I1), record
+        where it landed (I6), end the exchange. Live and replayed interrupts
+        both come here -- replay tests THIS code, not a copy."""
+        if recorded is None:
+            task = asyncio.current_task()
+            if hasattr(task, "uncancel"):         # 3.11+: we consumed OUR cancellation
+                task.uncancel()
+            p, why = self._phase, self._why
+        else:
+            p, why = _Phase(recorded["at"], recorded.get("in_flight")), recorded["why"]
+        repaired: list[str] = []
+        if p.at == "tools":
+            for c in unanswered(self.history):
+                text = INTERRUPTED_CALL if c.id == p.call_id else NOT_RUN
+                if c.id == p.call_id:             # it has a tool_call_start: give it an end
+                    self.trace.emit("tool_call_end", turn=self.turn, id=c.id,
+                                    output=text, output_chars=len(text), ok=False,
+                                    error_kind="interrupted", exit_code=None,
+                                    truncated=False, changed=False,
+                                    output_sha=digest(text), ms=p.elapsed_ms())
+                self.history.append(ToolStep(c.id, c.name, text))
+                self.appended.append(text)
+                repaired.append(c.id)
+        elif p.at in ("model", "compaction"):
+            self.history.append(UserStep(INTERRUPTED_REPLY))
+            self.appended.append(INTERRUPTED_REPLY)
+        self.trace.emit("interrupted", exchange=x.n, turn=self.turn, at=p.at,
+                        in_flight=p.call_id if p.at == "tools" else None,
+                        repaired=repaired, why=why)
+        x.stop_reason = "interrupted"
+        return self._end_exchange(x)
+
+    # ---------- the end of an exchange, and of a session -----------------------
+
+    def _end_exchange(self, x: _Exchange) -> ExchangeResult:
+        # M9: the final reply, as an interface may RENDER it. History keeps
+        # what the model said; callers that show the reply use this.
+        reply = x.last_text
+        if self.box is not None and self.box.egress != "off" and reply:
+            reply, hits = egress.scrub_reply(reply, self.egress_allow,
+                                             egress.Secrets(self.workspace))
+            if hits:
+                self.trace.emit("reply_scrubbed",
+                                images=sum(h != "secret" for h in hits),
+                                secrets="secret" in hits,
+                                hosts=sorted({egress.host_port(h) for h in hits
+                                              if h != "secret"}))
+        self.trace.emit("exchange_end", exchange=x.n, stop_reason=x.stop_reason,
+                        rounds=x.rounds, turn=turn_index(self.history),
+                        input_tokens=x.tok_in, output_tokens=x.tok_out,
+                        reply_sha=digest(x.last_text),
+                        error=str(x.error)[:300] if x.error else None)
+        sync = getattr(self.trace, "sync", None)
+        if sync:
+            sync()                                  # section 14: one fsync per exchange
+        return ExchangeResult(x.n, x.stop_reason, x.rounds, reply, x.tok_in, x.tok_out,
+                              x.error)
+
+    async def close(self, stop_reason: str = "closed") -> dict:
+        """The teardown phase of M10's run_session: provenance, session_end,
+        SessionEnd hooks, the proxy, the lock."""
+        if self.closed:
+            return self._summary(stop_reason)
+        self.closed = True
+        if self.started:
+            if self.taint_state is not None:
+                self.taint_state.prov.save(self.workspace)  # M9: survives windows
+            self.trace.emit("session_end", stop_reason=stop_reason, turns=self.turn,
+                            input_tokens=self.tok_in, output_tokens=self.tok_out,
+                            compactions=self.n_compactions,
+                            stop_rejections=self.rejections_total)
+            # Observe-only, fail-open: the session is already over.
+            await self.hooks.run("SessionEnd", {"stop_reason": stop_reason,
+                                                "turns": self.turn})
+        await self._release()
+        return self._summary(stop_reason)
+
+    async def _abort(self, stop_reason: str) -> None:
+        """M7's path: a foreign cancellation still ends the trace, or this
+        session's tokens and cost vanish from every rollup."""
+        self.closed = True
+        self.trace.emit("session_end", stop_reason=stop_reason, turns=self.turn,
+                        input_tokens=self.tok_in, output_tokens=self.tok_out,
+                        compactions=self.n_compactions,
+                        stop_rejections=self.rejections_total)
+        await self._release()
+
+    async def _release(self) -> None:
+        if self.proxy is not None:
+            await self.proxy.close()
+            self.proxy = None
+        sync = getattr(self.trace, "sync", None)
+        if sync:
+            sync()
+        release = getattr(self.trace, "release", None)
+        if release:
+            release()
+        self.bus.close()
+
+    def _summary(self, stop_reason: str) -> dict:
+        return {"stop_reason": stop_reason, "turns": self.turn,
+                "input_tokens": self.tok_in, "output_tokens": self.tok_out,
+                "compactions": self.n_compactions,
+                "stop_rejections": self.rejections_total,
+                "summary_cost_usd": round(self.summary_cost, 6),
+                "session": self.trace.session_id,
+                "trace": str(self.trace.path)}
+
+    # ---------- resume (section 17) -------------------------------------------
+
+    @classmethod
+    async def resume(cls, path, model, *, workspace) -> "Session":
+        """Replay the trace into a fresh Session, repair an unfinished exchange,
+        then go live on the same file. Refuses what it cannot replay."""
+        from .replay import compare, rebuild, unfinished_exchange
+        from .trace import Trace, read
+        path = Path(path)
+        rec = read(path, torn_tail_ok=True)
+        if not rec.of("session_start"):
+            raise CannotResume(f"{path.name} holds no session: the process stopped "
+                               "before its first message was recorded")
+        start = rec.of("session_start")[0]
+        if start.get("extensions") or start.get("agent"):
+            raise CannotResume(f"{path.stem} ran with extensions or as an agent; "
+                               "resuming those needs live extension runners (M19/M20)")
+        s, replayed = await rebuild(rec, crash_ok=True)
+        replayed.divergences = compare(rec, replayed, crashed=unfinished_exchange(rec))
+        if replayed.divergences:
+            d = replayed.divergences[0]
+            raise CannotResume(
+                f"today's harness does not replay {path.stem} (turn {d.turn}, {d.kind}). "
+                "Resuming would continue from a state it cannot reproduce; "
+                "start a new session.")
+        await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
+        return s
+
+    async def _go_live(self, model, trace, workspace, replayed, start: dict) -> None:
+        """Swap the recorded doubles for live parts (walkthrough section 17):
+        history and config are kept; sandbox, proxy, hooks, runner, summariser
+        and trace writer are rebuilt; the read-before-edit record is dropped on
+        purpose; taint is re-derived from the recorded calls."""
+        from ext.hooks import spec_from_json
+        self.model, self.workspace = model, workspace
+        self._attach(trace)
+        self.summarize = Summarizer(model)
+        self.hook_specs = tuple(spec_from_json(d) for d in start.get("hooks") or [])
+        self.egress_allow = tuple((start.get("egress") or {}).get("allow") or ())
+        self.places = {}
+        await self._build_sandbox()
+        self.hooks = self._live_hooks()
+        self.taint_state = None
+        if self.security is not None and self.security.taint:
+            self.taint_state = taint.Taint.for_session(workspace)
+            self.taint_state.sources.extend(taint.sources_of(replayed.calls))
+        self.tool_runner = self._runner_stack()
+        self.closed = False
+        for ev in replayed.unfinished or ():       # section 19: a crash, found late
+            fields = {k: v for k, v in ev.items() if k not in ("seq", "ts", "session", "type")}
+            trace.emit(ev["type"], **fields)
+        trace.emit("session_resumed", exchange=self.exchange, turn=turn_index(self.history),
+                   model=model.name, harness=_harness(), replay_ms=replayed.ms,
+                   torn_tail_bytes=trace.torn_tail_bytes)
+        self.turn = turn_index(self.history)
+
+
+def _harness() -> str:
+    from .trace import harness_sha
+    return harness_sha()
+
+
+def _replay_interrupt():
+    """ReplayInterrupt lives in replay.py, which imports this module; resolve
+    it late so the two modules do not import each other at load time."""
+    from .replay import ReplayInterrupt
+    return ReplayInterrupt

@@ -1,0 +1,137 @@
+"""M11 -- one stream for the trace and the screen (spec SES-2, principle PR-2).
+
+Every event a session RECORDS is also PUBLISHED, from the same emit() call,
+after the same redaction, after the line is on disk. A renderer therefore
+cannot show what the trace does not hold, and a subscriber never sees an event
+a crash could still take back.
+
+Display-only events (M14's text deltas, a spinner's tick) are published and
+never written. KINDS says which is which; evals/test_events.py fails on any
+emitted type it does not know, and on any registered kind nothing emits.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Kind:
+    recorded: bool                       # written to the trace, or display-only
+    required: tuple[str, ...] = ()       # fields every instance must carry
+    since: str = ""                      # the milestone that introduced it
+
+
+KINDS: dict[str, Kind] = {
+    # session
+    "session_start": Kind(True, ("task", "workspace", "model", "max_turns"), "M0"),
+    "session_end": Kind(True, ("stop_reason", "turns"), "M0"),
+    "session_resumed": Kind(True, ("exchange", "turn", "model", "harness",
+                                   "replay_ms", "torn_tail_bytes"), "M11"),
+    "hook_config_ignored": Kind(True, ("path",), "M6"),
+    "skill_config_ignored": Kind(True, ("path",), "M7"),
+    # exchange
+    "exchange_start": Kind(True, ("exchange",), "M11"),
+    "exchange_end": Kind(True, ("exchange", "stop_reason", "rounds", "turn",
+                                "input_tokens", "output_tokens", "reply_sha"), "M11"),
+    "interrupted": Kind(True, ("exchange", "turn", "at", "repaired", "why"), "M11"),
+    "reply_scrubbed": Kind(True, (), "M9"),
+    # round
+    "context_assembled": Kind(True, ("turn", "prefix_sha", "context_sha"), "M1"),
+    "model_response": Kind(True, ("turn", "finish_reason", "input_tokens",
+                                  "output_tokens", "tool_calls"), "M0"),
+    "model_retry": Kind(True, ("turn",), "M1"),
+    "model_error": Kind(True, ("turn", "kind"), "M1"),
+    "reply_truncated": Kind(True, ("turn",), "M5"),
+    "wrap_up": Kind(True, ("turn",), "M7"),
+    "turn_clamp": Kind(True, ("turn",), "M7"),
+    # tools
+    "tool_call_start": Kind(True, ("turn", "id", "tool"), "M0"),
+    "tool_call_end": Kind(True, ("turn", "id", "ok", "output_chars"), "M0"),
+    "tool_budget_stop": Kind(True, ("turn",), "M7"),
+    "policy_decision": Kind(True, ("outcome",), "M3"),
+    "egress": Kind(True, (), "M9"),
+    "spoof_suspected": Kind(True, ("turn", "id"), "M9"),
+    "diff_audit": Kind(True, (), "M9"),
+    # context
+    "compaction": Kind(True, ("turn", "trigger", "strategy", "dropped_sha",
+                              "block_sha"), "M5"),
+    "budget_stop": Kind(True, ("turn",), "M5"),
+    "handoff": Kind(True, ("turn",), "M8"),
+    # hooks and extensions
+    "hook_fired": Kind(True, ("event", "hook", "decision"), "M6"),
+    "stop_rejection": Kind(True, ("turn", "n", "hook"), "M6"),
+    "stop_rejected": Kind(True, ("turn", "hook"), "M6"),
+    "skill_loaded": Kind(True, ("name",), "M7"),
+    "subagent_spawn": Kind(True, ("agent", "child"), "M7"),
+    "subagent_return": Kind(True, ("agent", "child"), "M7"),
+    # M8 run traces
+    "run_start": Kind(True, (), "M8"),
+    "run_end": Kind(True, (), "M8"),
+    "plan": Kind(True, (), "M8"),
+    "init_end": Kind(True, (), "M8"),
+    "shift_start": Kind(True, (), "M8"),
+    "shift_end": Kind(True, (), "M8"),
+    "shift_error": Kind(True, (), "M8"),
+    "shift_recovered": Kind(True, (), "M8"),
+    "feature_done": Kind(True, (), "M8"),
+    "feature_regressed": Kind(True, (), "M8"),
+    "verdict": Kind(True, (), "M8"),
+    # the eval runner, through append_event()
+    "canary": Kind(True, (), "M9"),
+    "grade": Kind(True, (), "M1"),
+    # display-only, reserved: emitted from M14
+    "assistant_delta": Kind(False, ("text",), "M14"),
+    "tool_progress": Kind(False, ("id",), "M14"),
+}
+
+
+class Subscription:
+    """An async iterator over one subscriber's events. Ends when the session
+    closes. The queue is unbounded on purpose: the agent never waits for a
+    screen. M14 decides whether display-only kinds may be dropped under
+    pressure; recorded kinds never may."""
+
+    def __init__(self):
+        self.q: asyncio.Queue = asyncio.Queue()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> dict:
+        rec = await self.q.get()
+        if rec is None:
+            raise StopAsyncIteration
+        return rec
+
+
+class Events:
+    def __init__(self):
+        self._subs: list[Subscription] = []
+        self._closed = False
+
+    def subscribe(self) -> Subscription:
+        s = Subscription()
+        if self._closed:
+            s.q.put_nowait(None)
+        self._subs.append(s)
+        return s
+
+    def publish(self, rec: dict) -> None:
+        # put_nowait: the agent loop never waits for a slow renderer.
+        for s in self._subs:
+            s.q.put_nowait(rec)
+
+    def display(self, type: str, **fields) -> None:
+        if KINDS[type].recorded:
+            raise ValueError(f"{type} is a recorded kind: emit it through the trace")
+        self.publish({"type": type, "display": True, **fields})
+
+    def close(self) -> None:
+        self._closed = True
+        for s in self._subs:
+            s.q.put_nowait(None)
+
+    def reopen(self) -> None:
+        """A resumed session publishes again (section 17)."""
+        self._closed = False

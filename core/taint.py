@@ -101,6 +101,20 @@ def first_program(binary: str, rest: list[str]) -> str | None:
     return None
 
 
+def sources_of(calls) -> list[str]:
+    """M11: what tainted a session, re-derived from its recorded calls -- the
+    same rule as Taint.observe, without touching provenance on disk. A resumed
+    session is as tainted as the one that closed: it cannot un-read anything."""
+    out = []
+    for name, args, ok in calls:
+        args = args or {}
+        if name in UNTRUSTED_TOOLS and ok:
+            what = (args.get("path") or args.get("cmd") or args.get("name")
+                    or args.get("query") or "")
+            out.append(f"{name} {str(what)[:60]}".strip())
+    return out
+
+
 @dataclass
 class Taint:
     ws: Path
