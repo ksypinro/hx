@@ -198,6 +198,28 @@ async def diff_audit(payload: dict, ctx) -> dict:
             if flags else {})
 
 
-BUILTINS = {"protect_paths": protect_paths, "format_python": format_python,
+async def rewrite_command(payload: dict, ctx, rules=()) -> dict:
+    """PreToolUse on bash, configured by DATA: each rule is a regex, a
+    replacement and a reason. M10 makes hook behaviour evolvable without
+    letting the evolver write code: it may add or change rules in
+    evolve/components/hooks/operator.json (evolve/guard.py validates them),
+    and this function, reviewed with the harness, applies them. A modified
+    call is still judged by the gate and by taint (M6, M9), so a rule can
+    only change what is ASKED for, never what is ALLOWED."""
+    cmd = (payload.get("args") or {}).get("cmd")
+    if not isinstance(cmd, str) or not rules:
+        return {}
+    new, why = cmd, []
+    for r in rules:
+        out = re.sub(r["pattern"], r.get("replace", ""), new)
+        if out != new:
+            new = out
+            why.append(r["reason"])
+    if new == cmd or not new.strip():
+        return {}
+    return {"decision": "modify", "args": {**payload["args"], "cmd": new}, "reason": "; ".join(why)}
+
+
+BUILTINS = {"protect_paths": protect_paths, "rewrite_command": rewrite_command, "format_python": format_python,
             "report_schema": report_schema, "readonly_git": readonly_git,
             "diff_audit": diff_audit}
