@@ -67,7 +67,7 @@ python evals/test_compact.py               # M5: cut property, ledger, fallbacks
 python evals/test_estimator.py             # M5: projection vs every recorded request
 python evals/test_post_compact.py --selftest   # M5: the fork machine, on a FakeModel
 python evals/test_no_premature_stop.py     # M6: hooks, the Stop gate, replay controls
-python evals/test_cancel.py                # M7: cancellation kills process groups, ends traces
+python evals/test_cancel.py                # M7: cancellation kills process groups, ends traces; no docker container outlives a timeout or cancel
 python evals/test_skills.py                # M7: discovery, the skill tool L2-L4, replay
 python evals/test_subagent.py              # M7: fork, scope, report, cap, cancel, replay
 python evals/test_skill_activation.py      # M7: P/R >= 0.9 from the live eval's snapshot

@@ -8,6 +8,7 @@ cancelled session must still say so in its trace, or its cost vanishes from
 every rollup.
 """
 import asyncio
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from core.compact import Budget                    # noqa: E402
 from core.context import Env                       # noqa: E402
 from core.loop import run_session                  # noqa: E402
 from core.protocol import Turn, Usage              # noqa: E402
+from core import sandbox as sb                     # noqa: E402
 from core.sandbox import Sandbox                   # noqa: E402
 from core.trace import Trace, read                 # noqa: E402
 from evals.fake_model import call, says            # noqa: E402
@@ -99,6 +101,36 @@ def test_cancelled_session_still_ends_its_trace():
         end = read(trace.path).of("session_end")
         assert len(end) == 1 and end[0]["stop_reason"] == "cancelled", end
         assert end[0]["turns"] == 2
+
+
+# The docker backend leaked differently: killing the `docker run` client left
+# the container running on the daemon, and `--rm` never fired. Free, and
+# skipped (with a line saying so) where Docker is not running.
+def _docker_box(td: str, wall_s: int) -> Sandbox:
+    return Sandbox(Path(td), backend="docker", limits=sb.Limits(wall_s=wall_s))
+
+
+def _mine() -> list[str]:
+    return sb.leaked_containers(prefix=f"hx-{os.getpid()}-")
+
+
+def test_docker_timeout_leaves_no_container():
+    if not sb.available("docker"):
+        print("  skip docker not running"); return
+    with tempfile.TemporaryDirectory() as td:
+        r = asyncio.run(_docker_box(td, 3).run("while true; do :; done"))
+        assert r.killed, r
+        assert _mine() == [], _mine()
+
+
+def test_docker_cancel_leaves_no_container():
+    if not sb.available("docker"):
+        print("  skip docker not running"); return
+    with tempfile.TemporaryDirectory() as td:
+        got = asyncio.run(cancel_after(
+            _docker_box(td, 60).run("while true; do :; done"), 3))
+        assert got == "cancelled"
+        assert _mine() == [], _mine()
 
 
 if __name__ == "__main__":

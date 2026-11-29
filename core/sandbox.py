@@ -22,9 +22,11 @@ import os
 import resource
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -294,9 +296,17 @@ class Sandbox:
         return Completed(output=out.decode("utf-8", errors="replace"),
                          exit_code=proc.returncode or 0)
 
-    def docker_args(self) -> list[str]:
+    def docker_args(self, name: str | None = None) -> list[str]:
         return [
             "run", "--rm",
+            # Named and labelled so the harness can find its container again.
+            # Killing the `docker run` CLIENT does not stop the container: it
+            # lives on the daemon, and `--rm` only fires when it exits. A
+            # `while true` that timed out ran forever (55 leaked, found by
+            # hand). The name is what docker_kill aims at; the label is how
+            # a test or an operator lists everything hx ever started.
+            *(("--name", name) if name else ()),
+            "--label", f"{SANDBOX_LABEL}=1",
             "--network", "none",           # the only real egress control
             "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
@@ -317,7 +327,8 @@ class Sandbox:
         ]
 
     async def _run_docker(self, cmd: str) -> Completed:
-        argv = ["docker", *self.docker_args(), cmd]
+        name = container_name()
+        argv = ["docker", *self.docker_args(name), cmd]
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, start_new_session=True)
@@ -329,14 +340,64 @@ class Sandbox:
             out, _ = await asyncio.wait_for(proc.communicate(),
                                             timeout=self.limits.wall_s)
         except asyncio.CancelledError:
-            kill_group(pgid_docker)          # M7: see _run_host
+            # M7: see _run_host. The client group AND the container: the
+            # client alone was the leak. Off the loop, like kill_group, since
+            # `docker kill` is a blocking round trip to the daemon.
+            await asyncio.to_thread(_kill_container, pgid_docker, name)
             raise
         except asyncio.TimeoutError:
-            kill_group(pgid_docker)
+            await asyncio.to_thread(_kill_container, pgid_docker, name)
             return Completed(output="", exit_code=-1, killed=True,
                              reason=f"container exceeded {self.limits.wall_s}s")
         return Completed(output=out.decode("utf-8", errors="replace"),
                          exit_code=proc.returncode or 0)
+
+
+SANDBOX_LABEL = "hx.sandbox"
+
+
+def container_name() -> str:
+    # pid first, so an operator can tell which hx process started a stray.
+    return f"hx-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+def docker_kill(name: str) -> None:
+    """Stop and remove one container by name. Blocking; idempotent.
+
+    `kill` stops it, and `--rm` then removes it. `rm -f` is the backstop for
+    a container that was created but not yet started when we gave up. Both
+    may say "No such container" or "removal already in progress": fine. So
+    the last step is to wait until the daemon no longer lists it -- `--rm`
+    removes asynchronously, and "killed" must mean gone, not going.
+    """
+    for args in (["kill", name], ["rm", "-f", name]):
+        try:
+            subprocess.run(["docker", *args], capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for _ in range(50):
+        try:
+            out = subprocess.run(
+                ["docker", "ps", "-aq", "--filter", f"name=^{name}$"],
+                capture_output=True, text=True, timeout=15).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if not out.strip():
+            return
+        time.sleep(0.1)
+
+
+def _kill_container(pgid: int, name: str) -> None:
+    kill_group(pgid)
+    docker_kill(name)
+
+
+def leaked_containers(prefix: str = "") -> list[str]:
+    """Names of hx containers still on the daemon (running or not)."""
+    out = subprocess.run(
+        ["docker", "ps", "-a", "--filter", f"label={SANDBOX_LABEL}=1",
+         "--format", "{{.Names}}"], capture_output=True, text=True).stdout
+    return [n for n in out.split() if n.startswith(prefix)]
 
 
 def available(backend: str) -> bool:
