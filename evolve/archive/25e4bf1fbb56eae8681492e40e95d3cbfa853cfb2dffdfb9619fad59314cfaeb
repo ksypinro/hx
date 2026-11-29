@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "name": "format",
+        "matcher": "edit_file|write_file",
+        "builtin": "format_python"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "name": "rewrite",
+        "matcher": "bash",
+        "builtin": "rewrite_command",
+        "with": {
+          "rules": [
+            {
+              "pattern": "\\s*\\|\\s*(?:tail|head)(?:\\s+-n)?(?:\\s+-?\\d+)?\\s*$",
+              "replace": "",
+              "reason": "`tail`/`head` are not on the allowed binary list, so the gate would refuse the whole command. The trailing `| tail -N` was dropped and the rest ran as-is: output over 4000 characters already comes back as its head and tail."
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

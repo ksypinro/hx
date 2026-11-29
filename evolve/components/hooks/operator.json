@@ -15,9 +15,9 @@
         "with": {
           "rules": [
             {
-              "pattern": "\\s*\\|\\s*(?:tail|head)\\b[^|]*$",
+              "pattern": "\\s*\\|\\s*(?:tail|head)(?:\\s+-n)?(?:\\s+-?\\d+)?\\s*$",
               "replace": "",
-              "reason": "`tail`/`head` are not on the allowed binary list, so the gate was refusing the whole command. The trailing `| tail -N` was stripped and the command run as-is: output already comes back truncated with the exit code prefixed, so run it again and read the returned window instead of piping."
+              "reason": "`tail`/`head` are not on the allowed binary list, so the gate would refuse the whole command. The trailing `| tail -N` was dropped and the rest ran as-is: output over 4000 characters already comes back as its head and tail."
             }
           ]
         }

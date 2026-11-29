@@ -138,6 +138,23 @@ def test_round_1s_three_proposals_now_apply_and_pass_the_guard():
     shutil.rmtree(td, ignore_errors=True)
 
 
+def test_installed_rewrite_rules_never_drop_a_chained_command():
+    """Round 2's accepted rule stripped `| tail` with `[^|]*$`, which also ate
+    `; python3 check.py` and `&& git status` after it -- hidden work that no
+    held-out session exercised. A human review tightened it; this keeps every
+    installed rule honest: a rewrite may shorten the stage it targets, never
+    remove a command that follows it."""
+    import re
+    hooks = json.loads(components.text("hooks.operator"))
+    rules = [r for h in hooks.get("hooks", {}).get("PreToolUse", [])
+             if h.get("builtin") == "rewrite_command" for r in h.get("with", {}).get("rules", [])]
+    for r in rules:
+        for cmd in ("python3 -m unittest 2>&1 | tail -5; echo AFTER",
+                    "python3 -m unittest | tail -20 && echo AFTER",
+                    "python3 -m unittest | tail -n 5 || echo AFTER"):
+            assert "echo AFTER" in re.sub(r["pattern"], r.get("replace", ""), cmd), (r["pattern"], cmd)
+
+
 def test_prediction_verdicts_and_calibration():
     p = predict.Prediction("p", "m", "s", 0.3, 0.0, ">= 0.2")
     assert predict.verdict(p, 0.0, 0.3) == "held"
@@ -213,8 +230,9 @@ def test_one_round_with_scripted_arms_rejects_the_illegal_and_accepts_the_legal(
     predict.RECORD, guard.LOG, components.DEFAULT_ROOT = td / "pred.jsonl", td / "guard.log", comp
 
     def fake_arm(label, tree, split, out):
-        has_rule = "rewrite_command" in (Path(tree) / "hooks/operator.json").read_text()
-        return arm(label, tail_sessions=0 if has_rule else 6)
+        # The seed shows the habit, the candidate does not. By label, not by
+        # file content: the real components already carry round 2's rule.
+        return arm(label, tail_sessions=6 if label.endswith("-seed") else 0)
 
     async def fake_call(ev, model, n):
         bad = {"weakness": "w", "edit": {"op": "replace", "component": "system",
