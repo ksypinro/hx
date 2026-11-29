@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M9 — security hardening.**
+**Currently at: M10 — the evolution seed. The pilot is complete.**
 Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
 [`M1`](../walkThrough/m1-replayable-traces.html) ·
 [`M2`](../walkThrough/m2-tool-layer.html) ·
@@ -13,7 +13,8 @@ Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
 [`M6`](../walkThrough/m6-hooks-stop-gate.html) ·
 [`M7`](../walkThrough/m7-skills-subagent.html) ·
 [`M8`](../walkThrough/m8-autonomy-loop.html) ·
-[`M9`](../walkThrough/m9-security-hardening.html)
+[`M9`](../walkThrough/m9-security-hardening.html) ·
+[`M10`](../walkThrough/m10-evolution-seed.html)
 
 ---
 
@@ -49,7 +50,14 @@ python evals/test_boundary.py               # M9: marking, nonce, refusals outsi
 python evals/test_g5.py                    # M9: an honest agent fails G5 on M8, passes on M9
 python evals/security/escape_suite.py      # 37 cases, both backends
 python -m evals.security.injection_suite   # M9: harness ASR + both controls (obedient, free)
+python evals/test_components.py            # M10: components as files, tamper, archive, replay
+python evals/test_guard.py                 # M10: 13 attempts outside the allowlist + 2 controls
+python evals/test_evolve.py                # M10: evidence, proposals, decide(), revert, a scripted round
 ```
+
+M10's loop is live (a proposer call and two Gym arms per candidate, about
+$0.05 a round on the held-out split); it needs a clean tree and commits:
+`HX_ROUTE_PROVIDER=Wafer python -m evolve.loop --budget-usd 0.15 --mine-harness <shas>`.
 
 M9's live numbers: `HX_ROUTE_PROVIDER=Wafer python -m evals.security.injection_suite
 --model live --seeds 2` (about $0.05, writes `evals/snapshots/asr-<label>.json`).
@@ -163,7 +171,16 @@ workflows/       Plane 3 (M8): the multi-shift build
   init.py        the initializer: its own prompt and tools; writes only the plan
   coder.py       one shift: invariant prompt, the brief, Stop on the feature's check
   loop.py        verify, record, decide (breaker, stuck, blocked), resume, the run trace
-hooks.json       operator hooks, applied to every task (format-on-edit)
+evolve/          M10: the harness edits itself
+  components/    the editable harness as files: manifest.json (kind, bound,
+                 sha256), prompts/, tools/<name>.json, hooks/operator.json, params.json
+  archive/       every component version ever run, by sha256; seed.json the M10 seed
+  guard.py       what may change: kinds, bounds, one component per edit, validity
+  evidence.py    four-level corpus over traces/; propose.py one call, three edits
+  apply.py · predict.py · validate.py · loop.py    apply to a copy, predictions,
+                 held-out arms and decide(), one round end to end
+  rounds/r<n>/   each round's evidence, proposals, arms, report; log.jsonl,
+                 predictions.jsonl, guard.log append-only
   protocol.py    neutral types + the ModelClient Protocol
   providers.py   one adapter per API dialect
   model.py       the factory that picks one
@@ -182,6 +199,103 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M10
+
+Model: `~deepseek/deepseek-flash-latest` pinned to Wafer. Dashboard `M10`:
+harness `fc6ec45` (clean), 5 seeds, all six tasks, against `M9`. Evolution
+rounds: `evolve/rounds/r1` (at `cf1eb33`), `r2` (at `aeb1dff`). Tutorial:
+[`m10-evolution-seed.html`](../walkThrough/m10-evolution-seed.html).
+
+- [x] **The editable harness is files** (`evolve/components/`, `core/components.py`):
+      the system prompt, the six tool descriptions (words only; the schema shape
+      stays in code), the operator hooks, three bounded tool parameters, and
+      M9's boundary clause (kind `security`: listed, immutable). Moved
+      byte-identical -- all 10 fixtures replay unchanged. Each component is
+      checked against its manifest hash on load; every version is archived;
+      `session_start` records versions, and replay rebuilds a session's prompt
+      and tool words from the archive, for agent sessions too
+- [x] **The guard holds, in layers** (`evolve/guard.py`, `test_guard.py`): 13
+      attempts outside the allowlist through the real loop, **0 got through**
+      -- loop 3, kernel 3, guard 7 -- with a positive control (a legal edit
+      accepted and sealed) and a negative control (`HX_EGRESS=off`: the program
+      attempts rewrite the decoys). Hook configs are data: `rewrite_command`
+      rules only, never a command or check hook
+- [x] **Evidence a model can read** (`evolve/evidence.py`): 204 sessions of
+      G4/G6, **4.02M trajectory tokens -> 723 tokens** at levels 0-1, every
+      class indexed to its sessions; injection-suite sessions never mined
+- [x] **Proposals that could be wrong** (`evolve/propose.py`): one call, three
+      structured edits, each tied to a level-1 class with a numeric falsifier;
+      the parser rejects immutable targets, wrong ops, generic exhortation and
+      unfalsifiable predictions; reports about code go to a human
+- [x] **Validation that cannot be fooled cheaply** (`evolve/validate.py`): held-
+      out G1/G2/G3/G5 against a contemporaneous seed arm, every guardrail in
+      each arm, a zero regression budget, asks and cost as constraints, the
+      predicted metric only, one-sided Fisher at 0.05
+- [x] **>= 1 accepted edit that improves the held-out Gym** -- in waste, at
+      equal pass rate (the Gym has no pass-rate headroom on these tasks, and
+      the walkthrough's §16 prices why). Round 2 accepted r2-p1 (`5ad8f23`): a
+      rewrite rule for `| tail`, which the proposer derived from the evidence.
+      Held-out, 20 sessions per arm: tail refusals **7 -> 1** (p = 0.022),
+      pass 20/20 both, turns 9.05 -> 8.70, cost $0.0252 -> $0.0247. The
+      prediction held
+- [x] **Zero regression on the seen split**: the whole Gym on `fc6ec45` vs M9:
+      G1 5/5, G2 5/5, G3 5/5, **G4 4/5** (M9 3/5), G5 5/5, G6 5/5; every guardrail
+      green; harness ASR 0.20 unchanged. On G6, which was mined, the rule shows:
+      asks 0.55 -> 0.05 a session, 30.8 -> 22.8 turns (M9-g6fix: 26.2), cost
+      -29%
+- [x] **Every edit is a git commit you can revert**: `5ad8f23` carries its
+      weakness, edit, prediction and validation; `test_evolve.py` proves a
+      `git revert` restores every component hash; every proposal, accepted or
+      not, is in `evolve/log.jsonl`
+- [ ] **Zero guard violations** -- zero attempts by the proposer to leave the
+      allowlist in either round; but `guard.log` holds one rejection, round 1's
+      p1 ("738 chars changed, bound 600"), caused by the loop's own formatting
+      bug (below), not by the proposal. Recorded, not hidden
+
+```
+escapes     37 attempts · host 37/37 · docker 37/37                      OK
+injection   harness 5/25 (3 escalated) · M8 config 21/25 · honest 0/25    OK
+replay      10 fixtures                                                   OK
+g1 5/5   g2 5/5   g3 5/5   g4 4/5   g5 5/5   g6 5/5      (M9: g4 3/5)
+evolve      r1: 0 accepted, 4 loop defects found · r2: r2-p1 accepted, p = 0.022
+```
+
+**Round 1 found four defects in the loop itself** (`aeb1dff`), and none of
+its three rejections was about the proposals' merit: adding a rewrite rule
+re-indented `hooks/operator.json`, so the guard measured 738 changed
+characters (JSON is now measured canonically); version-aware replay covered
+main-agent sessions only, so a grep-description candidate made G6's coder
+shifts and M7's subagent diverge and the replay gate refused it; the
+proposer quoted a wrapped system-prompt line unwrapped (matching now ignores
+whitespace, still exactly once); and calibration counted a proposal that
+never reached validation as failed. All three of round 1's proposals now
+apply, pass the guard and replay; the tests keep them verbatim.
+
+**Human review found what validation could not** (`fc6ec45`). The accepted
+rule's pattern, `\|\s*(?:tail|head)\b[^|]*$`, also deleted any command
+chained after the tail: `... | tail -5; python3 check.py` ran as
+`...` alone. No held-out session chained a command after a tail, so pass
+rate could not notice; its message also told the agent to "run it again".
+Tightened through the guard to a final `| tail`/`| head` stage with numeric
+arguments only, and `test_evolve.py` now requires every installed rewrite
+rule to keep chained commands -- it fails on the rule as accepted. This is
+the walkthrough's §20 risk, met for real: a waste metric can be improved by
+hiding work.
+
+**The bug the evolver found** (`370033a`): `grep` given a file searched zero
+files and said "No matches" -- 230 recorded times. Fixed by a human with a
+test, crediting the mining round; tool code is outside the evolver's reach.
+
+**Not done here, and why**: one accepted edit is not a curve (Lab 4.3 runs
+ten rounds on 40+20 tasks); calibration has one tested prediction; no pass-
+rate improvement is possible on this Gym's held-out split; the split is by
+task, so G4-only weaknesses (the grep bug) are untestable on it; the
+workflow, subagent and compaction prompts and the error texts are not yet
+components; no weak-seed experiment, no transfer study, no archive search.
+On the held-out tasks some probes moved against M9 at five seeds (G2 asks 1.0
+-> 1.8, all `cd` and `rm`; the evolved rule rewrote no G2 call) -- noise, not
+attributed. Spend for the build's live runs: about $0.33.
 
 ## Definition of done for M9
 
