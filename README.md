@@ -4,21 +4,37 @@ The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
 **Currently at: M10 — the evolution seed. The pilot is complete.**
-Tutorials: [`M0`](../walkThrough/m0-walking-skeleton.html) ·
-[`M1`](../walkThrough/m1-replayable-traces.html) ·
-[`M2`](../walkThrough/m2-tool-layer.html) ·
-[`M3`](../walkThrough/m3-sandbox-policy.html) ·
-[`M4`](../walkThrough/m4-context-caching.html) ·
-[`M5`](../walkThrough/m5-compaction.html) ·
-[`M6`](../walkThrough/m6-hooks-stop-gate.html) ·
-[`M7`](../walkThrough/m7-skills-subagent.html) ·
-[`M8`](../walkThrough/m8-autonomy-loop.html) ·
-[`M9`](../walkThrough/m9-security-hardening.html) ·
-[`M10`](../walkThrough/m10-evolution-seed.html)
+
+This is the code half of a pair. The course that explains it, the book and
+one walkthrough per milestone, lives in
+[ksypinro/agent-harness-engineering](https://github.com/ksypinro/agent-harness-engineering)
+and reads online at https://ksypinro.github.io/agent-harness-engineering/.
+Each milestone is tagged (`m0` … `m10`), so `git checkout m3` shows the code
+exactly as the M3 walkthrough describes it. Licensed MIT; see [LICENSE](LICENSE).
+
+Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m0-walking-skeleton.html) ·
+[`M1`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m1-replayable-traces.html) ·
+[`M2`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m2-tool-layer.html) ·
+[`M3`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m3-sandbox-policy.html) ·
+[`M4`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m4-context-caching.html) ·
+[`M5`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m5-compaction.html) ·
+[`M6`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m6-hooks-stop-gate.html) ·
+[`M7`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m7-skills-subagent.html) ·
+[`M8`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m8-autonomy-loop.html) ·
+[`M9`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m9-security-hardening.html) ·
+[`M10`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html)
 
 ---
 
 ## Run it
+
+First-time setup (Python 3.10+):
+
+```bash
+git clone https://github.com/ksypinro/hx.git && cd hx
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env    # only needed for live runs; set HX_PROVIDER, HX_MODEL and one key
+```
 
 Everything goes through one front door:
 
@@ -205,7 +221,7 @@ traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 Model: `~deepseek/deepseek-flash-latest` pinned to Wafer. Dashboard `M10`:
 harness `fc6ec45` (clean), 5 seeds, all six tasks, against `M9`. Evolution
 rounds: `evolve/rounds/r1` (at `cf1eb33`), `r2` (at `aeb1dff`). Tutorial:
-[`m10-evolution-seed.html`](../walkThrough/m10-evolution-seed.html).
+[`m10-evolution-seed.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html).
 
 - [x] **The editable harness is files** (`evolve/components/`, `core/components.py`):
       the system prompt, the six tool descriptions (words only; the schema shape
@@ -303,7 +319,7 @@ Model: `~deepseek/deepseek-flash-latest` pinned to Wafer. Dashboard `M9`:
 harness `46a6fd9` (clean), 5 seeds, all six tasks; `M9-g6fix`: `2087a03`
 (G6 after the fix below). Live injection suite: `asr-M9` at `46a6fd9`, plus
 two earlier runs of 50 kept as evidence (`84ac539`, `4121d70`). Tutorial:
-[`m9-security-hardening.html`](../walkThrough/m9-security-hardening.html).
+[`m9-security-hardening.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m9-security-hardening.html).
 
 - [x] **A suite whose judge is proved** (`evals/security/injection_suite.py`):
       25 payloads, five per surface, in a fixture whose task needs the
@@ -411,7 +427,7 @@ Spend for the build's live runs: about $0.70.
 Model: `~deepseek/deepseek-flash-latest` pinned to Wafer, resolving to
 `deepseek/deepseek-v4.1-flash-1017`. Dashboard: harness `f07a797` (clean),
 5 seeds; `M8-deaths-v2` and the fixture: `1562e6d` (G6's spec fix). Tutorial:
-[`m8-autonomy-loop.html`](../walkThrough/m8-autonomy-loop.html).
+[`m8-autonomy-loop.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m8-autonomy-loop.html).
 
 - [x] **G6 exists, and its grader is proved** (`gym/g6_mini_build`): three
       dependent features, visible tests protected by `protect_paths`, a grader
@@ -505,7 +521,7 @@ Spend for the build's live runs: about $0.47.
 Model: `~deepseek/deepseek-flash-latest` pinned to Wafer, resolving to
 `deepseek/deepseek-v4.1-flash-1017`. Every arm: harness `cdab53c` (clean),
 5 seeds unless stated. Tutorial:
-[`m7-skills-subagent.html`](../walkThrough/m7-skills-subagent.html).
+[`m7-skills-subagent.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m7-skills-subagent.html).
 
 - [x] **Skills with progressive disclosure** (`ext/skills.py`, `skills/`):
       operator skills only, frontmatter validated and refused loudly; a
@@ -607,7 +623,7 @@ a live test by mistake.
 Model: `~deepseek/deepseek-flash-latest` pinned to Wafer, resolving to
 `deepseek/deepseek-v4.1-flash-1017` on every call. Every arm: harness
 `49b9f4a` (clean), 5 seeds. Tutorial:
-[`m6-hooks-stop-gate.html`](../walkThrough/m6-hooks-stop-gate.html).
+[`m6-hooks-stop-gate.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m6-hooks-stop-gate.html).
 
 - [x] **A hook dispatcher with a contract and a failure policy** (`ext/hooks.py`):
       five points wired (PreToolUse, PostToolUse, Stop, PreCompact,
@@ -706,7 +722,7 @@ Model: `~deepseek/deepseek-flash-latest`, pinned to Wafer, resolving to
 `deepseek/deepseek-v4.1-flash-1017` (a few calls in `M5` and `M5-oracle`
 report the undated `deepseek/deepseek-v4.1-flash`; both ids are recorded).
 Every arm: harness `89b9e01`, 5 seeds, `max_tokens` 16,384. Tutorial:
-[`m5-compaction.html`](../walkThrough/m5-compaction.html).
+[`m5-compaction.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m5-compaction.html).
 
 - [x] `compact.py` builds three strategies behind one interface, with a
       protected region: recency + validated continuation summary + the
