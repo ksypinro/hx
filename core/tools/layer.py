@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import fnmatch
 import hashlib
 import re
 from pathlib import Path
@@ -356,8 +357,16 @@ class ToolLayer:
                 f"({exc}). If you meant it literally, escape the "
                 f"metacharacters: grep(pattern={re.escape(pattern)!r}).")
 
-        files = [f for f in sorted(root.rglob(glob))
-                 if f.is_file() and not self._ignored(f)]
+        # Found by M10's first mining round: grep given a FILE walked
+        # root.rglob(), which yields nothing for a file, and said "No matches"
+        # -- 230 recorded times, and all 31 of G4's no_match results at M8-M9.
+        # The parameter is documented as a directory; a model handing it a
+        # file is a reasonable reading of an interface that should accept one.
+        if root.is_file():
+            files = [root] if glob == "*" or fnmatch.fnmatch(root.name, glob) else []
+        else:
+            files = [f for f in sorted(root.rglob(glob))
+                     if f.is_file() and not self._ignored(f)]
         hits, scanned = [], 0
         for f in files:
             scanned += 1

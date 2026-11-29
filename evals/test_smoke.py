@@ -267,6 +267,25 @@ def test_naive_and_enriched_differ_only_in_text():
         asyncio.run(go(Path(td)))
 
 
+def test_grep_given_a_file_searches_that_file():
+    """Found by M10's first mining round (230 recorded zero-file results):
+    grep(path=<a file>) searched nothing and said "No matches"."""
+    from core.protocol import ToolCall
+    from core.tools import ToolLayer
+    with tempfile.TemporaryDirectory() as td:
+        ws = Path(td)
+        (ws / "billing").mkdir()
+        (ws / "billing" / "handlers.py").write_text("def handle_payout_created():\n    pass\n")
+        layer = ToolLayer(ws)
+        g = lambda **a: asyncio.run(layer.run(ToolCall("g", "grep", a, "{}"), ws))   # noqa: E731
+        r = g(pattern="def handle_", path="billing/handlers.py")
+        assert r.ok and "billing/handlers.py:1:" in r.output, r.output
+        assert g(pattern="def handle_", path="billing/handlers.py", glob="*.py").ok
+        r = g(pattern="def handle_", path="billing/handlers.py", glob="*.md")
+        assert not r.ok and r.error_kind == "no_match"           # the glob still filters
+        assert g(pattern="def handle_", path="billing").ok        # directories unchanged
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         fn()
