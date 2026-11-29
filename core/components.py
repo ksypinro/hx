@@ -133,6 +133,20 @@ def seed_versions() -> dict:
     return json.loads(SEED.read_text())
 
 
+def archived_specs(recorded: dict | None, specs: list) -> list:
+    """`specs` with every CORE tool's words as `recorded` had them -- for
+    agent sessions (a G6 coder or initializer shift, M7's search subagent),
+    which take their tool lists from agent configuration. Round 1 of the live
+    loop found it: a candidate's grep description made those fixtures
+    diverge on prefix, and the replay gate refused the candidate."""
+    v = recorded or seed_versions()
+    from .tools.specs import ORDER, build
+    if not any(v.get(f"tool.{n}") and v[f"tool.{n}"] != versions().get(f"tool.{n}") for n in ORDER):
+        return specs
+    old = {s.name: s for s in build(lambda name: json.loads(archived(v[f"tool.{name}"])))}
+    return [old.get(s.name, s) for s in specs]
+
+
 def replay_config(recorded: dict | None) -> dict:
     """run_session keyword arguments that rebuild a recorded session's prefix:
     the system prompt and the tool words it ran with, from the archive. Empty

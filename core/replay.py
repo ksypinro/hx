@@ -323,12 +323,19 @@ async def replay(path: str | Path) -> ReplayResult:
     from ext import rebuild
     extensions = tuple(rebuild(d) for d in start.get("extensions") or [])
     agent_kw = agent_config(start["agent"]) if start.get("agent") else {}
-    if not agent_kw:
-        # M10: the prompt and tool words the session RAN with, from
-        # evolve/archive/, not today's components -- an accepted edit must not
-        # make every older fixture diverge on its prefix.
-        from .components import replay_config
-        agent_kw = replay_config(start.get("components"))
+    # M10: the prompt and tool words the session RAN with, from
+    # evolve/archive/, not today's components -- an accepted edit must not
+    # make every older fixture diverge on its prefix. Agent sessions bring
+    # their own system prompt; their core tools' words still come from the
+    # archive.
+    from .components import archived_specs, replay_config
+    rec = start.get("components")
+    base = replay_config(rec)                    # the base prompt and core tools, as recorded
+    if agent_kw.get("specs") is not None:
+        agent_kw = {**agent_kw, "specs": archived_specs(rec, agent_kw["specs"])}
+    # An agent that brings no prompt or tools of its own (M8's coder) runs the
+    # base ones, so it gets the recorded base ones.
+    agent_kw = {**{k: v for k, v in base.items() if k not in agent_kw}, **agent_kw}
 
     overran = None
     try:

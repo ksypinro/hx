@@ -7,6 +7,7 @@ with the original (evolve/guard.py), and only an approved copy is sealed
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -22,6 +23,22 @@ def copy(src: Path, dst: Path) -> Path:
     return dst
 
 
+def locate(text: str, before: str) -> tuple[int, int]:
+    """Where `before` occurs, exactly once: verbatim, or else with any run of
+    whitespace matching any other. Round 1's proposer quoted a system-prompt
+    line unwrapped; the file wraps it mid-sentence."""
+    if not before.strip():
+        raise ApplyError("'before' is empty")
+    if text.count(before) == 1:
+        i = text.index(before)
+        return i, i + len(before)
+    rx = re.compile(r"\s+".join(re.escape(w) for w in before.split()))
+    hits = list(rx.finditer(text))
+    if len(hits) != 1:
+        raise ApplyError(f"'before' occurs {len(hits)} times (ignoring whitespace), not exactly once")
+    return hits[0].span()
+
+
 def materialize(edit: dict, ws: Path) -> None:
     man = {c["id"]: c for c in json.loads((ws / "manifest.json").read_text())["components"]}
     c = man.get(edit.get("component"))
@@ -32,10 +49,8 @@ def materialize(edit: dict, ws: Path) -> None:
     op = edit.get("op")
     if op == "replace":
         before, after = edit.get("before", ""), edit.get("after", "")
-        if not before or text.count(before) != 1:
-            raise ApplyError(f"'before' occurs {text.count(before) if before else 0} times in {c['path']}, "
-                             "not exactly once")
-        f.write_text(text.replace(before, after), encoding="utf-8")
+        span = locate(text, before)
+        f.write_text(text[:span[0]] + after + text[span[1]:], encoding="utf-8")
     elif op == "add_rewrite_rule":
         cfg = json.loads(text)
         rule = {k: edit["rule"][k] for k in ("pattern", "replace", "reason") if k in edit["rule"]}

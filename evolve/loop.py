@@ -123,7 +123,7 @@ async def round_(n: int, split: Split, harnesses, exclude: dict, budget: float, 
         row["candidate"] = cand.summary()
         row["decision"] = {"outcome": d.outcome, "reason": d.reason, "verdict": d.verdict, "p": d.p}
         predict.record(p.prediction, seed.rate(p.prediction.metric), cand.rate(p.prediction.metric),
-                       d.verdict or "n/a", d.outcome, out / "predictions.jsonl")
+                       d.verdict or "not_validated", d.outcome, out / "predictions.jsonl")
         log({"round": n, **row}, out / "log.jsonl")
         if d.accepted:
             report["accepted"] = p.pid

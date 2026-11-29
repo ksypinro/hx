@@ -119,6 +119,25 @@ def test_apply_then_guard():
     shutil.rmtree(td, ignore_errors=True)
 
 
+def test_round_1s_three_proposals_now_apply_and_pass_the_guard():
+    """Round 1's live proposals, kept verbatim: one was "unbounded" only
+    because adding a rule re-indented hooks/operator.json; one quoted a
+    system-prompt line unwrapped. Both now apply; JSON is measured canonically."""
+    ps = propose.parse((ROOT / "evolve/rounds/r1/proposals.txt").read_text(), 1)
+    td = Path(tempfile.mkdtemp())
+    for p in ps:
+        ws = apply.copy(components.DEFAULT_ROOT, td / p.pid)
+        apply.materialize(p.edit, ws)
+        assert guard.check(components.DEFAULT_ROOT, ws) == [], (p.pid, guard.check(components.DEFAULT_ROOT, ws))
+    try:
+        apply.locate("a b\n  c", "a   b c d")
+        raise AssertionError("a non-matching 'before' was located")
+    except apply.ApplyError:
+        pass
+    assert apply.locate("say a b\n  c now", "a b c") == (4, 11)
+    shutil.rmtree(td, ignore_errors=True)
+
+
 def test_prediction_verdicts_and_calibration():
     p = predict.Prediction("p", "m", "s", 0.3, 0.0, ">= 0.2")
     assert predict.verdict(p, 0.0, 0.3) == "held"
@@ -128,7 +147,9 @@ def test_prediction_verdicts_and_calibration():
     f = Path(tempfile.mkdtemp()) / "pred.jsonl"
     predict.record(p, 0.3, 0.0, "held", "accept", f)
     predict.record(p, 0.0, 0.0, "untestable_here", "defer", f)
-    assert predict.calibration(f) == {"predictions": 2, "tested": 1, "held": 1, "untestable": 1, "rate": 1.0}
+    predict.record(p, 0.3, None, "not_validated", "reject", f)          # a guardrail refused it
+    assert predict.calibration(f) == {"predictions": 3, "tested": 1, "held": 1, "untestable": 1,
+                                      "not_validated": 1, "rate": 1.0}
 
 
 def arm(label, sessions=20, tail_sessions=0, passed=5, asks=17, cost=0.024, rc=0):

@@ -70,8 +70,10 @@ def calibration(path: Path | None = None) -> dict:
     """Over the whole record. Small numbers are reported as small numbers."""
     path = path or RECORD
     rows = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
-    tested = [r for r in rows if r["verdict"] != "untestable_here"]
+    tested = [r for r in rows if r["verdict"] in ("held", "falsified", "wrong_direction")]
     held = sum(r["verdict"] == "held" for r in tested)
     return {"predictions": len(rows), "tested": len(tested), "held": held,
-            "untestable": len(rows) - len(tested),
+            "untestable": sum(r["verdict"] == "untestable_here" for r in rows),
+            "not_validated": sum(r["verdict"] not in ("held", "falsified", "wrong_direction",
+                                                      "untestable_here") for r in rows),
             "rate": round(held / len(tested), 2) if tested else None}

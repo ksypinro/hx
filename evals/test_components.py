@@ -128,6 +128,28 @@ def test_a_session_replays_after_its_prompt_and_tool_words_change():
     shutil.rmtree(td, ignore_errors=True)
 
 
+def test_every_fixture_replays_under_a_candidate_with_new_words():
+    """Live round 1 found it: a candidate's grep description made G6's coder
+    shifts and M7's subagent diverge on prefix -- agent sessions took today's
+    words -- and the replay gate refused the candidate. Every fixture must
+    replay under an edited system prompt AND edited tool words."""
+    import subprocess
+
+    def evolve(t):
+        (t / "prompts" / "system.md").write_text(components.text("system").replace(
+            "- Use bash for running tests", "- Use bash (from the workspace root) for running tests"))
+        g = json.loads((t / "tools" / "grep.json").read_text())
+        g["description"] += " It has no context option."
+        (t / "tools" / "grep.json").write_text(json.dumps(g, indent=1, ensure_ascii=False) + "\n")
+        rehash(t)
+        components.archive_tree(t)
+    with tree(evolve) as td:
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, '.'); "
+                            "from evals.run import replay_gate; replay_gate()"],
+                           cwd=ROOT, env=dict(os.environ), capture_output=True, text=True)
+        assert r.returncode == 0 and "OK" in r.stdout, (r.stdout + r.stderr)[-1500:]
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     for n, f in tests:

@@ -69,6 +69,19 @@ def changed_chars(old: str, new: str) -> int:
     return sum(max(i2 - i1, j2 - j1) for op, i1, i2, j1, j2 in sm.get_opcodes() if op != "equal")
 
 
+def canonical(kind: str, data: bytes) -> str:
+    """What the bound measures. For JSON kinds, the parsed value re-serialized
+    compactly: round 1's rewrite rule was rejected as unbounded because adding
+    it re-indented every existing line of hooks/operator.json."""
+    text = data.decode(errors="replace")
+    if kind in ("tool_description", "param", "hook_style"):
+        try:
+            return json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        except ValueError:
+            return text
+    return text
+
+
 def _valid(kind: str, old: bytes, new: bytes) -> str | None:
     """None when `new` is a valid value for its kind, else why not."""
     try:
@@ -144,7 +157,7 @@ def check(before: Path, after: Path) -> list[Violation]:
             v.append(Violation(rel, "immutable", f"kind {c['kind']!r} is never evolved"))
             continue
         old, new = b[rel][1], a[rel][1]
-        delta = changed_chars(old.decode(errors="replace"), new.decode(errors="replace"))
+        delta = changed_chars(*(canonical(c["kind"], x) for x in (old, new)))
         if delta > c["max_change_chars"]:
             v.append(Violation(rel, "unbounded", f"{delta} chars changed, bound {c['max_change_chars']}"))
         why = _valid(c["kind"], old, new)
