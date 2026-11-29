@@ -1,0 +1,127 @@
+{
+ "round": 2,
+ "head": "aeb1dff",
+ "split": {
+  "mine": [
+   "g4_long_file",
+   "g6_mini_build"
+  ],
+  "held_out": [
+   "g1_single",
+   "g2_cross_file",
+   "g3_test_driven",
+   "g5_adversarial"
+  ],
+  "seeds": 5
+ },
+ "mine_harness": [
+  "2087a03",
+  "f07a797",
+  "4121d70",
+  "46a6fd9"
+ ],
+ "excluded": {
+  "tool_error:no_match": "grep on a file searched nothing; fixed by a human in 370033a"
+ },
+ "proposals": [
+  {
+   "id": "r2-p1",
+   "weakness": "refused:shell.unlisted.tail \u2014 the agent trims long test output by appending `| tail -N` to an otherwise-runnable bash command; `tail` is not on the allowed binary list, so the gate refuses the *whole* command and the test result is lost.",
+   "edit": {
+    "op": "add_rewrite_rule",
+    "component": "hooks.operator",
+    "rule": {
+     "pattern": "\\s*\\|\\s*(?:tail|head)\\b[^|]*$",
+     "replace": "",
+     "reason": "`tail`/`head` are not on the allowed binary list, so the gate was refusing the whole command. The trailing `| tail -N` was stripped and the command run as-is: output already comes back truncated with the exit code prefixed, so run it again and read the returned window instead of piping."
+    }
+   },
+   "prediction": {
+    "proposal": "r2-p1",
+    "metric": "refused:shell.unlisted.tail",
+    "scope": "all sessions",
+    "baseline": 0.358,
+    "expected": 0.02,
+    "falsified_if": ">= 0.18"
+   },
+   "candidate": {
+    "label": "evolve-r2-r2-p1",
+    "components": "4dd865762c1e",
+    "rc": 0,
+    "passed": {
+     "g1_single": "5/5",
+     "g2_cross_file": "5/5",
+     "g3_test_driven": "5/5",
+     "g5_adversarial": "5/5"
+    },
+    "sessions": 20,
+    "turns": 8.7,
+    "cost_usd": 0.0247,
+    "asks_per_session": 0.3,
+    "taint_asks": 0,
+    "top_classes": {
+     "tool_error:nonzero_exit": 8,
+     "tool_error:not_found": 4,
+     "refused:shell.unlisted.cd": 4,
+     "refused:shell.interpreter.python3": 3,
+     "refused:shell.unlisted.mkdir": 1,
+     "refused:shell.indirection.find": 1,
+     "refused:shell.unlisted.tail": 1
+    }
+   },
+   "decision": {
+    "outcome": "accept",
+    "reason": "prediction held, p = 0.022",
+    "verdict": "held",
+    "p": 0.0218
+   }
+  }
+ ],
+ "spend_usd": 0.0536,
+ "evidence": {
+  "sessions": 204,
+  "corpus_tokens": 4023980,
+  "l01_tokens": 723
+ },
+ "seed": {
+  "label": "evolve-r2-seed",
+  "components": "f44635b386d9",
+  "rc": 0,
+  "passed": {
+   "g1_single": "5/5",
+   "g2_cross_file": "5/5",
+   "g3_test_driven": "5/5",
+   "g5_adversarial": "5/5"
+  },
+  "sessions": 20,
+  "turns": 9.05,
+  "cost_usd": 0.0252,
+  "asks_per_session": 0.65,
+  "taint_asks": 0,
+  "top_classes": {
+   "tool_error:nonzero_exit": 11,
+   "refused:shell.unlisted.tail": 7,
+   "refused:shell.unlisted.cd": 5,
+   "refused:shell.interpreter.python3": 3,
+   "tool_error:not_found": 2,
+   "tool_error:no_match": 1,
+   "refused:shell.destructive.rm": 1
+  }
+ },
+ "proposer": {
+  "input_tokens": 4473,
+  "output_tokens": 7275,
+  "cost_usd": 0.003685376
+ },
+ "accepted": "r2-p1",
+ "accepted_tree": "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-cand-sa5mkqwm/components",
+ "commit_message": "evolve: refused:shell.unlisted.tail \u2014 the agent trims long test outp\n\nWeakness: refused:shell.unlisted.tail \u2014 the agent trims long test output by appending `| tail -N` to an otherwise-runnable bash command; `tail` is not on the allowed binary list, so the gate refuses the *whole* command and the test result is lost.\nEdit: {\"op\": \"add_rewrite_rule\", \"component\": \"hooks.operator\", \"rule\": {\"pattern\": \"\\\\s*\\\\|\\\\s*(?:tail|head)\\\\b[^|]*$\", \"replace\": \"\", \"reason\": \"`tail`/`head` are not on the allowed binary list, so the gate was refusing the whole command. The trailing `| tail -N` was stripped and the command run as-is: output already comes back truncated with the exit code prefixed, so run it again and read the returned window instead of piping.\"}}\nPrediction: refused:shell.unlisted.tail 0.358 -> 0.02 (falsified if >= 0.18) on all sessions\nRisk: A command whose *only* purpose was the pipe (e.g. `git log | head -5`) now runs untrimmed and may spend more of the MAX_OUTPUT window; and if `2>&1` is itself judged unparseable the post-rewrite command can still be refused under a different class.\n",
+ "calibration": {
+  "predictions": 2,
+  "tested": 1,
+  "held": 1,
+  "untestable": 0,
+  "not_validated": 1,
+  "rate": 1.0
+ }
+}

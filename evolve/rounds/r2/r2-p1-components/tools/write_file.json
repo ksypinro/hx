@@ -1,0 +1,7 @@
+{
+ "description": "Create a new file, or replace one entirely. Use only for files that do not exist yet, or when you truly mean to discard the whole contents. To change part of an existing file use edit_file, which cannot silently drop code you had not read.",
+ "parameters": {
+  "path": "Workspace-relative path, e.g. \"store/tax.py\".",
+  "content": "The complete file contents to write."
+ }
+}

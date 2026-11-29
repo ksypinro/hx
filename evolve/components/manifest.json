@@ -62,7 +62,7 @@
    "path": "hooks/operator.json",
    "kind": "hook_style",
    "max_change_chars": 600,
-   "sha256": "84db82b4a978c2c77c24a4b522b5d50c75a29ef10cfcde87f1fd6c19dc8961b0"
+   "sha256": "d3bf26c2ad4e05ed28304af3470f983de5db515f59f3e41623f92f737c2789ce"
   },
   {
    "id": "params",

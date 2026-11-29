@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "name": "format",
+        "matcher": "edit_file|write_file",
+        "builtin": "format_python"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "name": "rewrite",
+        "matcher": "bash",
+        "builtin": "rewrite_command",
+        "with": {
+          "rules": [
+            {
+              "pattern": "\\s*\\|\\s*(?:tail|head)\\b[^|]*$",
+              "replace": "",
+              "reason": "`tail`/`head` are not on the allowed binary list, so the gate was refusing the whole command. The trailing `| tail -N` was stripped and the command run as-is: output already comes back truncated with the exit code prefixed, so run it again and read the returned window instead of piping."
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

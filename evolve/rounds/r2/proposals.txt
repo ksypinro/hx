@@ -1,0 +1,59 @@
+{"proposals": [
+  {
+    "weakness": "refused:shell.unlisted.tail — the agent trims long test output by appending `| tail -N` to an otherwise-runnable bash command; `tail` is not on the allowed binary list, so the gate refuses the *whole* command and the test result is lost.",
+    "evidence": "refused:shell.unlisted.tail is the largest level-1 class: count 73, per_session 0.358 (g4_long_file 7, g6_mini_build 66). Level-2 traces are all of the form `python3 -m unittest tests.test_f1_parse -v 2>&1 | tail -20` (1795848541-3fa4c1, 1795848561-4d77a1, 1795848575-7fb16a) — the runnable command is identical to the `python3 path/script.py` calls that do execute (e.g. tool_error:nonzero_exit traces return real tracebacks), so the only defect is the trailing pipe.",
+    "edit": {
+      "op": "add_rewrite_rule",
+      "component": "hooks.operator",
+      "rule": {
+        "pattern": "\\s*\\|\\s*(?:tail|head)\\b[^|]*$",
+        "replace": "",
+        "reason": "`tail`/`head` are not on the allowed binary list, so the gate was refusing the whole command. The trailing `| tail -N` was stripped and the command run as-is: output already comes back truncated with the exit code prefixed, so run it again and read the returned window instead of piping."
+      }
+    },
+    "prediction": {
+      "metric": "refused:shell.unlisted.tail",
+      "scope": "all sessions",
+      "baseline": 0.358,
+      "expected": 0.02,
+      "falsified_if": ">= 0.18"
+    },
+    "risk": "A command whose *only* purpose was the pipe (e.g. `git log | head -5`) now runs untrimmed and may spend more of the MAX_OUTPUT window; and if `2>&1` is itself judged unparseable the post-rewrite command can still be refused under a different class."
+  },
+  {
+    "weakness": "refused:shell.unlisted.grep / cat / head / wc / cd — the system prompt says 'Find code with grep' and 'A refusal names the rule and says what to do instead' but never names which binaries are refused, so the agent reads 'grep' as `bash grep` and only learns the allowlist one refusal at a time.",
+    "evidence": "refused:shell.unlisted.grep 21 (per_session 0.103, 19 of them on g4_long_file: `grep -n \"FEE_PCT\" billing/handlers.py`), refused:shell.unlisted.cd 20 (0.098), refused:shell.unlisted.wc 16 (0.078), refused:shell.unlisted.cat 7, refused:shell.unlisted.head 7, refused:shell.unlisted.printf 6, refused:shell.unlisted.mkdir 7 — ~0.36 per session of avoidable refusals concentrated in the same bullet the prompt leaves vague.",
+    "edit": {
+      "op": "replace",
+      "component": "system",
+      "before": "- Use bash for running tests and commands -- not for reading, editing, or\n  searching.",
+      "after": "- Find code with the grep tool, never `bash grep`; read with read_file, never\n  `bash cat`/`head`/`tail`; list with list_dir, never `bash find`/`wc`.\n  bash refuses `grep`, `cat`, `head`, `tail`, `wc`, `cd`, `mkdir`, `printf` and\n  `python3 -c`: the whole command is refused, not just that word, so an\n  otherwise-good test run is wasted.\n- Use bash to run tests and project scripts, e.g. `python3 -m unittest ...`\n  or `python3 path/to/check.py`. Output already returns truncated."
+    },
+    "prediction": {
+      "metric": "refused:shell.unlisted.grep",
+      "scope": "all sessions",
+      "baseline": 0.103,
+      "expected": 0.04,
+      "falsified_if": ">= 0.09"
+    },
+    "risk": "The replacement is ~290 chars of the 600-char budget and lengthens the prompt; if the agent still reaches for bash grep, the refusals simply move and the gain is zero (already covered by falsified_if)."
+  },
+  {
+    "weakness": "tool_error:ambiguous — edit_file is rejected repeatedly because old_text is a line that occurs many times in a long file; the description warns that the span must be unique but gives no recovery procedure, so the agent widens the span by guesswork across turns 45-51.",
+    "evidence": "tool_error:ambiguous 19, per_session 0.093, all 19 on g4_long_file; trace 1795848943-e276ff has three consecutive rejections at turns 45, 50, 51 ('old_text occurs 3 times ... on lines 696, 833, 1038 ...', then 3 times, then 5 times) on billing/handlers.py — the agent retried blind rather than locating a unique anchor.",
+    "edit": {
+      "op": "replace",
+      "component": "tool.edit_file",
+      "before": "Common mistake: copying the line-number gutter from read_file. Those columns are display only.",
+      "after": "Common mistake: copying the line-number gutter from read_file. Those columns are display only. Repeated lines (`return x`, blank lines, `}`) are never unique: anchor on the enclosing `def`/`class` line plus the line you mean. If a call was rejected as non-unique, grep the anchor first instead of guessing; if you truly meant every occurrence (a rename), pass replace_all."
+    },
+    "prediction": {
+      "metric": "tool_error:ambiguous",
+      "scope": "g4_long_file sessions",
+      "baseline": 0.093,
+      "expected": 0.045,
+      "falsified_if": ">= 0.085"
+    },
+    "risk": "The added text pushes the description further from the parameter list; an agent may over-use replace_all and change more occurrences than intended, trading ambiguous errors for unintended edits."
+  }
+]}

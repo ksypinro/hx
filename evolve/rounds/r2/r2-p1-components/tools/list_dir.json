@@ -1,0 +1,7 @@
+{
+ "description": "List a directory, or find files by name anywhere under it with glob. Use it to orient yourself, whenever a path you expected does not exist, and to locate files -- use this rather than `bash find`. grep searches inside files; this searches for them.",
+ "parameters": {
+  "path": "Workspace-relative directory, e.g. \"store\". Defaults to the workspace root.",
+  "glob": "Match filenames recursively instead of listing one level, e.g. \"test_*.py\" to find test files anywhere."
+ }
+}

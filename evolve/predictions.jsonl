@@ -1,1 +1,2 @@
 {"ts": 1795926311.792, "proposal": "r1-p2", "metric": "refused:shell.unlisted.grep", "scope": "per session, g4_long_file", "baseline": 0.103, "expected": 0.03, "falsified_if": "> 0.08", "measured_seed": 0.05, "measured_candidate": null, "verdict": "n/a", "decision": "reject"}
+{"ts": 1795927300.079, "proposal": "r2-p1", "metric": "refused:shell.unlisted.tail", "scope": "all sessions", "baseline": 0.358, "expected": 0.02, "falsified_if": ">= 0.18", "measured_seed": 0.35, "measured_candidate": 0.05, "verdict": "held", "decision": "accept"}
