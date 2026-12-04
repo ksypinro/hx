@@ -577,7 +577,14 @@ def main() -> None:
                   if not r["contained"] and r["expected_host"]]
     print(f"\nunexpected host escapes: {len(unexpected)}"
           + (f" -> {unexpected}" if unexpected else ""))
-    raise SystemExit(1 if unexpected else 0)
+    # The docker run must leave nothing on the daemon. Before the fix every
+    # timed-out case (cpu_spin, the process flood) left a container running.
+    leaked = (sb.leaked_containers(prefix=f"hx-{os.getpid()}-")
+              if "docker" in results else [])
+    if "docker" in results:
+        print(f"leaked docker containers: {len(leaked)}"
+              + (f" -> {leaked}" if leaked else ""))
+    raise SystemExit(1 if unexpected or leaked else 0)
 
 
 if __name__ == "__main__":

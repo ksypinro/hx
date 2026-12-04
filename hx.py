@@ -1,5 +1,6 @@
 """hx -- one entry point.
 
+    hx -p PROMPT [flags]                    print mode: run, write the result, exit (M12)
     hx chat   [--continue | --resume ID]    a conversation in this directory (M11)
     hx run    --task T --workspace W        one session against a live model
     hx eval   all [--seeds N] [--compare M] replay gate, then the Gym
@@ -129,9 +130,13 @@ async def cmd_chat(args) -> int:
             raise SystemExit(str(exc))
         print(f"resumed {path.stem}: {s.exchange} exchange(s) so far")
     else:
+        # M12: the shared profile -- the operator hooks and skills the Gym
+        # runs, not an accidentally bare session (core/profile.py).
+        from core.profile import Profile, session_kwargs
         trace = Trace(root=store.project_dir(ws), lock=True, provider=args.provider or
                       config.PROVIDER, model=model.name)
-        s = await Session.open(ws, model, trace, max_turns=config.MAX_ROUNDS)
+        s = await Session.open(ws, model, trace,
+                               **session_kwargs(Profile(), ws, trace, model))
         print(f"session {trace.session_id} · {model.name} · sandbox {config.SANDBOX}")
     show = asyncio.create_task(render.follow(s.events(), sys.stdout))
 
@@ -168,7 +173,21 @@ def cmd_delegate(argv: list[str], script: str) -> int:
     return 0
 
 
+SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace"}
+
+
+def entry() -> None:
+    """The console script (pyproject.toml): `hx ...` from anywhere."""
+    main()
+
+
 def main() -> None:
+    # M12: a known subcommand keeps its own parser; anything else -- `hx -p`,
+    # `hx "a prompt"`, `hx --version` -- is the front door (core/cli.py).
+    if len(sys.argv) < 2 or sys.argv[1] not in SUBCOMMANDS:
+        from core import cli
+        raise SystemExit(cli.main(sys.argv[1:],
+                                  chat=lambda a: asyncio.run(cmd_chat(a))))
     ap = argparse.ArgumentParser(prog="hx")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

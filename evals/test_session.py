@@ -143,7 +143,12 @@ def test_move_is_event_identical():
         new = [e for e in scenario() if e["type"] not in m.NEW_KINDS]
         if name == "model_error":
             new = [e for e in new if e["type"] != "session_end"]
-        assert new == gold[name], f"{name}: the move changed what a session writes"
+        old = gold[name]
+        for e in (*new, *old):
+            if e["type"] == "session_start":
+                e["components"] = {k: v for k, v in e["components"].items()
+                                   if k not in m.CHANGED_SINCE_M10}
+        assert new == old, f"{name}: the move changed what a session writes"
 
 
 # ---------- I2: many exchanges, one history ---------------------------------

@@ -57,6 +57,7 @@ KINDS: dict[str, Kind] = {
     "compaction": Kind(True, ("turn", "trigger", "strategy", "dropped_sha",
                               "block_sha"), "M5"),
     "budget_stop": Kind(True, ("turn",), "M5"),
+    "cost_stop": Kind(True, ("turn", "cost_usd", "max_cost_usd"), "M12"),
     "handoff": Kind(True, ("turn",), "M8"),
     # hooks and extensions
     "hook_fired": Kind(True, ("event", "hook", "decision"), "M6"),

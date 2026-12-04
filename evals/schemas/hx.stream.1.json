@@ -1,0 +1,38 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "hx.stream/1",
+ "title": "hx -p --output-format stream-json, one line",
+ "description": "One JSON object per line: first an init line ($defs.init), then every event the session records, as it is written (this schema: the envelope every event carries, plus the per-kind required fields in kinds.1.json), then the result (hx.result.1.json). Consumers MUST ignore event types they do not know: new kinds may be added within /1. Unknown fields must be ignored too. Removing a kind, or a required field of one, is hx.stream/2.",
+ "type": "object",
+ "additionalProperties": true,
+ "required": ["type", "seq", "ts", "session"],
+ "properties": {
+  "type": {"type": "string", "description": "The event kind (kinds.1.json lists those promised at /1)."},
+  "seq": {"type": "integer", "description": "Increases by one per event within a session's trace."},
+  "ts": {"type": "number", "description": "Unix time, seconds."},
+  "session": {"type": "string", "description": "The session id."}
+ },
+ "$defs": {
+  "init": {
+   "type": "object",
+   "description": "The first line: what a consumer needs before the first event.",
+   "additionalProperties": true,
+   "required": ["type", "schema", "session_id", "model", "provider", "workspace",
+                "tools", "profile", "max_turns", "max_cost_usd", "resumed", "version"],
+   "properties": {
+    "type": {"type": "string", "enum": ["init"]},
+    "schema": {"type": "string", "enum": ["hx.stream/1"]},
+    "session_id": {"type": "string"},
+    "model": {"type": "string"},
+    "provider": {"type": "string"},
+    "workspace": {"type": "string", "description": "The home directory written as ~."},
+    "tools": {"type": "array", "items": {"type": "string"}},
+    "profile": {"type": ["string", "null"], "description": "full or bare; null for a resumed session recorded before M12."},
+    "max_turns": {"type": "integer", "description": "The round cap per exchange."},
+    "max_cost_usd": {"type": ["number", "null"]},
+    "resumed": {"type": "boolean"},
+    "version": {"type": "string"}
+   }
+  }
+ }
+}

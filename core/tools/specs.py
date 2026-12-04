@@ -24,6 +24,12 @@ from ..protocol import ToolSpec
 
 ORDER = ['read_file', 'edit_file', 'write_file', 'grep', 'list_dir', 'bash']
 
+# M12: the SHAPES are versioned, as M10 versioned the words. A shape is part of
+# the prefix -- adding one parameter to bash made all six fixtures diverge on
+# prefix in a scratch copy (M12 walkthrough, section 05) -- so every session
+# records the version it ran with (session_start.tool_shapes) and replay
+# rebuilds that version. A trace without the field ran version 1, the only one
+# that existed. Never edit a published version; add the next one.
 SHAPES = {'read_file': {'type': 'object',
                'properties': {'path': {'type': 'string'},
                               'offset': {'type': 'integer'},
@@ -52,17 +58,31 @@ SHAPES = {'read_file': {'type': 'object',
           'required': ['cmd']}}
 
 
-def build(load=None) -> list[ToolSpec]:
-    """The specs, with words from `load(tool_name) -> {"description", "parameters"}`.
-    Default: today's components. Replay passes the archived versions a
-    session recorded (core/replay.py)."""
+SHAPES_BY_VERSION = {
+    1: SHAPES,                                       # M2-M11, unchanged byte for byte
+    2: {**SHAPES,                                    # M12: bash takes a timeout
+        'bash': {'type': 'object',
+                 'properties': {'cmd': {'type': 'string'},
+                                'timeout': {'type': 'integer'}},
+                 'required': ['cmd']}},
+}
+SHAPE_VERSION = 2                    # what a new session runs with
+
+
+def build(load=None, shapes: int = SHAPE_VERSION) -> list[ToolSpec]:
+    """The specs, with words from `load(tool_name) -> {"description", "parameters"}`
+    on shape version `shapes`. Default: today's components and shapes. Replay
+    passes the archived words and the recorded shape version (core/replay.py)."""
     load = load or (lambda name: components.json_(f"tool.{name}"))
+    table = SHAPES_BY_VERSION[shapes]
     out = []
     for name in ORDER:
         words = load(name)
-        params = copy.deepcopy(SHAPES[name])
+        params = copy.deepcopy(table[name])
         for p, d in words["parameters"].items():
-            params["properties"][p]["description"] = d
+            # Newer words may describe a parameter an older shape lacks.
+            if p in params["properties"]:
+                params["properties"][p]["description"] = d
         out.append(ToolSpec(name=name, description=words["description"], parameters=params))
     return out
 

@@ -1,0 +1,161 @@
+"""M12 -- what `hx -p` writes: the result, and three ways to write a run.
+
+    text         each exchange's final reply; --verbose: progress to STDERR
+    json         one line: the result object
+    stream-json  one JSON object per line: init, every recorded event as it is
+                 written (the trace's own kinds, M11's registry), then result
+
+Rule C1: stdout carries the contract and nothing else. Rule C2: every run that
+opened a session ends with exactly one result, written AFTER the bus closes,
+so it is always last. The writers read the event stream and never ask the
+session anything (rule C5) -- they see exactly what the trace holds.
+
+The contract is versioned (hx.result/1, hx.stream/1) and additive-only within
+a version: new optional fields and new event kinds are free; removing or
+retyping anything is /2. evals/schemas/ holds the committed schemas, and
+evals/test_cli.py fails if a promised kind or field disappears.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+RESULT_SCHEMA = "hx.result/1"
+STREAM_SCHEMA = "hx.stream/1"
+
+# Every exchange stop reason (core/session.py), plus the run-level ones.
+OK_STOPS = {"end_turn", "closed"}
+
+
+class Collector:
+    """Sums and lists read off the stream: usage, cost, denials. policy_decision
+    carries no turn or call id -- the gate does not know them -- but it is
+    emitted inside the runner, between that call's tool_call_start and end, so
+    the most recent tool_call_start names it."""
+
+    def __init__(self):
+        self.denials: list[dict] = []
+        self.rounds = 0
+        self.usage = {"input_tokens": 0, "output_tokens": 0,
+                      "cache_read_tokens": 0, "cache_write_tokens": 0}
+        self.cost = 0.0
+        self.priced = self.unpriced = 0
+        self.exchanges = 0
+        self._call: dict | None = None
+
+    def observe(self, ev: dict) -> None:
+        t = ev["type"]
+        if t == "tool_call_start":
+            self._call = ev
+        elif t == "policy_decision" and ev.get("outcome") in ("deny", "ask"):
+            c = self._call or {}
+            self.denials.append({"turn": c.get("turn"), "id": c.get("id"),
+                                 "tool": ev.get("tool"), "args": ev.get("args"),
+                                 "outcome": ev["outcome"], "rule": ev.get("rule"),
+                                 "reason": ev.get("reason")})
+        elif t == "model_response":
+            self.rounds += 1
+            u = self.usage
+            u["input_tokens"] += ev.get("input_tokens") or 0
+            u["output_tokens"] += ev.get("output_tokens") or 0
+            u["cache_read_tokens"] += ev.get("cached_tokens") or 0
+            u["cache_write_tokens"] += ev.get("cache_write_tokens") or 0
+            if ev.get("cost_usd") is None:
+                self.unpriced += 1
+            else:
+                self.priced += 1
+                self.cost += ev["cost_usd"]
+        elif t == "compaction" and ev.get("summary_cost_usd"):
+            self.cost += ev["summary_cost_usd"]
+        elif t == "exchange_end":
+            self.exchanges += 1
+
+
+def tilde(path) -> str:
+    """The home directory as `~`: usable from a shell, safe in a CI log."""
+    if path is None:
+        return None
+    p, home = str(path), str(Path.home())
+    return "~" + p[len(home):] if p.startswith(home + "/") else p
+
+
+def result(*, session_id: str, stop_reason: str, reply: str, c: Collector,
+           duration_ms: int, trace_path) -> dict:
+    return {"type": "result", "schema": RESULT_SCHEMA,
+            "session_id": session_id,
+            "is_error": stop_reason not in OK_STOPS,
+            "stop_reason": stop_reason,
+            "result": reply,
+            "exchanges": c.exchanges,
+            "num_turns": c.rounds,
+            "duration_ms": duration_ms,
+            "usage": dict(c.usage),
+            # Per PROCESS, not per conversation: a script looping over `-c`
+            # sums these without double-counting.
+            "total_cost_usd": round(c.cost, 6) if c.priced else None,
+            "cost_known": c.unpriced == 0 and c.priced > 0,
+            "permission_denials": list(c.denials),
+            "trace": tilde(trace_path)}
+
+
+class Writer:
+    """text: replies to stdout; with --verbose, M11's plain renderer to stderr."""
+
+    def __init__(self, out=None, err=None, verbose: bool = False):
+        self.out, self.err, self.verbose = out or sys.stdout, err or sys.stderr, verbose
+
+    def start(self, init: dict) -> None:
+        if self.verbose:
+            self.err.write(f"hx: session {init['session_id']} · {init['model']}"
+                           f"{' (resumed)' if init['resumed'] else ''}\n")
+
+    def event(self, ev: dict) -> None:
+        if self.verbose:
+            from .render import line
+            text = line(ev)
+            if text is not None:
+                self.err.write(text + "\n")
+                self.err.flush()
+
+    def exchange(self, reply: str) -> None:
+        self.out.write(reply.rstrip("\n") + "\n")
+        self.out.flush()
+
+    def finish(self, res: dict) -> None:
+        pass
+
+
+class JsonWriter(Writer):
+    def exchange(self, reply: str) -> None:
+        pass
+
+    def finish(self, res: dict) -> None:
+        self.out.write(json.dumps(res, ensure_ascii=False, default=str) + "\n")
+        self.out.flush()
+
+
+class StreamWriter(Writer):
+    """One json.dumps and one flush per line: a consumer reading line by line
+    never sees half an object."""
+
+    def start(self, init: dict) -> None:
+        self._line({"type": "init", "schema": STREAM_SCHEMA, **init})
+
+    def event(self, ev: dict) -> None:
+        self._line(ev)
+
+    def exchange(self, reply: str) -> None:
+        pass
+
+    def finish(self, res: dict) -> None:
+        self._line(res)
+
+    def _line(self, obj: dict) -> None:
+        self.out.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+        self.out.flush()
+
+
+def writer(fmt: str, verbose: bool = False) -> Writer:
+    return {"text": Writer, "json": JsonWriter, "stream-json": StreamWriter}[fmt](
+        verbose=verbose)

@@ -55,7 +55,7 @@
    "path": "tools/bash.json",
    "kind": "tool_description",
    "max_change_chars": 400,
-   "sha256": "c58a388063d49d0af9cc568778032dbda18d2d1773609626159d97c0da4e4855"
+   "sha256": "14dfeefbe2eb9c8d8281e880e14804ab30323829564744f6f18dbc993e038e01"
   },
   {
    "id": "hooks.operator",

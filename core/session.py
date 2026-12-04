@@ -148,14 +148,27 @@ class Session:
                    agent: str | None = None,
                    wrap_up: str | None = None,
                    handoff_after_compactions: int | None = None,
-                   security=_AUTO, egress_allow: tuple = ()) -> "Session":
+                   security=_AUTO, egress_allow: tuple = (),
+                   tool_shapes: int | None = None,
+                   system_append: str = "", max_cost_usd: float | None = None,
+                   profile: str | None = None, bus=None) -> "Session":
         s = cls()
+        if bus is not None:
+            s.bus = bus           # M12: a caller that subscribed before anything ran
         s.workspace, s.model, s.trace = workspace, model, trace
         s.max_turns = max_turns if max_turns is not None else _loop.MAX_TURNS
         s.fork_of, s.agent = fork_of, agent
         s.wrap_up, s.handoff_after_compactions = wrap_up, handoff_after_compactions
         s.egress_allow, s.extensions = tuple(egress_allow), tuple(extensions)
         s.hook_specs, s.places = tuple(hook_specs), places
+        # M12. Configuration, so recorded in session_start and handed back by
+        # replay (I5): --append-system-prompt's text, the cost limit, and which
+        # profile built this session (core/profile.py).
+        s.system_append, s.max_cost_usd, s.profile = system_append or "", max_cost_usd, profile
+        # M12: the tool SHAPE version these specs were built on. Replay passes
+        # the recorded one with the specs it rebuilt; live sessions run today's.
+        from .tools.specs import SHAPE_VERSION
+        s.tool_shapes = tool_shapes or SHAPE_VERSION
         s._attach(trace)
         # max_turns is a parameter, not just the constant, because it is
         # configuration and the trace records it. Replay re-runs a session under
@@ -179,6 +192,10 @@ class Session:
         s.session_specs = [*(specs if specs is not None else tools.SPECS),
                            *(sp for e in extensions for sp in e.specs)]
         s.session_system = system_for(extensions, base_system)
+        if s.system_append:
+            # M12: after the base prompt and its extension blocks, before the
+            # boundary clause -- part of the prefix, so recorded and replayed.
+            s.session_system += "\n\n" + s.system_append
         # M9. Captured once, recorded, and passed back by replay -- like env. A
         # pre-M9 trace replays with security=None: no clause, no marking, no taint.
         if security is _AUTO:
@@ -215,6 +232,10 @@ class Session:
         s.n_compactions = 0
         s.summary_cost = 0.0
         s.rejections_total = 0
+        # M12: what this session has cost, as the provider reported it, and how
+        # many responses reported nothing (the cost limit is then a lower bound).
+        s.cost_usd = 0.0
+        s.unpriced = 0
         s.spec_json = [asdict(t) for t in s.session_specs]
         return s
 
@@ -250,6 +271,8 @@ class Session:
         # gate -> tool layer -> sandbox. Each is a runner wrapping a runner,
         # which is why nothing else changed when M3, M6 or M7 landed.
         secrets = egress.Secrets(self.workspace) if self.box.egress != "off" else None
+        if self.taint_state is not None:       # M12: taint resolves from bash's directory
+            self.taint_state.where = lambda: self.layer.cwd
         inner = policy.PolicyGate(self.layer.run, self.box, self.trace,
                                   taint=self.taint_state, secrets=secrets)
         for e in reversed(self.extensions):    # the first extension is outermost
@@ -287,7 +310,12 @@ class Session:
                     if box is not None else None),
             security=self.security.to_json() if self.security is not None else None,
             # M10: which harness ran, by content.
-            components=components.versions())
+            components=components.versions(),
+            # M12: the parameter shapes, versioned like the words above.
+            tool_shapes=self.tool_shapes,
+            # M12: configuration a front end chose; replay hands it back.
+            profile=self.profile, max_cost_usd=self.max_cost_usd,
+            system_append=self.system_append or None)
         # A hook config inside the workspace is never loaded -- it would be code
         # execution by cloning a repository -- and never silently ignored either.
         for rel in WORKSPACE_CONFIGS:
@@ -361,6 +389,7 @@ class Session:
             requests=self.requests.render())
         self._phase = _Phase()
         self.summary_cost += ev["summary_cost_usd"] or 0.0
+        self.cost_usd += ev["summary_cost_usd"] or 0.0
         b = self.budget
         self.trace.emit("compaction", turn=self.turn, projected=projected,
                         budget=b.tokens,
@@ -394,6 +423,18 @@ class Session:
                 # global, monotonic, and M10's `turn` exactly for exchange 1.
                 self.turn = turn_index(self.history) + 1
                 turn = self.turn
+                if self.max_cost_usd is not None and self.cost_usd >= self.max_cost_usd:
+                    # M12. Top of the round: every call of the last round has its
+                    # answer (I1), so this is the one place a stop leaves a history
+                    # a resume can send. Right after the response that crossed the
+                    # line would strand its tool calls.
+                    trace.emit("cost_stop", turn=turn, cost_usd=round(self.cost_usd, 6),
+                               max_cost_usd=self.max_cost_usd,
+                               unpriced_responses=self.unpriced)
+                    x.stop_reason = "max_budget"
+                    self.turn -= 1                     # this round never happened
+                    x.rounds -= 1
+                    break
                 system_text = self.session_system
                 if (self.wrap_up and x.rounds == self.max_turns and x.rounds > 1):
                     # M7: a subagent's last allowed round. Ask for the answer
@@ -434,6 +475,7 @@ class Session:
                                    compactions=self.n_compactions)
                         x.stop_reason = "handoff"
                         self.turn -= 1                 # this turn never happened
+                        x.rounds -= 1
                         break
                     if budget.enabled and projected > budget.high_water:
                         try:
@@ -449,6 +491,7 @@ class Session:
                                    budget=budget.tokens, enabled=budget.enabled)
                         x.stop_reason = "context_budget"
                         self.turn -= 1                 # this turn never happened
+                        x.rounds -= 1
                         break
 
                 assembled = _loop.assemble(state, env, cfg)
@@ -489,6 +532,10 @@ class Session:
 
                 self.tok_in += reply.usage.input_tokens
                 self.tok_out += reply.usage.output_tokens
+                if reply.usage.cost_usd is None:
+                    self.unpriced += 1
+                else:
+                    self.cost_usd += reply.usage.cost_usd
                 x.tok_in += reply.usage.input_tokens
                 x.tok_out += reply.usage.output_tokens
                 trace.emit(
@@ -763,7 +810,7 @@ class Session:
     # ---------- resume (section 17) -------------------------------------------
 
     @classmethod
-    async def resume(cls, path, model, *, workspace) -> "Session":
+    async def resume(cls, path, model, *, workspace, bus=None) -> "Session":
         """Replay the trace into a fresh Session, repair an unfinished exchange,
         then go live on the same file. Refuses what it cannot replay."""
         from .replay import compare, rebuild, unfinished_exchange
@@ -774,9 +821,11 @@ class Session:
             raise CannotResume(f"{path.name} holds no session: the process stopped "
                                "before its first message was recorded")
         start = rec.of("session_start")[0]
-        if start.get("extensions") or start.get("agent"):
-            raise CannotResume(f"{path.stem} ran with extensions or as an agent; "
-                               "resuming those needs live extension runners (M19/M20)")
+        if start.get("agent"):
+            # A subagent's own trace, or an M8 shift: driven by its parent,
+            # never resumed directly. (Extensions resume live since M12.)
+            raise CannotResume(f"{path.stem} ran as the {start['agent']!r} agent; "
+                               "agent sessions are resumed through their parent")
         s, replayed = await rebuild(rec, crash_ok=True)
         replayed.divergences = compare(rec, replayed, crashed=unfinished_exchange(rec))
         if replayed.divergences:
@@ -785,6 +834,8 @@ class Session:
                 f"today's harness does not replay {path.stem} (turn {d.turn}, {d.kind}). "
                 "Resuming would continue from a state it cannot reproduce; "
                 "start a new session.")
+        if bus is not None:
+            s.bus = bus           # M12: the caller subscribed first, to see the repair
         await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
         return s
 
@@ -802,12 +853,21 @@ class Session:
         self.places = {}
         await self._build_sandbox()
         self.hooks = self._live_hooks()
+        if start.get("extensions"):
+            # M12: the runners replay left out, bound to this process. The
+            # replay just compared the prefix they produce, so the words match.
+            from ext import rebuild as rebuild_ext
+            live = dict(workspace=workspace, trace=trace, model=model,
+                        backend=config.SANDBOX, hook_specs=self.hook_specs,
+                        protect=egress.protected_from(self.hook_specs))
+            self.extensions = tuple(rebuild_ext(d, live) for d in start["extensions"])
         self.taint_state = None
         if self.security is not None and self.security.taint:
             self.taint_state = taint.Taint.for_session(workspace)
             self.taint_state.sources.extend(taint.sources_of(replayed.calls))
         self.tool_runner = self._runner_stack()
         self.closed = False
+        self.bus.reopen()
         for ev in replayed.unfinished or ():       # section 19: a crash, found late
             fields = {k: v for k, v in ev.items() if k not in ("seq", "ts", "session", "type")}
             trace.emit(ev["type"], **fields)

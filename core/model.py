@@ -136,6 +136,13 @@ class Retrying:
 def build(provider: str | None = None, model: str | None = None,
           max_tokens: int | None = None) -> ModelClient:
     provider = (provider or config.PROVIDER).strip().lower()
+    if provider == "script":
+        # M12: the test bed's provider -- before the key check and before any
+        # SDK import (core/scripted.py). `model` is the script's path.
+        from .scripted import ScriptModel
+        if not model:
+            raise SystemExit("hx: --provider script needs --model <script.json>")
+        return ScriptModel(model)
     max_tokens = max_tokens or config.MAX_TOKENS
     model = model or config.MODEL
     key = config.require_key(provider)
