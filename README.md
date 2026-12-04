@@ -3,15 +3,16 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M11 — sessions, not runs.** The pilot (M0–M10) is complete;
-M11 opens the CLI track (M11–M22), which grows hx into a coding agent you use
-every day. Its plan is in the course repository's `hx-cli/`.
+**Currently at: M12 — print mode.** The pilot (M0–M10) is complete; the CLI
+track (M11–M22) grows hx into a coding agent you use every day. M11 made
+sessions; M12 makes `hx -p`, the scriptable front door, with a versioned
+machine contract. The plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
 [ksypinro/agent-harness-engineering](https://github.com/ksypinro/agent-harness-engineering)
 and reads online at https://ksypinro.github.io/agent-harness-engineering/.
-Each milestone is tagged (`m0` … `m10`), so `git checkout m3` shows the code
+Each milestone is tagged (`m0`, `m1`, …), so `git checkout m3` shows the code
 exactly as the M3 walkthrough describes it. Licensed MIT; see [LICENSE](LICENSE).
 
 Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m0-walking-skeleton.html) ·
@@ -25,7 +26,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M8`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m8-autonomy-loop.html) ·
 [`M9`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m9-security-hardening.html) ·
 [`M10`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html) ·
-[`M11`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html)
+[`M11`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html) ·
+[`M12`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html)
 
 ---
 
@@ -45,8 +47,35 @@ Everything goes through one front door:
 ./hx eval --milestone M1 --seeds 5 --compare M0
 ```
 
+As a command on your PATH, run from any repository (M12; editable, because hx
+reads its components, skills and git sha from this checkout):
+
+```bash
+pipx install --editable .        # or: pip install -e . inside a venv
+hx --version                     # hx 0.12.0 (<harness sha>)
+```
+
+Print mode: one run, the result on stdout, an exit code a script can trust
+(0 finished; 1 any other stop; 2 usage error, nothing on stdout; 130/143 for
+SIGINT/SIGTERM). The JSON contract is `hx.result/1` and `hx.stream/1`,
+committed in `evals/schemas/`, additive-only within a version:
+
+```bash
+hx -p "why does test_calc fail?"                       # text: the reply only
+hx -p "fix it" --output-format json | jq .result       # one result object
+hx -p "fix it" --output-format stream-json             # init, every event, result
+git diff | hx -p "review this diff"                    # piped text is DATA, marked as such
+hx -p -c "now add a test"                              # continue this project's last session
+hx -p "fix it" --max-turns 30 --max-budget-usd 0.50    # limits (budget: providers that report cost)
+hx -p "fix it" --bare                                  # no hooks, skills or HX.md; protections stay on
+hx -p --input-format stream-json --output-format stream-json   # {"type":"user","text":...} per line
+```
+
+`--provider script --model file.json` replays canned replies through the real
+harness: no key, no network (`core/scripted.py`; `evals/test_cli.py` uses it).
+
 A conversation in any directory (M11's scaffold: line mode, no approvals --
-M12 adds `hx -p`, M15 the real prompt). Ctrl-C interrupts the running
+M15 brings the real prompt). Ctrl-C interrupts the running
 exchange; Ctrl-D closes the session; sessions live under `~/.hx/projects/`:
 
 ```bash
@@ -84,6 +113,7 @@ python evals/test_guard.py                 # M10: 13 attempts outside the allowl
 python evals/test_evolve.py                # M10: evidence, proposals, decide(), revert, a scripted round
 python evals/test_session.py               # M11: exchanges, interrupt at 4 phases, kill -9, resume, the lock
 python evals/test_events.py                # M11: every event kind registered, bus == file, golden render
+python evals/test_cli.py                   # M12: real hx -p processes: formats, contract, exit codes, signals, stdin, limits, bash cwd
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -175,8 +205,13 @@ cp -r gym/g1_single/workspace /tmp/g1-scratch
 ## Layout
 
 ```
-hx / hx.py       the front door: chat | run | eval | replay | trace show/stats/diff
+hx / hx.py       the front door: hx -p (core/cli.py) | chat | run | eval | replay | trace
+pyproject.toml   M12: hx-agent, the `hx` console script (install editable)
 core/
+  cli.py         M12: hx -p -- flags, stdin as data, stream input, signals, exit codes
+  output.py      M12: the result and the three writers (text, json, stream-json)
+  profile.py     M12: one configuration for every front end; --bare
+  scripted.py    M12: the scripted provider (--provider script)
   session.py     M11: Session -- many exchanges, interrupt, close, resume; the loop
   events.py      M11: the event bus, and KINDS, the registry of every event type
   store.py       M11: ~/.hx/projects/<name>-<sha8>/, --continue, the writer lock
@@ -184,7 +219,8 @@ core/
   trace.py       versioned JSONL + content store + redaction at write time;
                  M11: crash-safe appends, torn-tail reads, reopen, atomic blobs
   replay.py      re-run a session with the model and the world stubbed
-  tools/         six tools, structured ToolResults (M2)
+  tools/         six tools, structured ToolResults (M2); M12: versioned
+                 shapes, bash's persistent directory and per-call timeout
   policy.py · sandbox.py   the gate and the box (M3)
   context.py     assemble(): pure, layered for the cache (M4)
   compact.py     budget, projection, ledger, facts, cut, summariser (M5)
@@ -228,6 +264,8 @@ gym/            g1_single, g2_cross_file, g3_test_driven (M6), g4_long_file (M5)
                 max_turns, stress, hooks), optional acceptance/ (Stop check)
 evals/
   run.py         the dashboard: replay gate first, then the Gym
+  bed.py         M12: the CLI test bed -- a temp HX_HOME, a workspace, a script, real processes
+  schemas/       M12: hx.result.1.json, hx.stream.1.json, kinds.1.json, a 40-line validator
   metrics.py     derived metrics, extracted from traces and nothing else
   fixtures/      committed recordings — this is what makes replay keyless
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
@@ -235,6 +273,110 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M12
+
+No model calls: every check runs real `hx -p` processes on the scripted
+provider, and the free suite stays free. Measured on macOS with the host
+sandbox (Docker where stated). Tutorial:
+[`m12-print-mode.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html).
+
+- [x] **Print mode, three formats** (HDL-1, HDL-2): `text` prints the reply and
+      nothing else (stderr empty without `--verbose`); `json` is one result
+      line; `stream-json` is `init`, every recorded event as it is written,
+      then the result. The stream IS the trace: `test_json_and_stream_validate`
+      compares them event for event
+- [x] **The contract is committed and cannot shrink** (C4):
+      `evals/schemas/hx.result.1.json`, `hx.stream.1.json` and `kinds.1.json`
+      (48 kinds). All 248 JSON objects `test_cli.py` produces validate, with a
+      40-line validator and no new dependency; `test_contract_is_additive`
+      fails on any removed kind or required field
+- [x] **Exit codes** (HDL-6, C2, C3): 0, 1, 2, 130 and 143 each have a test. A
+      usage error (bad flag, an M13/M14/M17 flag, no prompt, stdin over 10 MB,
+      a budget the provider cannot honour, a refused resume) writes nothing
+      to stdout; every other run writes exactly one result, last
+- [x] **Signals end the run cleanly**: SIGTERM mid-tool exits 143 with
+      `interrupted{why: signal}`, `session_end`, the SessionEnd hooks, the lock
+      released and 0 surviving processes, and the trace replays. Signal to
+      exit, 5 runs each: **240 ms median mid-tool** (the sandbox's process-group
+      kill), **44 ms in a model call**. A second SIGINT leaves at once (130,
+      no result) even while a SessionEnd hook sleeps
+- [x] **Input** (CLI-2, HDL-3, C6): piped text reaches the model inside the
+      session's nonce marker; with no prompt it IS the prompt. A pipe that
+      sends nothing is ignored after `HX_STDIN_WAIT` (3 s) instead of hanging.
+      `--input-format stream-json`: three `user` lines make the same
+      three-exchange history as M11's test; an `interrupt` line ends a parked
+      tool's exchange and the next line works; a bad line ends with
+      `bad_input`, exit 1, and a result
+- [x] **Limits** (HDL-5): `--max-turns` caps rounds per exchange.
+      `--max-budget-usd` stops at the top of a round (`cost_stop`), every call
+      answered, and the trace replays -- because replay now serves the recorded
+      `cost_usd` and cache counts back. Refused (exit 2, naming M16) on
+      providers that report tokens only; unpriced responses give
+      `total_cost_usd: null, cost_known: false`
+- [x] **Denials are visible** (HDL-4): every deny and headless ask is in
+      `permission_denials` with tool, args, rule, reason, turn and call id
+- [x] **One profile** (HDL-7, PR-1): `hx -p` and `hx chat` record the same
+      operator hooks and skills extension as the Gym's `Arm`
+      (`test_profile_is_the_gyms`); `--bare` records none, no HX.md, and the
+      same security and egress. `-c` now resumes sessions with extensions,
+      rebuilt live (M11 refused them); only agent sessions are still refused.
+      `--append-system-prompt` is recorded and replays
+- [x] **bash grows up, replay holds** (TOOL-2): the working directory persists,
+      is reported on every move (`[cwd: pkg]`), and resets to the root, saying
+      so, if it leaves the workspace -- on both backends (Docker via `-w`).
+      `timeout` 1-600 s, default 120 (was a fixed 60 s that never fired in
+      4,642 recorded calls). Tool shapes are versioned like the words:
+      `session_start.tool_shapes`, version 2 for new sessions, and all 11
+      session fixtures and the M10 goldens rebuild version 1 and replay
+      identically. The bash words edit went through M10's path (sealed,
+      archived), and the guard now rejects words for a parameter the current
+      shape lacks
+- [x] **Installed, tested, end to end** (CLI-6, OBS-2): `pip install -e .`
+      in a fresh venv puts `hx` on PATH; `hx --version` prints
+      `hx 0.12.0 (<sha>)`. From a throwaway git repository outside the
+      checkout, the scripted seeded bug: `hx -p "the tests fail; make them
+      pass" --output-format json` exits 0 after 5 turns, `git diff --stat`
+      shows `calc.py | 2 +-`, and `hx replay <session_id>` says identical. A
+      scripted `hx -p` run costs **224 ms** of wall clock (median of 10);
+      `test_cli.py`'s 23 tests take **11 s**
+- [x] **Nothing else moved**: the whole free suite (26 entries, `test_cli`
+      included) passes in **121 s**, inside NFR-6's five minutes. **All 2,593
+      local traces and fixtures give the same replay result before and after
+      M12** -- 1,993 identical, and every older divergence at the same turn
+      with the same kind. The escape suite leaks 0 Docker containers
+- [ ] **The live run** -- the same seeded bug with a real provider. Not run:
+      it costs money, and is left for the first live session
+
+Found during the build, beyond the walkthrough:
+
+- **`cd` was never allowed.** The gate refused it as an unlisted binary --
+  all 405 `cd` calls in the recorded traces were denied -- so a persistent
+  directory would have been unreachable. `cd` is now on the escape-hatch list:
+  it writes nothing, reaches no network, and grants no path the listed
+  binaries lack (the sandbox, not the gate, is bash's path boundary).
+- **Taint had to learn the directory.** M9's provenance resolved program
+  paths and inline writes from the workspace root. With a persistent
+  directory that is wrong both ways, and one way is a hole: a `printf >
+  check.py` in `pkg/` would have vouched for a root `check.py` the agent
+  never wrote. Taint now resolves from bash's directory, and a program run
+  after a `cd` inside the same command asks (`taint.exec.after_cd`) -- except
+  for the `cd .`/`cd "$(pwd)"` forms that stay put. The 90 recorded Gym
+  sessions still produce 0 exec asks.
+- **Two replay controls needed new targets.** `test_replay`'s reworded-tool
+  control patched today's `SPECS` under G1, which (as a version-1 recording)
+  now rebuilds its tool block from the archive and never reads them. It
+  records a current-version session instead, and a new control edits a
+  published shape in place. The M10 golden scenarios run the configuration
+  they were recorded under (archived words, shape 1).
+
+Known gaps, each with its milestone: no permission prompts or rules
+(`--permission-mode`, `--allowedTools`: M13); no text deltas
+(`--include-partial-messages`: M14); budgets only on providers that report
+cost (M16's pricing table); no `--fork-session` or `--name` (M17); agent
+sessions are not resumable (M20); a second signal exits at once and leaves a
+running SessionEnd hook's process behind -- the hook's 30 s timeout belonged
+to the process that just exited (M20's process supervision).
 
 ## Definition of done for M11
 

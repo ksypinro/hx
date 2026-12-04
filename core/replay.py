@@ -156,10 +156,16 @@ class RecordedModel:
             ToolCall(id=c["id"], name=c["name"], args=c["args"],
                      raw_args=c.get("raw_args", ""))
             for c in e.get("tool_calls", []))
+        # M12: cost and cache counts too. The cost limit decides on cost_usd,
+        # and a number the loop decides on must come back from the recording,
+        # or a budget-stopped session replays one round past its stop.
         return Turn(text=s.text(e.get("text", "")), tool_calls=calls,
                     finish_reason=e.get("finish_reason", "stop"),
                     usage=Usage(e.get("input_tokens", 0),
-                                e.get("output_tokens", 0)))
+                                e.get("output_tokens", 0),
+                                e.get("cached_tokens") or 0,
+                                e.get("cache_write_tokens") or 0,
+                                cost_usd=e.get("cost_usd")))
 
     async def complete(self, system, history, tools, *, cache=None) -> Turn:
         # M5: by turn, not by AssistantStep count -- a compaction folds
@@ -469,9 +475,10 @@ def recorded_config(rec: Recording) -> dict:
     agent_kw = agent_config(start["agent"]) if start.get("agent") else {}
     from .components import archived_specs, replay_config
     comp = start.get("components")
-    base = replay_config(comp)
+    shapes = start.get("tool_shapes")              # M12; absent = version 1
+    base = replay_config(comp, shapes)
     if agent_kw.get("specs") is not None:
-        agent_kw = {**agent_kw, "specs": archived_specs(comp, agent_kw["specs"])}
+        agent_kw = {**agent_kw, "specs": archived_specs(comp, agent_kw["specs"], shapes)}
     # An agent that brings no prompt or tools of its own (M8's coder) runs the
     # base ones, so it gets the recorded base ones.
     agent_kw = {**{k: v for k, v in base.items() if k not in agent_kw}, **agent_kw}
@@ -485,6 +492,11 @@ def recorded_config(rec: Recording) -> dict:
         budget=Budget.from_json(start.get("budget")),
         # M9: the RECORDED boundary -- the same nonce, so the same bytes.
         security=Security.from_json(start.get("security")),
+        # M12: what a front end configured -- all part of the prefix or of a
+        # decision, so all handed back.
+        system_append=start.get("system_append") or "",
+        max_cost_usd=start.get("max_cost_usd"),
+        profile=start.get("profile"),
         extensions=extensions, **agent_kw)
 
 

@@ -133,31 +133,42 @@ def seed_versions() -> dict:
     return json.loads(SEED.read_text())
 
 
-def archived_specs(recorded: dict | None, specs: list) -> list:
+def archived_specs(recorded: dict | None, specs: list, shapes: int | None = None) -> list:
     """`specs` with every CORE tool's words as `recorded` had them -- for
     agent sessions (a G6 coder or initializer shift, M7's search subagent),
     which take their tool lists from agent configuration. Round 1 of the live
     loop found it: a candidate's grep description made those fixtures
     diverge on prefix, and the replay gate refused the candidate."""
     v = recorded or seed_versions()
-    from .tools.specs import ORDER, build
-    if not any(v.get(f"tool.{n}") and v[f"tool.{n}"] != versions().get(f"tool.{n}") for n in ORDER):
+    from .tools.specs import ORDER, SHAPE_VERSION, build
+    shapes = shapes or 1
+    if shapes == SHAPE_VERSION and not any(
+            v.get(f"tool.{n}") and v[f"tool.{n}"] != versions().get(f"tool.{n}") for n in ORDER):
         return specs
-    old = {s.name: s for s in build(lambda name: json.loads(archived(v[f"tool.{name}"])))}
+    words = ((lambda name: json.loads(archived(v[f"tool.{name}"])))
+             if any(f"tool.{n}" in v for n in ORDER) else None)
+    old = {s.name: s for s in build(words, shapes=shapes)}
     return [old.get(s.name, s) for s in specs]
 
 
-def replay_config(recorded: dict | None) -> dict:
+def replay_config(recorded: dict | None, shapes: int | None = None) -> dict:
     """run_session keyword arguments that rebuild a recorded session's prefix:
-    the system prompt and the tool words it ran with, from the archive. Empty
-    when they equal today's, so the common path is unchanged."""
+    the system prompt and the tool words it ran with, from the archive, on the
+    tool SHAPE version it ran with (M12; None = 1, the only version before
+    M12). Empty when all of them equal today's, so the common path is
+    unchanged."""
+    from .tools.specs import SHAPE_VERSION, build
     v = recorded or seed_versions()
     now = versions()
+    shapes = shapes or 1
     kw = {}
     if v.get("system") and v["system"] != now.get("system"):
         kw["system"] = archived(v["system"]).decode("utf-8")
     tool_ids = [k for k in v if k.startswith("tool.")]
-    if any(v[k] != now.get(k) for k in tool_ids):
-        from .tools.specs import build
-        kw["specs"] = build(lambda name: json.loads(archived(v[f"tool.{name}"])))
+    words_differ = any(v[k] != now.get(k) for k in tool_ids)
+    if words_differ or shapes != SHAPE_VERSION:
+        words = (lambda name: json.loads(archived(v[f"tool.{name}"]))) if tool_ids else None
+        kw["specs"] = build(words, shapes=shapes)
+    if shapes != SHAPE_VERSION:
+        kw["tool_shapes"] = shapes
     return kw

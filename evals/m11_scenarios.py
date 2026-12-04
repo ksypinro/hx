@@ -38,6 +38,27 @@ ENV = Env(date="2026-11-29", platform="darwin", sandbox="host")
 SEC = Security(nonce="a1b2c3", taint=True)            # fixed: capture() is random
 DROP = {"seq", "ts", "session", "ms", "latency_ms"}
 NEW_KINDS = {"exchange_start", "exchange_end"}
+# M12's additions to session_start: new fields, recorded from M12 on. Dropped
+# from both sides -- the M10 goldens never had them.
+DROP |= {"tool_shapes", "profile", "max_cost_usd", "system_append"}
+# M12 also changed bash for NEW sessions: its words gained `timeout` and the
+# working-directory sentence, on tool shape version 2. The goldens ran the M10
+# configuration, so the scenarios run that configuration too -- the archived
+# words on shape version 1, rebuilt exactly as replay rebuilds any old
+# recording -- and prefix_sha must still match byte for byte. session_start's
+# `components` names the LIVE manifest, so the ids changed since M10 are left
+# out of that one map (test_session compares the rest).
+CHANGED_SINCE_M10 = {"tool.bash"}
+
+
+def m10_config() -> dict:
+    """run_session keyword arguments for the configuration the goldens ran."""
+    if not GOLDEN.exists():                        # --record, on the M10 code
+        return {}
+    from core.components import replay_config
+    start = next(e for e in json.loads(GOLDEN.read_text())["basic"]
+                 if e["type"] == "session_start")
+    return replay_config(start["components"], shapes=1)
 
 
 def normalise(events, ws: str) -> list[dict]:
@@ -63,7 +84,8 @@ def _ws(files: dict[str, str]) -> Path:
 def _run(task, ws, model, **kw) -> list[dict]:
     tr = MemoryTrace("s")
     try:
-        asyncio.run(run_session(task, ws, model, tr, env=ENV, project_memory="", **kw))
+        asyncio.run(run_session(task, ws, model, tr, env=ENV, project_memory="",
+                                **{**m10_config(), **kw}))
     except Exception as exc:                       # a scenario may end in an error
         tr.events.append({"type": "_raised", "error": type(exc).__name__})
     return normalise(tr.events, str(ws))
@@ -122,7 +144,8 @@ def compaction():
     tr = MemoryTrace("s")
     asyncio.run(run_session("audit big.py", Path("/nonexistent"), SizedFake(script), tr,
                             tool_runner=tools(), max_turns=20, env=ENV, project_memory="",
-                            budget=Budget(tokens=9000), security=None))
+                            budget=Budget(tokens=9000), security=None,
+                            **m10_config()))
     return normalise(tr.events, "/nonexistent")
 
 

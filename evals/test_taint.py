@@ -194,6 +194,36 @@ def test_the_gate_turns_an_allow_into_an_ask_and_never_loosens():
         assert not res.ok and res.error_kind == "denied" and "no human is present" in res.output
 
 
+def test_rules_resolve_from_bash_directory():
+    """M12: bash keeps a working directory, so a relative program path names
+    a different file in pkg/ than at the root. Provenance is recorded, and
+    vetting done, where the shell actually is. Before M12 an inline write in
+    pkg/ would have been recorded at the root, vouching for a root file the
+    agent never wrote; this is that case, on real files."""
+    ws = Path(tempfile.mkdtemp())
+    (ws / "pkg").mkdir()
+    (ws / "check.py").write_text("print('placed by the repository')\n")
+    t = T.Taint.for_session(ws)
+    where = [Path("pkg")]
+    t.where = lambda: where[0]
+    (ws / "pkg" / "check.py").write_text("print(1)\n")           # what the printf wrote
+    t.observe("bash", {"cmd": "printf 'print(1)\\n' > check.py"}, True)
+    ask = lambda cmd: (t.decide("bash", {"cmd": cmd}) or (None,))[0]   # noqa: E731
+    assert t.tainted
+    assert ask("python3 check.py") is None                           # pkg/check.py: written
+    where[0] = Path(".")
+    assert ask("python3 pkg/check.py") is None                       # the same file
+    assert ask("python3 check.py") == "taint.exec.unvetted"          # the root's: never written
+    # A cd inside the command: which file runs is not known, so it asks...
+    assert ask("cd pkg && python3 check.py") == "taint.exec.after_cd"
+    # ...except for the cds that stay put (103 `cd "$(pwd)"` in the Gym, M12 §05).
+    assert ask('cd "$(pwd)" && python3 pkg/check.py') is None
+    # And a write after a cd is not recorded at all: provenance may only under-claim.
+    t.observe("bash", {"cmd": "cd pkg && printf 'x' > other.py"}, True)
+    (ws / "other.py").write_text("x")
+    assert ask("python3 other.py") == "taint.exec.unvetted"
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     for n, f in tests:

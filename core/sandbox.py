@@ -228,21 +228,33 @@ class Sandbox:
 
     # ---------- execution -------------------------------------------------
 
-    async def run(self, cmd: str, cwd: Path | None = None) -> Completed:
+    async def run(self, cmd: str, cwd: Path | None = None,
+                  wall_s: int | None = None) -> Completed:
+        """M12: `cwd` (inside the workspace) and a per-call wall clock, on both
+        backends -- bash keeps a working directory and takes a timeout."""
+        wall = wall_s or self.limits.wall_s
         if self.backend == "docker":
-            return await self._run_docker(cmd)
-        return await self._run_host(cmd, cwd)
+            return await self._run_docker(cmd, cwd, wall)
+        return await self._run_host(cmd, cwd, wall)
 
-    async def _run_host(self, cmd: str, cwd: Path | None) -> Completed:
+    def to_host(self, path: str) -> str:
+        """A path as the shell saw it, as the host sees it: docker runs the
+        workspace at /ws."""
+        if self.backend == "docker" and (path == "/ws" or path.startswith("/ws/")):
+            return str(self.workspace) + path[3:]
+        return path
+
+    async def _run_host(self, cmd: str, cwd: Path | None, wall: int | None = None) -> Completed:
         # M9: a private temp dir per command, deleted afterwards. TMPDIR points
         # at it, and it is the only writable place outside the workspace.
         tmp = Path(tempfile.mkdtemp(prefix="hx-tmp-"))
         try:
-            return await self._run_host_in(cmd, cwd, tmp)
+            return await self._run_host_in(cmd, cwd, tmp, wall or self.limits.wall_s)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    async def _run_host_in(self, cmd: str, cwd: Path | None, tmp: Path) -> Completed:
+    async def _run_host_in(self, cmd: str, cwd: Path | None, tmp: Path,
+                           wall: int) -> Completed:
         env = safe_env(self.workspace) | {"TMPDIR": str(tmp)} | self.proxy_env()
         kw = dict(cwd=str(cwd or self.workspace), env=env,     # see SAFE_ENV_KEYS
                   stdout=asyncio.subprocess.PIPE,
@@ -265,8 +277,7 @@ class Sandbox:
         except (ProcessLookupError, PermissionError):
             pgid = proc.pid
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(),
-                                            timeout=self.limits.wall_s)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=wall)
         except asyncio.CancelledError:
             # M7. The caller gave up -- a parent cancelled its subagent, or
             # the operator pressed Ctrl-C -- so the tree goes too. Before
@@ -288,7 +299,7 @@ class Sandbox:
             return Completed(
                 output=out.decode("utf-8", errors="replace"),
                 exit_code=-1, killed=True,
-                reason=(f"exceeded {self.limits.wall_s}s wall clock; the whole "
+                reason=(f"exceeded {wall}s wall clock; the whole "
                         f"process group ({pgid}) was killed"))
         # Sweep on NORMAL completion too. A command that backgrounds work and
         # exits leaves that work running; a tool call must not outlive itself.
@@ -296,7 +307,7 @@ class Sandbox:
         return Completed(output=out.decode("utf-8", errors="replace"),
                          exit_code=proc.returncode or 0)
 
-    def docker_args(self, name: str | None = None) -> list[str]:
+    def docker_args(self, name: str | None = None, workdir: str = "/ws") -> list[str]:
         return [
             "run", "--rm",
             # Named and labelled so the harness can find its container again.
@@ -322,13 +333,18 @@ class Sandbox:
               for a in ("-v", f"/dev/null:/ws/{f.relative_to(self.workspace).as_posix()}:ro")),
             *(a for p in self.protect if (self.workspace / p.rstrip("/")).exists()
               for a in ("-v", f"{self.workspace / p.rstrip('/')}:/ws/{p.rstrip('/')}:ro")),
-            "-w", "/ws",
+            "-w", workdir,
             self.image, "bash", "-lc",
         ]
 
-    async def _run_docker(self, cmd: str) -> Completed:
+    async def _run_docker(self, cmd: str, cwd: Path | None = None,
+                          wall: int | None = None) -> Completed:
+        wall = wall or self.limits.wall_s
         name = container_name()
-        argv = ["docker", *self.docker_args(name), cmd]
+        rel = (Path(cwd).resolve().relative_to(self.workspace.resolve()).as_posix()
+               if cwd is not None else ".")
+        workdir = "/ws" if rel in (".", "") else f"/ws/{rel}"      # M12: bash's cwd
+        argv = ["docker", *self.docker_args(name, workdir), cmd]
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, start_new_session=True)
@@ -337,8 +353,7 @@ class Sandbox:
         except (ProcessLookupError, PermissionError):
             pgid_docker = proc.pid
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(),
-                                            timeout=self.limits.wall_s)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=wall)
         except asyncio.CancelledError:
             # M7: see _run_host. The client group AND the container: the
             # client alone was the leak. Off the loop, like kill_group, since
@@ -348,7 +363,7 @@ class Sandbox:
         except asyncio.TimeoutError:
             await asyncio.to_thread(_kill_container, pgid_docker, name)
             return Completed(output="", exit_code=-1, killed=True,
-                             reason=f"container exceeded {self.limits.wall_s}s")
+                             reason=f"container exceeded {wall}s")
         return Completed(output=out.decode("utf-8", errors="replace"),
                          exit_code=proc.returncode or 0)
 

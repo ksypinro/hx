@@ -25,6 +25,11 @@ from .result import ToolResult
 from .specs import SPECS
 
 TIMEOUT_S = 60
+# M12: bash's own wall clock, set per call by the model (shape version 2).
+# The 60 s default never fired in 4,642 recorded Gym calls (max 10.3 s); real
+# repositories run test suites and builds that take minutes.
+BASH_TIMEOUT_DEFAULT, BASH_TIMEOUT_MAX = 120, 600
+CWD_MARK = "__hx_cwd__"
 MAX_OUTPUT = components.param("MAX_OUTPUT")      # M10: params.json, bounded
 DEFAULT_LIMIT = components.param("DEFAULT_LIMIT")
 MAX_LINE = 500          # a minified bundle must not eat the whole window
@@ -58,6 +63,10 @@ class ToolLayer:
         self.root = Path(root).resolve()
         self.errors = errors            # "enriched" | "naive"
         self.read_at: dict[Path, str] = {}
+        # M12: where bash's shell is, relative to the root. Only bash has one;
+        # every file tool resolves paths from the root, as M2 defined. Session
+        # state: a resumed session starts at the root again (M11, section 17).
+        self.cwd = Path(".")
         # M2 shipped _resolve with a comment saying it was "an ACI guard, not
         # a sandbox -- it does not stop a symlink". Half that debt is paid
         # here: the sandbox resolves before it checks. The other half cannot
@@ -446,25 +455,59 @@ class ToolLayer:
                         else f"{q.stat().st_size:>6}  {q.name}")
         return ToolResult(output="\n".join(rows) or "[empty directory]")
 
-    async def bash(self, cmd: str) -> ToolResult:
+    def _move_to(self, where: str | None) -> str | None:
+        """Track the shell's directory, never outside the workspace. No marker
+        -- the command called `exit` itself, or was killed -- means unchanged:
+        the layer does not guess. Agents cd mostly because they are unsure
+        where they are (M12 walkthrough, section 05), so a move is SAID."""
+        if where is None:
+            return None
+        real = Path(self.sandbox.to_host(where))
+        try:
+            rel = real.resolve().relative_to(self.root)
+        except (ValueError, OSError):
+            self.cwd = Path(".")
+            return f"[cwd reset to the workspace root: {where} is outside it]"
+        if rel != self.cwd:
+            self.cwd = rel
+            return f"[cwd: {rel.as_posix()}]"
+        return None
+
+    async def bash(self, cmd: str, timeout: int | None = None) -> ToolResult:
         if not cmd:
             return self._fail(
                 "bad_args", "Error: empty command.",
                 'Error: bash needs a non-empty cmd, e.g. bash(cmd="ls -la").')
+        t = BASH_TIMEOUT_DEFAULT if timeout is None else timeout
+        if not isinstance(t, int) or isinstance(t, bool) or not 1 <= t <= BASH_TIMEOUT_MAX:
+            return self._fail(
+                "bad_args", f"Error: timeout must be 1-{BASH_TIMEOUT_MAX} seconds.",
+                f"Error: timeout={timeout!r} is not a whole number of seconds from 1 "
+                f"to {BASH_TIMEOUT_MAX}; omit it for {BASH_TIMEOUT_DEFAULT}, e.g. "
+                'bash(cmd="python3 -m pytest -q", timeout=300).')
+        # M12: the trailer runs AFTER the agent's command, in the same shell,
+        # and reports where that shell ended up. The policy gate judged `cmd`
+        # as written; the trailer is the harness's. On its own line, so a
+        # command ending in a comment cannot swallow it.
+        wrapped = (f"{cmd}\n__hx_rc=$?; printf '\\n{CWD_MARK}%s\\n' \"$PWD\"; "
+                   f"exit $__hx_rc")
         # Through the sandbox: process group, rlimits, and a kill that
         # takes the whole tree rather than just /bin/sh.
-        done = await self.sandbox.run(cmd)
+        done = await self.sandbox.run(wrapped, cwd=self.root / self.cwd, wall_s=t)
         if done.killed:
             return self._fail(
                 "nonzero_exit",
-                f"Error: timed out after {self.sandbox.limits.wall_s}s.",
+                f"Error: timed out after {t}s.",
                 f"Error: {done.reason}. If the command was waiting for input, "
                 "add a flag to make it non-interactive; if it is genuinely "
-                "long, run a smaller part of it.")
-        out = done.output.encode()
+                f"long, pass a larger timeout (up to {BASH_TIMEOUT_MAX}) or run "
+                "a smaller part of it.")
+        body, where = _split_cwd(done.output)
+        note = self._move_to(where)
         proc_returncode = done.exit_code
-        body = out.decode("utf-8", errors="replace").rstrip()
-        text = _truncate(f"exit={proc_returncode}\n{body or '(no output)'}")
+        body = body.rstrip()
+        text = _truncate(f"exit={proc_returncode}\n{body or '(no output)'}"
+                         + (f"\n{note}" if note else ""))
         # A shell command can modify anything and the layer cannot know
         # whether it did. An honest over-estimate beats a confident False;
         # M6's no-progress detector will need something sharper.
@@ -473,3 +516,17 @@ class ToolLayer:
                           exit_code=proc_returncode,
                           truncated=TRUNCATION_MARK in text,
                           changed=True)
+
+
+def _split_cwd(output: str) -> tuple[str, str | None]:
+    """The command's output, and the directory the trailer reported -- the
+    marker line never reaches the model."""
+    i = output.rfind(CWD_MARK)
+    if i < 0:
+        return output, None
+    line_end = output.find("\n", i)
+    where = output[i + len(CWD_MARK):line_end if line_end >= 0 else None].strip()
+    head = output[:i]
+    if head.endswith("\n"):
+        head = head[:-1]
+    return head, where or None

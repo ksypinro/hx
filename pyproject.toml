@@ -1,0 +1,27 @@
+# M12: hx as a command on PATH (spec CLI-6).
+#
+#     pipx install --editable .      # hx on PATH, running THIS checkout
+#
+# Editable on purpose: hx finds its own files relative to its source --
+# evolve/components/, skills/, .env, and the git checkout harness_sha() reads.
+# A plain install copies only the Python packages and loses all of them.
+# Package data and a baked-in version are M22's packaging work.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hx-agent"
+version = "0.12.0"
+description = "hx: a coding-agent harness, built one milestone at a time"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = ["python-dotenv>=1.0", "openai>=1.40", "anthropic>=0.40", "bashlex>=0.18"]
+
+[project.scripts]
+hx = "hx:entry"
+
+[tool.setuptools]
+py-modules = ["hx", "main"]
+packages = ["core", "core.tools", "ext", "workflows", "evolve", "evals",
+            "evals.security", "evals.schemas"]

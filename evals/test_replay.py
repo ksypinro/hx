@@ -69,16 +69,23 @@ def test_replay_catches_an_edited_system_prompt():
 
 def test_replay_catches_a_reworded_tool_description():
     """Same half of the check, via the other half of the prefix. The tool
-    description is prompt text the model reads on every call."""
+    description is prompt text the model reads on every call.
+
+    M12: G1 ran tool shape version 1, so replay rebuilds its tool block from
+    the archive and never reads today's SPECS (invariant I5) -- patching them
+    under G1 would prove nothing. A session recorded by TODAY's harness does
+    read them, so the control records one first."""
     from core import tools
-    original = tools.SPECS[0]
-    tools.SPECS[0] = type(original)(
-        name=original.name, description=original.description + " Be careful.",
-        parameters=original.parameters)
-    try:
-        res = asyncio.run(replay(G1))
-    finally:
-        tools.SPECS[0] = original
+    with tempfile.TemporaryDirectory() as td:
+        path = _record_synthetic(3, Path(td))
+        original = tools.SPECS[0]
+        tools.SPECS[0] = type(original)(
+            name=original.name, description=original.description + " Be careful.",
+            parameters=original.parameters)
+        try:
+            res = asyncio.run(replay(path))
+        finally:
+            tools.SPECS[0] = original
     assert not res.ok, "a reworded tool description went unnoticed"
     assert res.divergences[0].kind == "prefix", res.report()
 
@@ -176,6 +183,24 @@ def test_replay_catches_a_cap_with_no_room_on_g3():
         loop.MAX_STOP_REJECTIONS = real
     assert not res.ok and {"hook", "stop"} <= {d.kind for d in res.divergences}, \
         res.report()
+
+
+def test_replay_catches_an_edited_published_shape():
+    """M12's rule for shapes: never edit a published version, add the next
+    one. Editing version 1 in place changes the tool block every v1
+    recording rebuilds -- G1 among them -- and replay must say so."""
+    import copy
+    from core.tools import specs
+    original = specs.SHAPES_BY_VERSION[1]
+    edited = copy.deepcopy(original)
+    edited["read_file"]["properties"]["limit"]["type"] = "number"
+    specs.SHAPES_BY_VERSION[1] = edited
+    try:
+        res = asyncio.run(replay(G1))
+    finally:
+        specs.SHAPES_BY_VERSION[1] = original
+    assert not res.ok, "an edited published shape went unnoticed"
+    assert res.divergences[0].kind == "prefix", res.report()
 
 
 def test_replay_touches_no_files():

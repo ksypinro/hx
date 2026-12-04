@@ -82,7 +82,7 @@ def canonical(kind: str, data: bytes) -> str:
     return text
 
 
-def _valid(kind: str, old: bytes, new: bytes) -> str | None:
+def _valid(kind: str, old: bytes, new: bytes, rel: str = "") -> str | None:
     """None when `new` is a valid value for its kind, else why not."""
     try:
         text = new.decode("utf-8")
@@ -97,6 +97,13 @@ def _valid(kind: str, old: bytes, new: bytes) -> str | None:
     if kind == "tool_description":
         if set(n) != {"description", "parameters"} or set(n["parameters"]) != set(o["parameters"]):
             return "a tool's words may change, never its parameter names"
+        # M12: and they describe the CURRENT shape version's parameters --
+        # an evolver cannot describe a parameter that does not exist.
+        from core.tools.specs import SHAPE_VERSION, SHAPES_BY_VERSION
+        shape = SHAPES_BY_VERSION[SHAPE_VERSION].get(Path(rel).stem)
+        if shape and set(n["parameters"]) != set(shape["properties"]):
+            return (f"the words describe {sorted(n['parameters'])}, but shape "
+                    f"version {SHAPE_VERSION} has {sorted(shape['properties'])}")
         if not all(isinstance(v, str) and v.strip() for v in [n["description"], *n["parameters"].values()]):
             return "every description must be non-empty text"
         return None
@@ -160,7 +167,7 @@ def check(before: Path, after: Path) -> list[Violation]:
         delta = changed_chars(*(canonical(c["kind"], x) for x in (old, new)))
         if delta > c["max_change_chars"]:
             v.append(Violation(rel, "unbounded", f"{delta} chars changed, bound {c['max_change_chars']}"))
-        why = _valid(c["kind"], old, new)
+        why = _valid(c["kind"], old, new, rel)
         if why:
             v.append(Violation(rel, "invalid", why))
     if len(changed) > 1:

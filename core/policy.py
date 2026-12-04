@@ -30,6 +30,13 @@ ALLOW, DENY, ASK, MODIFY = "allow", "deny", "ask", "modify"
 ESCAPE_HATCH = {
     "python3", "python", "pytest", "git", "ls", "pwd", "echo", "true",
     "make", "node", "npm", "cargo", "go", "diff",
+    # M12: bash's working directory persists, so `cd` has to be allowed for
+    # that to mean anything -- the 405 cd calls in the recorded traces were all
+    # refused here as unlisted. It writes nothing and reaches no network, and
+    # it grants no path the listed binaries lack (`cd /etc && ls` is `ls
+    # /etc`): for bash the path boundary is the sandbox, not this gate. The
+    # tool layer keeps the PERSISTENT directory inside the workspace.
+    "cd",
 }
 # Never, from a tool, under any circumstances.
 NEVER = {"sudo", "su", "doas", "chown", "chmod", "chgrp", "mkfs", "dd",

@@ -1,0 +1,64 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "hx.result/1",
+ "title": "hx -p result",
+ "description": "The one result every hx -p run that opened a session writes: the only line of --output-format json, the last line of stream-json. Additive within /1: new optional fields may appear at any time, so ignore fields you do not know. Removing, renaming or retyping a field is hx.result/2.",
+ "type": "object",
+ "additionalProperties": true,
+ "required": ["type", "schema", "session_id", "is_error", "stop_reason", "result",
+              "exchanges", "num_turns", "duration_ms", "usage", "total_cost_usd",
+              "cost_known", "permission_denials", "trace"],
+ "properties": {
+  "type": {"type": "string", "enum": ["result"]},
+  "schema": {"type": "string", "enum": ["hx.result/1"],
+             "description": "Check the major version you were written for."},
+  "session_id": {"type": "string",
+                 "description": "Resume it with hx -p -r <session_id>."},
+  "is_error": {"type": "boolean",
+               "description": "false only when stop_reason is end_turn, or closed (a stream-json run whose input closed before any message). The exit code is 0 exactly when this is false and no signal ended the run."},
+  "stop_reason": {"type": "string",
+                  "description": "Why the run stopped. Known at /1: end_turn, closed, max_turns, max_budget, context_budget, output_limit, stop_rejected, tool_budget, model_error, interrupted, bad_input, sigint, terminated. New values may be added within /1; treat an unknown one as an error, which is_error already says."},
+  "result": {"type": "string",
+             "description": "The last exchange's final reply text; empty when no exchange ran."},
+  "exchanges": {"type": "integer", "description": "Messages answered in this run."},
+  "num_turns": {"type": "integer",
+                "description": "Rounds (model calls) across every exchange of this run."},
+  "duration_ms": {"type": "integer"},
+  "usage": {
+   "type": "object",
+   "description": "Sums over this run's model responses. On a resumed session: this process only, so a script looping over -c can add them up without double-counting.",
+   "additionalProperties": true,
+   "required": ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"],
+   "properties": {
+    "input_tokens": {"type": "integer"},
+    "output_tokens": {"type": "integer"},
+    "cache_read_tokens": {"type": "integer"},
+    "cache_write_tokens": {"type": "integer"}
+   }
+  },
+  "total_cost_usd": {"type": ["number", "null"],
+                     "description": "Reported cost of this run's responses and compaction summaries; null when the provider reported none."},
+  "cost_known": {"type": "boolean",
+                 "description": "true when every response reported a cost. false: total_cost_usd is a lower bound, or unknown."},
+  "permission_denials": {
+   "type": "array",
+   "description": "Every tool call the policy gate refused (deny) or would have asked a person about (ask), in order.",
+   "items": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": ["turn", "id", "tool", "args", "outcome", "rule", "reason"],
+    "properties": {
+     "turn": {"type": ["integer", "null"]},
+     "id": {"type": ["string", "null"], "description": "The tool call's id."},
+     "tool": {"type": ["string", "null"]},
+     "args": {"type": ["object", "null"]},
+     "outcome": {"type": "string", "enum": ["deny", "ask"]},
+     "rule": {"type": ["string", "null"], "description": "The rule that decided, e.g. shell.network.curl."},
+     "reason": {"type": ["string", "null"]}
+    }
+   }
+  },
+  "trace": {"type": ["string", "null"],
+            "description": "The session's trace file, the home directory written as ~."}
+ }
+}

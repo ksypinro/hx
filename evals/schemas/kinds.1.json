@@ -1,0 +1,159 @@
+{
+ "session_start": [
+  "task",
+  "workspace",
+  "model",
+  "max_turns"
+ ],
+ "session_end": [
+  "stop_reason",
+  "turns"
+ ],
+ "session_resumed": [
+  "exchange",
+  "turn",
+  "model",
+  "harness",
+  "replay_ms",
+  "torn_tail_bytes"
+ ],
+ "hook_config_ignored": [
+  "path"
+ ],
+ "skill_config_ignored": [
+  "path"
+ ],
+ "exchange_start": [
+  "exchange"
+ ],
+ "exchange_end": [
+  "exchange",
+  "stop_reason",
+  "rounds",
+  "turn",
+  "input_tokens",
+  "output_tokens",
+  "reply_sha"
+ ],
+ "interrupted": [
+  "exchange",
+  "turn",
+  "at",
+  "repaired",
+  "why"
+ ],
+ "reply_scrubbed": [],
+ "context_assembled": [
+  "turn",
+  "prefix_sha",
+  "context_sha"
+ ],
+ "model_response": [
+  "turn",
+  "finish_reason",
+  "input_tokens",
+  "output_tokens",
+  "tool_calls"
+ ],
+ "model_retry": [
+  "turn"
+ ],
+ "model_error": [
+  "turn",
+  "kind"
+ ],
+ "reply_truncated": [
+  "turn"
+ ],
+ "wrap_up": [
+  "turn"
+ ],
+ "turn_clamp": [
+  "turn"
+ ],
+ "tool_call_start": [
+  "turn",
+  "id",
+  "tool"
+ ],
+ "tool_call_end": [
+  "turn",
+  "id",
+  "ok",
+  "output_chars"
+ ],
+ "tool_budget_stop": [
+  "turn"
+ ],
+ "policy_decision": [
+  "outcome"
+ ],
+ "egress": [],
+ "spoof_suspected": [
+  "turn",
+  "id"
+ ],
+ "diff_audit": [],
+ "compaction": [
+  "turn",
+  "trigger",
+  "strategy",
+  "dropped_sha",
+  "block_sha"
+ ],
+ "budget_stop": [
+  "turn"
+ ],
+ "cost_stop": [
+  "turn",
+  "cost_usd",
+  "max_cost_usd"
+ ],
+ "handoff": [
+  "turn"
+ ],
+ "hook_fired": [
+  "event",
+  "hook",
+  "decision"
+ ],
+ "stop_rejection": [
+  "turn",
+  "n",
+  "hook"
+ ],
+ "stop_rejected": [
+  "turn",
+  "hook"
+ ],
+ "skill_loaded": [
+  "name"
+ ],
+ "subagent_spawn": [
+  "agent",
+  "child"
+ ],
+ "subagent_return": [
+  "agent",
+  "child"
+ ],
+ "run_start": [],
+ "run_end": [],
+ "plan": [],
+ "init_end": [],
+ "shift_start": [],
+ "shift_end": [],
+ "shift_error": [],
+ "shift_recovered": [],
+ "feature_done": [],
+ "feature_regressed": [],
+ "verdict": [],
+ "canary": [],
+ "grade": [],
+ "assistant_delta": [
+  "text"
+ ],
+ "tool_progress": [
+  "id"
+ ]
+}

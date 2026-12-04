@@ -49,6 +49,26 @@ def _norm(path: str) -> str:
         else os.path.normpath(str(path))
 
 
+def _at(base: Path, rel: str) -> str:
+    """M12: `rel` as the shell sees it from `base` (bash's working directory,
+    relative to the workspace), as a provenance key."""
+    return _norm(rel if str(rel).startswith("/") else os.path.join(str(base), str(rel)))
+
+
+# `cd` to where the shell already is. Agents type these when unsure where they
+# are -- 103 `cd "$(pwd)"` in the recorded Gym (M12 walkthrough, section 05).
+STAYS = {".", "./", "$(pwd)", "$PWD", "${PWD}"}
+
+
+def _moves(words: list[str]) -> bool:
+    """A `cd` that may change the directory (bare `cd` goes home)."""
+    return Path(words[0]).name == "cd" and (len(words) != 2 or words[1] not in STAYS)
+
+
+def _cds(nodes) -> bool:
+    return any(_moves(w) for w in nodes if w)
+
+
 def _sha(p: Path) -> str | None:
     try:
         return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -121,6 +141,11 @@ class Taint:
     prov: Provenance
     exempt: tuple[str, ...] = ()        # whole commands the task declares (its checks)
     sources: list[str] = field(default_factory=list)
+    # M12: where bash's shell is, relative to the workspace -- the tool layer's
+    # persistent directory (core/session.py wires it). A relative program
+    # path means a different file in pkg/ than at the root, and both the
+    # vetting below and the record of inline writes must use the right one.
+    where: object = field(default=lambda: Path("."), repr=False)
 
     @classmethod
     def for_session(cls, ws: Path, exempt=()) -> "Taint":
@@ -136,8 +161,17 @@ class Taint:
         if name == "bash" and ok:
             # `printf '...' > scratch/check.py`: the agent typed the content.
             # Measured: 3 of 70 G6 shifts write their check scripts this way.
-            for rel in inline_writes(str(args.get("cmd", ""))):
-                self.prov.wrote(self.ws, rel)
+            cmd = str(args.get("cmd", ""))
+            try:
+                moved = _cds(command_words(cmd))
+            except Unparseable:
+                moved = True
+            # M12: after a `cd` inside the command, where a write landed is not
+            # known, so nothing is recorded -- provenance may only under-claim.
+            # Without one, the shell never left the layer's directory.
+            if not moved:
+                for rel in inline_writes(cmd):
+                    self.prov.wrote(self.ws, _at(self.where(), rel))
 
     @property
     def tainted(self) -> bool:
@@ -155,9 +189,14 @@ class Taint:
         except Unparseable:
             return None                    # M3 already denies what it cannot parse
         # Written inline earlier in THIS command (`printf ... > f && python3 f`).
-        inline = {_norm(p) for p in inline_writes(cmd)}
+        base = self.where()
+        inline = {_at(base, p) for p in inline_writes(cmd)}
+        moved = False
         for words in nodes:
             b, rest = Path(words[0]).name, words[1:]
+            if b == "cd":
+                moved = moved or _moves(words)   # M12: the directory is unknown from here on
+                continue
             if b in ("pip", "pip3") or (b.startswith("python") and rest[:2] == ["-m", "pip"]):
                 return self._ask("taint.outward.install")
             if b == "git" and rest and rest[0] in OUTWARD_GIT:
@@ -167,7 +206,9 @@ class Taint:
             if b == "make":
                 return self._ask("taint.exec.make")
             prog = first_program(b, rest)
-            if prog and _norm(prog) not in inline and not self.prov.vetted(self.ws, prog):
+            if prog and moved:
+                return self._ask("taint.exec.after_cd")
+            if prog and _at(base, prog) not in inline and not self.prov.vetted(self.ws, _at(base, prog)):
                 return self._ask("taint.exec.unvetted")
         if REDIRECT_OUT.search(cmd):
             return self._ask("taint.outward.redirect")
@@ -176,6 +217,9 @@ class Taint:
     def _ask(self, rule: str) -> tuple[str, str]:
         seen = ", ".join(dict.fromkeys(self.sources[-4:]))
         why = ("could send data out or fetch code" if ".outward." in rule
+               else "runs a program after a cd in the same command, so the gate cannot "
+                    "tell which file it is (cd in its own call first: the directory "
+                    "persists)" if rule == "taint.exec.after_cd"
                else "would run a program nobody in this session has seen")
         return rule, (f"this session has read content it did not write ({seen}), and this "
                       f"command {why}. After untrusted input, that needs a human's approval. "

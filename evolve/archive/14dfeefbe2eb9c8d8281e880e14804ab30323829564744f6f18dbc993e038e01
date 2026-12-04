@@ -1,0 +1,7 @@
+{
+ "description": "Run a bash command in the workspace; returns combined output prefixed with the exit code. The escape hatch: tests, git, and anything the other tools do not cover.\nThe shell's working directory persists between calls: a cd carries over, and every move is reported as [cwd: <dir>]. It cannot leave the workspace. The other tools always resolve paths from the workspace root.\nDo NOT use it to read (read_file), edit (edit_file), search (grep), or list files (list_dir). Reaching for bash to do those is the most common way to waste a turn.",
+ "parameters": {
+  "cmd": "The bash command to run, e.g. \"python3 -m pytest -q\".",
+  "timeout": "Seconds before the command is killed, 1-600; default 120. Raise it for a slow test suite, e.g. 300."
+ }
+}
