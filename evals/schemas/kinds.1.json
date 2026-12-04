@@ -155,5 +155,18 @@
  ],
  "tool_progress": [
   "id"
+ ],
+ "permissions_loaded": [
+  "mode",
+  "trust",
+  "layers"
+ ],
+ "rule_learned": [
+  "rule",
+  "scope"
+ ],
+ "permission_request": [
+  "id",
+  "tool"
  ]
 }

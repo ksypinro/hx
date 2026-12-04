@@ -54,7 +54,13 @@
      "args": {"type": ["object", "null"]},
      "outcome": {"type": "string", "enum": ["deny", "ask"]},
      "rule": {"type": ["string", "null"], "description": "The rule that decided, e.g. shell.network.curl."},
-     "reason": {"type": ["string", "null"]}
+     "reason": {"type": ["string", "null"]},
+     "mode": {"type": ["string", "null"], "description": "M13: the permission mode in force."},
+     "category": {"type": ["string", "null"], "description": "M13: read, edit, exec, destructive, network, unlisted, outward or taint."},
+     "source": {"type": ["string", "null"], "description": "M13: floor, builtin, mode, taint, or the settings layer whose rule decided."},
+     "matched": {"type": ["string", "null"], "description": "M13: the rule's text, when a rule decided."},
+     "file": {"type": ["string", "null"], "description": "M13: that rule's settings file."},
+     "suggest": {"type": "array", "items": {"type": "string"}, "description": "M13: the narrowest rules that would have allowed it."}
     }
    }
   },

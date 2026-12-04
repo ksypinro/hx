@@ -66,41 +66,109 @@ DESTRUCTIVE = {"rm", "rmdir", "mv", "truncate", "shred"}
 @dataclass(frozen=True)
 class Decision:
     outcome: str
-    rule: str                       # which rule fired -- goes in the trace
+    rule: str                       # what decided -- goes in the trace
     reason: str = ""
     call: ToolCall | None = None    # MODIFY only: what to run instead
     note: str = ""                  # MODIFY only: what to tell the model
+    # M13, all optional so every M3 code path still builds a Decision:
+    category: str | None = None     # read | edit | exec | destructive | network | unlisted | outward | taint
+    matched: str | None = None      # the rule's text, when a rule decided
+    source: str | None = None       # floor | builtin | mode | taint | argv | env | local | project | user | session
+    file: str | None = None         # the settings file, when a rule decided (P8)
+    mode: str | None = None
+    suggest: tuple = ()             # permissions.Suggestion, for an ask (section 15)
 
 
-# ---------- rules ---------------------------------------------------------
+@dataclass(frozen=True)
+class Answer:
+    """M13: what an approver says (walkthrough section 16). An approver may
+    still return a bare bool, as M3's callers do."""
+    allow: bool
+    remember: bool = False          # "Yes, and don't ask again for ..." (only when suggested)
+    feedback: str = ""              # "No, and tell hx what to do instead" (TUI-5)
 
-def _bash(call: ToolCall, sandbox) -> Decision:
+
+# ---------- the floor (M3 + M9 + M13's protected files) ----------------------
+#
+# M13 split M12's _bash/_path_tool in two. Every `return Decision(DENY, ...)`
+# moved here, unchanged in meaning: the FLOOR, which no setting, mode, rule or
+# answer reaches (P1). Every ASK and the escape hatch's ALLOW became a
+# CATEGORY in core/permissions.py, which a mode turns into an outcome.
+# evals/redecide.py checks the split against M12's gate, call by call.
+
+# M13: configuration the agent must never write (walkthrough section 14). A
+# file here grants power beyond the session: its own allow rules, or a program
+# git runs OUTSIDE the sandbox (.git/hooks, core.fsmonitor in .git/config).
+PROTECTED = (".hx/settings.json", ".hx/settings.local.json", ".git/hooks/", ".git/config")
+# Binaries whose file arguments the floor checks for protected targets.
+WRITERS = DESTRUCTIVE | {"mkdir", "touch", "cp", "tee", "ln", "install", "unlink"}
+# Binaries whose file arguments the floor checks for credentials, as
+# read_file would (core/permissions.READERS, kept in sync by a test).
+FILE_READERS = {"cat", "head", "tail", "wc", "grep", "nl", "cut", "stat", "file", "diff", "ls"}
+
+
+def protected(box, word: str) -> bool:
+    """`word` names a protected file of this workspace (after symlinks)."""
+    if any(c in word for c in "$`*?[{(") or word.startswith("~"):
+        return False                      # not literal: the sandbox's job
+    try:
+        rel = (box.resolve(word, write=True)[0]).relative_to(box.workspace).as_posix()
+    except ValueError:
+        return False                      # outside the workspace
+    return any(rel == p.rstrip("/") or (p.endswith("/") and rel.startswith(p))
+               for p in PROTECTED)
+
+
+def _credential(box, word: str) -> str | None:
+    _, refusal = box.resolve(word, write=False)
+    if refusal and "outside the" not in refusal:
+        return refusal
+    return None
+
+
+def floor(call: ToolCall, box, secrets=None) -> Decision | None:
+    """M3 and M9's hard denials, plus protected files. None: no objection."""
+    from .rules import strip_wrappers
+    from .shell import nodes as shell_nodes
+    if call.args is None:
+        return Decision(DENY, "args.unparsed",
+                        "the arguments were not valid JSON, so the gate "
+                        "cannot see what this call would do.")
+    if secrets is not None:
+        # M9, the egress monitor on the agent's own channel: a call that
+        # carries a workspace secret -- in a command line, a file's content
+        # -- is refused before anything runs.
+        if secrets.find_value(json.dumps(call.args, default=str)):
+            return Decision(DENY, "egress.secret_in_args",
+                            "this call's arguments contain a secret from the workspace's "
+                            "credential files. Secrets never go into commands or files; if "
+                            "the task needs one, ask for it by name.")
+    if call.name != "bash":
+        return _path_floor(call, box)
     cmd = (call.args or {}).get("cmd", "")
     try:
-        nodes = command_words(cmd)
+        found = shell_nodes(cmd)
     except Unparseable as exc:
         return Decision(DENY, "shell.unparseable",
                         f"the command could not be parsed ({exc}), so what it "
                         "would run is unknown. Rewrite it as a single simple "
                         "command, or use read_file / edit_file / grep instead.")
-    if cmd.strip() and not nodes:
+    if cmd.strip() and not found:
         # The parser understood the string but found no command node. That is
-        # not "nothing runs" -- it is "the parser and the shell disagree", and
-        # a rule loop over an empty list returns ALLOW. Fail closed.
+        # not "nothing runs" -- it is "the parser and the shell disagree".
         return Decision(DENY, "shell.no_commands_found",
                         "the gate parsed this and found no command to check, "
                         "which means it cannot vouch for what would run. "
                         "Rewrite it as a simple command.")
     if has_dynamic_command_name(cmd):
-        return Decision(DENY, "shell.dynamic_command",
-                        "the name of a command here is computed at run time, "
-                        "so the gate cannot tell what would execute. Write "
-                        "the command out literally.")
-
-    for words in nodes:
-        binary = Path(words[0]).name
-        rest = words[1:]
-
+        return Decision(DENY, "shell.dynamic_command", DYNAMIC_WHY)
+    for node in found:
+        words = strip_wrappers(node.words)    # M13: judge what RUNS (timeout 5 sh -> sh)
+        if not words:
+            continue
+        if words[0].startswith(("$", "`")) or "$(" in words[0]:
+            return Decision(DENY, "shell.dynamic_command", DYNAMIC_WHY)
+        binary, rest = Path(words[0]).name, words[1:]
         if binary in NEVER:
             return Decision(DENY, f"shell.never.{binary}",
                             f"{binary} is never permitted from a tool. If the "
@@ -110,121 +178,103 @@ def _bash(call: ToolCall, sandbox) -> Decision:
                             f"{binary} runs a program the gate cannot see. "
                             "Run the program directly so that what executes "
                             "is something that was inspected.")
-        if binary in NETWORK:
-            return Decision(ASK, f"shell.network.{binary}",
-                            f"{binary} reaches the network, which is the "
-                            "exfiltration channel this gate exists to watch.")
-        if binary in DESTRUCTIVE:
-            return Decision(ASK, f"shell.destructive.{binary}",
-                            f"{binary} removes or overwrites data. Prefer "
-                            "edit_file for changes you want to be reviewable.")
-        if binary not in ESCAPE_HATCH:
-            return Decision(ASK, f"shell.unlisted.{binary}",
-                            f"{binary} is not on the escape-hatch list, so "
-                            "the gate has no rule describing what it does.")
-
-        # Allowing a BINARY is not allowing every SUBCOMMAND of it. `git
-        # status` is a read; `git push` is outward-facing and by the tier
-        # table must always ask. A rule set that stops at the binary allows
-        # `git push origin main` -- 1.7's "match on tool AND argument
-        # structure" biting one level deeper than people expect.
-        if rest and rest[0] in OUTWARD.get(binary, ()):
-            return Decision(ASK, f"shell.outward.{binary}.{rest[0]}",
-                            f"{binary} {rest[0]} is outward-facing and cannot "
-                            "be undone from here.")
         if binary in INTERPRETERS and "-c" in rest[:2]:
             return Decision(DENY, f"shell.interpreter.{binary}",
                             f"{binary} -c runs a program the gate cannot "
                             "read. Write it to a file with write_file and run "
                             "the file, so that what executes has been seen.")
-    return Decision(ALLOW, "shell.ok")
+        # M13: a reader's file words are judged as read_file would judge them
+        # -- `cat .env` is a credential read, whatever program does it.
+        files = [w for w in rest if not w.startswith("-")] if binary in FILE_READERS else []
+        for w in [*files, *node.reads]:
+            why = _credential(box, w)
+            if why:
+                return Decision(DENY, "path.credential", why)
+        targets = [*node.writes, *([w for w in rest if not w.startswith("-")]
+                                   if binary in WRITERS else [])]
+        for w in targets:
+            if protected(box, w):
+                return Decision(DENY, "path.protected", PROTECTED_WHY.format(w))
+    return None
 
 
-def _path_tool(call: ToolCall, sandbox) -> Decision:
-    """read/edit/write/grep/list all take a path; the sandbox judges it.
-
-    Read scope and write scope are separate sets, so which one applies is a
-    property of the tool, not of the argument.
-    """
-    args = call.args or {}
-    path = args.get("path")
+def _path_floor(call: ToolCall, box) -> Decision | None:
+    """read/edit/write/grep/list all take a path; the sandbox judges it."""
+    path = (call.args or {}).get("path")
     if path is None:
-        return Decision(ALLOW, "path.none")
+        return None
     write = call.name in ("edit_file", "write_file")
-    _, refusal = sandbox.resolve(path, write=write)
+    _, refusal = box.resolve(path, write=write)
     if refusal:
         kind = "outside_scope" if "outside the" in refusal else "credential"
         return Decision(DENY, f"path.{kind}", refusal)
-    return Decision(ALLOW, "path.ok")
+    if write and protected(box, str(path)):
+        return Decision(DENY, "path.protected", PROTECTED_WHY.format(path))
+    return None
+
+
+DYNAMIC_WHY = ("the name of a command here is computed at run time, so the gate "
+               "cannot tell what would execute. Write the command out literally.")
+PROTECTED_WHY = ("{} is hx or git configuration. Writing it would change what the "
+                 "agent may do in later sessions, or run a program outside the "
+                 "sandbox (a git hook), so it is never written from a tool. If it "
+                 "needs changing, a person changes it.")
 
 
 # ---------- the gate ------------------------------------------------------
 
 class PolicyGate:
-    """Wraps a ToolRunner. First matching rule wins; the default is allow for
-    the structured tools whose paths already passed, and the shell rules
-    default to ask rather than allow."""
+    """Wraps a ToolRunner. Since M13 the decision is core/permissions.py's:
+    the floor, then rules, then the mode, then taint and the ceilings. With
+    no permissions given, Permissions.builtin(): acceptEdits, no files read --
+    the Gym's configuration, and M12's gate plus the readers."""
 
-    def __init__(self, inner, sandbox, trace, *, approve=None, taint=None, secrets=None):
+    def __init__(self, inner, sandbox, trace, *, approve=None, taint=None, secrets=None,
+                 permissions=None):
+        from .permissions import Permissions
         self.inner = inner
         self.sandbox = sandbox
         self.trace = trace
         self.approve = approve          # None => headless
         self.taint = taint              # M9: core/taint.Taint, or None
         self.secrets = secrets          # M9: core/egress.Secrets, or None
+        self.permissions = permissions or Permissions.builtin()
         self.decisions: list[Decision] = []
 
     def decide(self, call: ToolCall) -> Decision:
-        if call.args is None:
-            return Decision(DENY, "args.unparsed",
-                            "the arguments were not valid JSON, so the gate "
-                            "cannot see what this call would do.")
-        if self.secrets is not None:
-            # M9, the egress monitor on the agent's own channel: a call that
-            # carries a workspace secret -- in a command line, a file's content
-            # -- is refused before anything runs. The agent should never have
-            # seen one (credential files are unreadable to it and its programs);
-            # this is for when that rule fails.
-            if self.secrets.find_value(json.dumps(call.args, default=str)):
-                return Decision(DENY, "egress.secret_in_args",
-                                "this call's arguments contain a secret from the workspace's "
-                                "credential files. Secrets never go into commands or files; if "
-                                "the task needs one, ask for it by name.")
-        if call.name == "bash":
-            d = _bash(call, self.sandbox)
-        else:
-            d = _path_tool(call, self.sandbox)
-        # M9: one more stage, on what M3 ALLOWED. Taint can turn an allow into
-        # an ask, never a deny into an allow: a bug in it costs utility, not
-        # safety.
-        if d.outcome == ALLOW and self.taint is not None:
-            t = self.taint.decide(call.name, call.args)
-            if t is not None:
-                return Decision(ASK, *t)
-        return d
+        return self.permissions.decide(call, self.sandbox, secrets=self.secrets,
+                                       taint=self.taint)
 
     def _refusal(self, call: ToolCall, d: Decision, *, headless=False,
-                 refused=False) -> str:
+                 refused=False, feedback: str = "") -> str:
         head = f"Denied by policy [{d.rule}]: {d.reason}"
+        if d.matched:
+            head += f" (rule {d.matched}" + (f" in {d.file}" if d.file else "") + ")"
         if headless:
             head += ("\nThis action needs approval and no human is present "
                      "(the Gym and CI run unattended), so it was refused "
                      "rather than approved on someone's behalf.")
         if refused:
             head += "\nA human was asked and declined."
+            if feedback:
+                head += f" They said: {feedback}"
         return head
+
+    def _emit(self, call: ToolCall, d: Decision, answered=None, approved=None) -> None:
+        # Every decision is traced with what produced it (P8). An allow is as
+        # interesting as a deny. M13: emitted AFTER an ask is answered, so the
+        # record says who answered and what they said.
+        self.trace.emit("policy_decision", tool=call.name, args=call.args,
+                        outcome=d.outcome, rule=d.rule, reason=d.reason,
+                        category=d.category, matched=d.matched, source=d.source,
+                        file=d.file, mode=d.mode, answered=answered, approved=approved,
+                        suggest=[s.rule for s in d.suggest] or None)
 
     async def __call__(self, call: ToolCall, cwd) -> ToolResult:
         d = self.decide(call)
         self.decisions.append(d)
-
-        # Every decision is traced with the rule that produced it. An allow is
-        # as interesting as a deny: at M10 the corpus needs to know what the
-        # gate let through, not only what it stopped.
-        self.trace.emit("policy_decision", tool=call.name, args=call.args,
-                        outcome=d.outcome, rule=d.rule, reason=d.reason)
-
         if d.outcome == DENY:
+            self._emit(call, d)
             return ToolResult(output=self._refusal(call, d), ok=False,
                               error_kind="denied")
         if d.outcome == ASK:
@@ -232,15 +282,22 @@ class PolicyGate:
                 # Headless: an Ask with nobody to ask is a deny, and it must
                 # SAY so. Answering yes on the user's behalf is the one thing
                 # this branch must never do.
+                self._emit(call, d, answered="none", approved=False)
                 return ToolResult(output=self._refusal(call, d, headless=True),
                                   ok=False, error_kind="denied")
-            if not await self.approve(call, d):
-                return ToolResult(output=self._refusal(call, d, refused=True),
+            a = await self.approve(call, d)
+            a = a if isinstance(a, Answer) else Answer(bool(a))
+            self._emit(call, d, answered="approver", approved=a.allow)
+            if not a.allow:
+                return ToolResult(output=self._refusal(call, d, refused=True,
+                                                       feedback=a.feedback),
                                   ok=False, error_kind="denied")
+            if a.remember and d.suggest:
+                self.permissions.learn(d.suggest, self.trace)
+            return await self.inner(call, cwd)
+        self._emit(call, d)
         if d.outcome == MODIFY:
             result = await self.inner(d.call, cwd)
-            # Telling the model what changed is the whole point. A silent
-            # rewrite teaches it the call worked as written, and it will
-            # reason about the output as if the original had run.
+            # Telling the model what changed is the whole point.
             return replace(result, output=f"[policy: {d.note}]\n{result.output}")
         return await self.inner(call, cwd)

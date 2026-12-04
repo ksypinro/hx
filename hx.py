@@ -108,35 +108,76 @@ def cmd_diff(args) -> int:
     return 0
 
 
+def _chat_trust(ws: Path) -> None:
+    """M13 (TRU-1): ask, in line mode, only when there is something to trust."""
+    from core import trust
+    store_ = trust.Store()
+    state = store_.state(ws)
+    if state not in ("untrusted", "changed") or not sys.stdin.isatty():
+        return
+    for line in trust_summary(ws):
+        print(line)
+    if input("Trust this folder at this content? [y/N] ").strip().lower() == "y":
+        store_.trust(ws)
+        print("trusted. A change to these files will need trusting again.")
+
+
+async def _chat_approve(call, d):
+    """M13: a line-mode approver for hx chat, until M15's dialog."""
+    from core.policy import Answer
+    what = call.args.get("cmd") if call.name == "bash" else f"{call.name} {call.args.get('path', '')}"
+    print(f"\n[ask] {what}\n      {d.rule}: {d.reason}")
+    sug = ", ".join(x.rule for x in d.suggest)
+    opts = "[y]es / " + (f"[a]lways ({sug}) / " if sug else "") + "[n]o"
+    a = (await asyncio.to_thread(input, f"      {opts}: ")).strip().lower()
+    if a == "a" and sug:
+        return Answer(True, remember=True)
+    if a == "y":
+        return Answer(True)
+    fb = (await asyncio.to_thread(input, "      what should it do instead? (enter to skip) ")).strip()
+    return Answer(False, feedback=fb)
+
+
 async def cmd_chat(args) -> int:
-    """M11 scaffold. Line mode, no editing, no approvals (asks are denied, as in
-    every hx session until M13/M15). M12 adds `hx -p`; M15 replaces this whole
-    function with the interactive prompt. Ctrl-C interrupts a running exchange;
-    Ctrl-D at the prompt closes the session."""
+    """M11 scaffold. Line mode, no editing. M12 adds `hx -p`; M13 settings,
+    trust and a line-mode approver; M15 replaces this whole function with the
+    interactive prompt. Ctrl-C interrupts a running exchange; Ctrl-D at the
+    prompt closes the session."""
     import signal
     from core import config, render, store
     from core.model import build
     from core.session import CannotResume, Session
     from core.trace import Trace
     ws = Path(args.workspace or ".").resolve()
-    model = build(args.provider, args.model)
+    from core.profile import Profile, notes, permissions_for
+    from core.settings import SettingsError
+    _chat_trust(ws)
+    try:
+        perms, _ = permissions_for(Profile(), ws)
+    except SettingsError as exc:
+        raise SystemExit(f"hx: {exc}")
+    for n in notes(perms):
+        print(f"hx: {n}", file=sys.stderr)
+    model = build(args.provider or perms.eff.scalars.get("provider"),
+                  args.model or perms.eff.scalars.get("model"))
     if args.continue_ or args.resume:
         path = store.latest(ws) if args.continue_ else store.find(ws, args.resume)
         if path is None:
             raise SystemExit("no session to continue in this project")
         try:
-            s = await Session.resume(path, model, workspace=ws)
+            s = await Session.resume(path, model, workspace=ws, permissions=perms,
+                                     approve=_chat_approve, add_dirs=tuple(perms.eff.dirs))
         except (CannotResume, store.Locked) as exc:
             raise SystemExit(str(exc))
         print(f"resumed {path.stem}: {s.exchange} exchange(s) so far")
     else:
         # M12: the shared profile -- the operator hooks and skills the Gym
         # runs, not an accidentally bare session (core/profile.py).
-        from core.profile import Profile, session_kwargs
+        from core.profile import session_kwargs
         trace = Trace(root=store.project_dir(ws), lock=True, provider=args.provider or
                       config.PROVIDER, model=model.name)
-        s = await Session.open(ws, model, trace,
-                               **session_kwargs(Profile(), ws, trace, model))
+        s = await Session.open(ws, model, trace, approve=_chat_approve,
+                               **session_kwargs(Profile(), ws, trace, model, perms=perms))
         print(f"session {trace.session_id} · {model.name} · sandbox {config.SANDBOX}")
     show = asyncio.create_task(render.follow(s.events(), sys.stdout))
 
@@ -173,7 +214,124 @@ def cmd_delegate(argv: list[str], script: str) -> int:
     return 0
 
 
-SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace"}
+def trust_summary(ws: Path) -> list[str]:
+    """What trusting `ws` would load, and what the cap would drop (section 08)."""
+    from core import settings, trust
+    from core.permissions import Permissions, Unit, categorize  # noqa: F401
+    from core.output import tilde
+    ws = Path(ws).resolve()
+    sha = trust.config_sha(ws)
+    if sha is None:
+        return [f"{tilde(ws)} has no workspace configuration: nothing to trust."]
+    out = [f"{tilde(ws)} has workspace configuration: "
+           + ", ".join(f for f in trust.CONFIG_FILES if (ws / f).exists())
+           + f" (sha {sha[:8]}…)"]
+    try:
+        L = settings.read(ws / ".hx" / "settings.json", "project")
+        eff = settings.resolve([L] if L else [], ws)
+    except settings.SettingsError as exc:
+        return out + [f"  ERROR  {exc}  (it would stop every run until fixed)"]
+    if eff.mode_from == "project":
+        out.append(f"  defaultMode  {eff.mode}")
+    risky = {"network": "⚠ network", "destructive": "⚠ destructive", "outward": "⚠ outward"}
+    for tier in ("allow", "ask", "deny"):
+        for r in eff.rules[tier]:
+            flag = ""
+            if tier == "allow" and r.words:
+                from core.permissions import categorize as cat
+                from core.sandbox import Sandbox
+                c = cat(list(r.words), Sandbox(ws)).category
+                flag = risky.get(c, c)
+            out.append(f"  {tier:<6} {r.raw:<40} {flag}")
+    for i in eff.ignored:
+        out.append(f"  dropped {i['key']}   {i['why']}")
+    from core.permissions import LocalFile
+    if eff.ignored:
+        out.append(f"  (to grant a dropped key yourself, add it to {tilde(LocalFile(ws).path)})")
+    for w in eff.warnings:
+        out.append(f"  note   {w}")
+    return out
+
+
+def cmd_trust(args) -> int:
+    """M13: hx trust [DIR] [--yes] | --revoke [DIR] | --list (TRU-1)."""
+    from core import trust
+    from core.output import tilde
+    st = trust.Store()
+    if args.list:
+        for path, rec in sorted(st.folders().items()):
+            state = st.state(Path(path)) if Path(path).is_dir() else "missing"
+            print(f"{tilde(path)}  {state}  {rec.get('at', '')}")
+        return 0
+    ws = Path(args.dir or ".").resolve()
+    if args.revoke:
+        print("revoked" if st.revoke(ws) else "was not trusted")
+        return 0
+    for line in trust_summary(ws):
+        print(line)
+    if trust.config_sha(ws) is None:
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("hx: not a terminal; pass --yes to trust without asking", file=sys.stderr)
+            return 2
+        if input("Trust this folder at this content? [y/N] ").strip().lower() != "y":
+            print("not trusted")
+            return 1
+    st.trust(ws)
+    print("trusted. A change to these files will need trusting again.")
+    return 0
+
+
+def cmd_permissions(args) -> int:
+    """M13: the effective permissions, each with its source; or one decision,
+    stage by stage (`hx permissions check TOOL ARG`)."""
+    from core.output import tilde
+    from core.permissions import explain
+    from core.profile import Profile, permissions_for
+    from core.protocol import ToolCall
+    from core.sandbox import Sandbox
+    from core.settings import SettingsError
+    ws = Path(args.workspace or ".").resolve()
+    try:
+        perms, state = permissions_for(Profile(mode=args.permission_mode), ws)
+    except SettingsError as exc:
+        print(f"hx: {exc}", file=sys.stderr)
+        return 2
+    if args.what == "check":
+        if len(args.rest) < 2:
+            print("usage: hx permissions check TOOL ARG", file=sys.stderr)
+            return 2
+        tool, arg = args.rest[0], " ".join(args.rest[1:])
+        a = {"cmd": arg} if tool == "bash" else {"path": arg}
+        if tool in ("edit_file", "write_file"):
+            a.update(old_text="", new_text="")
+        box = Sandbox(ws, write_extra=tuple(perms.eff.dirs))
+        perms.workspace = ws
+        for line in explain(perms, ToolCall("check", tool, a, "{}"), box):
+            print(line)
+        return 0
+    e = perms.eff
+    print(f"workspace  {tilde(ws)}")
+    print(f"mode       {perms.mode}   (from {e.mode_from})")
+    print(f"trust      {state}")
+    for L in e.layers:
+        print(f"layer      {L['scope']:<8} {L['path']}  sha {str(L['sha'])[:8]}")
+    for tier in ("deny", "ask", "allow"):
+        for r in perms.rules[tier]:
+            print(f"{tier:<10} {r.raw:<40} {r.path or r.source}")
+    for d in e.dirs:
+        print(f"add-dir    {d}")
+    for i in e.ignored:
+        print(f"ignored    {i['path']} {i['key']}  {i['why']}")
+    for w in e.warnings:
+        print(f"warning    {w}")
+    print("built-in   floor: M3/M9 hard denials + protected files; outward (git push, "
+          "npm publish, pip install, ...) asked in every mode")
+    return 0
+
+
+SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace", "trust", "permissions"}
 
 
 def entry() -> None:
@@ -215,6 +373,17 @@ def main() -> None:
                    help="resume this project's most recent session")
     g.add_argument("-r", "--resume", metavar="ID", help="resume a session by id or path")
 
+    tr = sub.add_parser("trust", help="trust a folder's .hx/settings.json, at its content (M13)")
+    tr.add_argument("dir", nargs="?")
+    tr.add_argument("--yes", action="store_true", help="do not ask")
+    tr.add_argument("--revoke", action="store_true")
+    tr.add_argument("--list", action="store_true")
+    pm = sub.add_parser("permissions", help="effective permissions, or one decision explained (M13)")
+    pm.add_argument("what", nargs="?", choices=("list", "check"), default="list")
+    pm.add_argument("rest", nargs="*")
+    pm.add_argument("--workspace")
+    pm.add_argument("--permission-mode")
+
     sub.add_parser("run", help="one session (see main.py --help)",
                    add_help=False)
     sub.add_parser("eval", help="the dashboard (see evals/run.py --help)",
@@ -234,6 +403,10 @@ def main() -> None:
         raise SystemExit(cmd_replay(args))
     if args.cmd == "chat":
         raise SystemExit(asyncio.run(cmd_chat(args)))
+    if args.cmd == "trust":
+        raise SystemExit(cmd_trust(args))
+    if args.cmd == "permissions":
+        raise SystemExit(cmd_permissions(args))
     if args.cmd == "trace":
         raise SystemExit({"show": cmd_show, "stats": cmd_stats,
                           "diff": cmd_diff}[args.sub](args))

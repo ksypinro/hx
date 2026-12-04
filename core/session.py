@@ -151,8 +151,18 @@ class Session:
                    security=_AUTO, egress_allow: tuple = (),
                    tool_shapes: int | None = None,
                    system_append: str = "", max_cost_usd: float | None = None,
-                   profile: str | None = None, bus=None) -> "Session":
+                   profile: str | None = None, bus=None,
+                   permissions=None, approve=None, add_dirs: tuple = ()) -> "Session":
         s = cls()
+        # M13. None means Permissions.builtin(): acceptEdits, no files read --
+        # the Gym's configuration and every library caller's: explicit,
+        # recorded, the same on every machine. Front ends pass what
+        # core/profile.py resolved from settings. Permissions are NOT prefix
+        # (P7): nothing here reaches the model's request.
+        from .permissions import Permissions
+        s.permissions = permissions or Permissions.builtin()
+        s.permissions.workspace = Path(workspace).resolve()
+        s.approve, s.add_dirs = approve, tuple(add_dirs)
         if bus is not None:
             s.bus = bus           # M12: a caller that subscribed before anything ran
         s.workspace, s.model, s.trace = workspace, model, trace
@@ -251,6 +261,7 @@ class Session:
         # M9: the protect_paths prefixes are read-only to PROGRAMS too --
         # one list for both layers (core/egress.protected_from).
         self.box = sandbox.Sandbox(self.workspace, backend=config.SANDBOX,
+                                   write_extra=getattr(self, "add_dirs", ()),
                                    protect=egress.protected_from(self.hook_specs),
                                    proxy_port=self.proxy.port if self.proxy else None)
         self.layer = tools.ToolLayer(self.workspace, sandbox=self.box)
@@ -274,7 +285,8 @@ class Session:
         if self.taint_state is not None:       # M12: taint resolves from bash's directory
             self.taint_state.where = lambda: self.layer.cwd
         inner = policy.PolicyGate(self.layer.run, self.box, self.trace,
-                                  taint=self.taint_state, secrets=secrets)
+                                  taint=self.taint_state, secrets=secrets,
+                                  permissions=self.permissions, approve=self.approve)
         for e in reversed(self.extensions):    # the first extension is outermost
             if e.wrap:
                 inner = e.wrap(inner)
@@ -318,6 +330,9 @@ class Session:
             system_append=self.system_append or None)
         # A hook config inside the workspace is never loaded -- it would be code
         # execution by cloning a repository -- and never silently ignored either.
+        # M13: what decides what may run -- mode, trust, layers and their
+        # hashes, every rule with its source, what was ignored and why (P8).
+        self.trace.emit("permissions_loaded", **self.permissions.to_json())
         for rel in WORKSPACE_CONFIGS:
             if (Path(self.workspace) / rel).exists():
                 self.trace.emit("hook_config_ignored", path=rel)
@@ -810,7 +825,8 @@ class Session:
     # ---------- resume (section 17) -------------------------------------------
 
     @classmethod
-    async def resume(cls, path, model, *, workspace, bus=None) -> "Session":
+    async def resume(cls, path, model, *, workspace, bus=None, permissions=None,
+                     approve=None, add_dirs: tuple = ()) -> "Session":
         """Replay the trace into a fresh Session, repair an unfinished exchange,
         then go live on the same file. Refuses what it cannot replay."""
         from .replay import compare, rebuild, unfinished_exchange
@@ -836,6 +852,13 @@ class Session:
                 "start a new session.")
         if bus is not None:
             s.bus = bus           # M12: the caller subscribed first, to see the repair
+        # M13: permissions are the operator's CURRENT policy, never recorded
+        # configuration -- a rule revoked on Tuesday must not survive in a
+        # Monday session resumed on Wednesday (walkthrough section 18).
+        from .permissions import Permissions
+        s.permissions = permissions or Permissions.builtin()
+        s.permissions.workspace = Path(workspace).resolve()
+        s.approve, s.add_dirs = approve, tuple(add_dirs)
         await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
         return s
 
@@ -874,6 +897,7 @@ class Session:
         trace.emit("session_resumed", exchange=self.exchange, turn=turn_index(self.history),
                    model=model.name, harness=_harness(), replay_ms=replayed.ms,
                    torn_tail_bytes=trace.torn_tail_bytes)
+        trace.emit("permissions_loaded", **self.permissions.to_json())
         self.turn = turn_index(self.history)
 
 

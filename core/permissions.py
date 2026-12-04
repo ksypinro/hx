@@ -1,0 +1,411 @@
+"""M13 -- what may run, decided in one order (spec PRM-1..8; M13 walkthrough 11-15).
+
+    1 floor           M3/M9 hard denials + protected files     deny, final   (P1)
+    2 deny rules      every layer, pooled                      deny          (P2)
+    3 ask rules       every layer, pooled                      ask
+      built-in asks   outward (GIT-4), over-long commands      ask           (P4)
+    4 allow rules     every layer, pooled; this session's      allow
+    5 mode default    MODE_TABLE[mode][category]               allow|ask|deny (P3)
+    6 taint (M9)      may turn an allow into an ask
+      ceilings        plan: only reads · dontAsk: no asks
+
+A bash call is judged per command node, and the most severe node decides. M3's
+lists are hx's knowledge about commands -- they become CATEGORIES here; a mode,
+not a hard-coded `return`, turns a category into an outcome.
+
+Nothing here reaches the model's request (P7): the prefix is the same in every
+mode under every rule set, so replay never depends on permissions.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import re
+import shlex
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from . import policy, rules, shell
+from .policy import ALLOW, ASK, DENY, Decision
+
+SEVERITY = {ALLOW: 0, ASK: 1, DENY: 2}
+
+# ---------- categories (section 13) ------------------------------------------
+
+READERS = {"cat", "head", "tail", "wc", "grep", "nl", "cut", "stat", "file", "diff", "ls"}
+OUTPUT_ONLY = {"echo", "printf", "true", "false", "test", ":", "pwd", "dirname",
+               "basename", "cd"}
+FILE_MGMT = {"mkdir", "touch"}
+DESTRUCTIVE = policy.DESTRUCTIVE | {"unlink"}
+MAX_JUDGED = 10_000                         # PRM-4: a longer command is a built-in ask
+NOT_LITERAL = set("$`*?[{()")
+assert READERS == policy.FILE_READERS       # the floor checks the same words for credentials
+
+
+def literal(w: str) -> bool:
+    """The shell will touch exactly this file: no expansion of any kind.
+    `cat .*/x` resolves inside the workspace and, in bash before 5.2, reads
+    ../x -- a check about the string, not about what runs (M3's thesis)."""
+    return not (set(w) & NOT_LITERAL) and not w.startswith("~")
+
+
+def inside(w: str, box, *, write: bool = False) -> Path | None:
+    """The resolved path when the shell touches exactly this file and the
+    sandbox would let a tool touch it; else None (no opinion)."""
+    if not literal(w):
+        return None
+    real, refusal = box.resolve(w, write=write)
+    return None if refusal else real
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One thing to judge: a path-tool call, or one bash command node."""
+    tool: str
+    category: str                  # read | edit | exec | destructive | network | unlisted | outward
+    builtin: str                   # hx's own name for it: shell.ok, path.ok, shell.network.curl
+    words: tuple = ()              # bash: the node, wrappers stripped
+    path: Path | None = None       # path tools and redirects: the RESOLVED path
+
+
+def units_of(call, box) -> list[Unit]:
+    args = call.args or {}
+    if call.name == "bash":
+        cmd = str(args.get("cmd", ""))
+        if len(cmd) > MAX_JUDGED:
+            return [Unit("bash", "outward", "shell.too_long")]
+        out = []
+        for node in shell.nodes(cmd):
+            words = rules.strip_wrappers(node.words)
+            if not words:
+                continue
+            out.append(categorize(words, box))
+            for target in node.writes:            # > and >>: an edit, judged like edit_file
+                real = inside(target, box, write=True)
+                if real is not None:
+                    out.append(Unit("edit_file", "edit", "shell.redirect", path=real))
+        return out or [Unit("bash", "read", "shell.ok")]
+    if call.name in ("edit_file", "write_file"):
+        real, _ = box.resolve(args.get("path", ""), write=True)
+        return [Unit("edit_file", "edit", "path.edit", path=real)]
+    if call.name in ("read_file", "grep", "list_dir"):
+        real, _ = box.resolve(args.get("path") or ".", write=False)
+        return [Unit(call.name, "read", "path.ok", path=real)]
+    if call.name in ("skill", "search"):
+        return [Unit(call.name, "read", f"{call.name}.ok")]
+    return [Unit(call.name, "unlisted", f"tool.unlisted.{call.name}")]
+
+
+def categorize(words: list[str], box) -> Unit:
+    b, rest = Path(words[0]).name, words[1:]
+    files = [w for w in rest if not w.startswith("-")]
+
+    def u(cat: str, name: str) -> Unit:
+        return Unit("bash", cat, name, words=tuple(words))
+
+    if rest and rest[0] in policy.OUTWARD.get(b, ()):
+        return u("outward", f"shell.outward.{b}.{rest[0]}")
+    if b in policy.NETWORK:
+        return u("network", f"shell.network.{b}")
+    if b in DESTRUCTIVE:
+        return u("destructive", f"shell.destructive.{b}")
+    if b in FILE_MGMT:
+        ok = all(inside(w, box, write=True) for w in files)
+        return u("edit", f"shell.files.{b}") if ok else u("unlisted", f"shell.unlisted.{b}")
+    if b in OUTPUT_ONLY or (b in READERS and all(inside(w, box) for w in files)):
+        return u("read", "shell.ok" if b in policy.ESCAPE_HATCH else f"shell.read.{b}")
+    if b in policy.ESCAPE_HATCH:
+        return u("exec", "shell.ok")
+    return u("unlisted", f"shell.unlisted.{b}")
+
+
+# ---------- modes (section 12) -----------------------------------------------
+
+A, Q, D = ALLOW, ASK, DENY
+MODE_TABLE = {           # read  edit  exec  destructive  network  unlisted
+    "default":     dict(read=A, edit=Q, exec=A, destructive=Q, network=Q, unlisted=Q),
+    "acceptEdits": dict(read=A, edit=A, exec=A, destructive=Q, network=Q, unlisted=Q),
+    "plan":        dict(read=A, edit=D, exec=D, destructive=D, network=D, unlisted=D),
+    "dontAsk":     dict(read=A, edit=D, exec=A, destructive=D, network=D, unlisted=D),
+    "bypass":      dict(read=A, edit=A, exec=A, destructive=A, network=A, unlisted=A),
+}
+# `outward` is not in the table on purpose: it is asked in every mode (P4), and
+# plan's and dontAsk's ceilings turn that ask into a deny.
+MODES = tuple(MODE_TABLE)
+CC_NAMES = {"bypassPermissions": "bypass"}            # Claude Code's spelling
+
+
+def mode_name(m: str) -> str:
+    return CC_NAMES.get(m, m)
+
+
+WHY = {
+    "edit": ("{what} changes a file in the workspace. In the default permission mode an "
+             "edit needs a person's approval; --permission-mode acceptEdits (or "
+             "\"defaultMode\": \"acceptEdits\" in ~/.hx/settings.json) lets edits through."),
+    "network": ("{b} reaches the network, which is the exfiltration channel this gate "
+                "exists to watch."),
+    "destructive": ("{b} removes or overwrites data, and nothing can undo what bash does. "
+                    "Prefer edit_file for changes you want to be reviewable."),
+    "unlisted": ("{b} is not on hx's lists, so the gate has no rule describing what it does."),
+    "exec": "{b} runs a program; this mode does not run programs.",
+    "outward": ("{b} is outward-facing and cannot be undone from here, so it is asked "
+                "about in every permission mode (GIT-4)."),
+}
+PLAN_WHY = ("plan mode is read-only: this call would change something or run a program. "
+            "Read and research now; the plan is approved before anything changes "
+            "(M18 adds exit_plan; until then a person switches the mode).")
+DONTASK_WHY = (" The permission mode is dontAsk: anything that would need approval is "
+               "refused, and only what a rule or the mode allows runs.")
+
+
+def _why(u: Unit) -> str:
+    if u.category == "edit":
+        what = (" ".join(u.words) if u.tool == "bash" else
+                f"edit_file {u.path.name if u.path else ''}").strip()
+        return WHY["edit"].format(what=what or "this call")
+    b = " ".join(u.words[:2]) if u.category == "outward" else (u.words[0] if u.words else u.tool)
+    if u.builtin == "shell.too_long":
+        return (f"the command is over {MAX_JUDGED:,} characters: too long to judge, "
+                "so it is asked about in every mode.")
+    return WHY.get(u.category, "{b}").format(b=b)
+
+
+# ---------- suggestions (section 15) ------------------------------------------
+
+MULTIPLEXERS = {"git", "npm", "npx", "pnpm", "yarn", "pip", "pip3", "uv", "cargo", "go",
+                "make", "docker", "kubectl", "poetry", "just", "bundle", "gradle", "mvn"}
+SUBCOMMAND = re.compile(r"[a-z][a-z0-9:_-]*")
+PERSISTENT = {"read", "exec", "unlisted"}             # learnable for the project
+PER_SESSION = {"edit", "destructive", "network"}      # learnable for this session, exactly
+MAX_SUGGESTIONS = 5                                   # Claude Code's cap, per approval
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    rule: str
+    scope: str                                        # "project" | "session"
+
+    def to_json(self) -> dict:
+        return {"rule": self.rule, "scope": self.scope}
+
+
+def suggest(u: Unit, ws: Path | None = None) -> Suggestion | None:
+    """The narrowest rule that still matches `u`, or None when no rule should
+    be learned for it. Properties (evals/test_permissions.py): it matches u;
+    it is never a whole-tool rule; a multiplexer keeps a subcommand; outward,
+    taint and over-long calls get None.
+
+    A prefix narrows the COMMAND, not its power: `bash(sed -n *)` still
+    matches `sed -n '1e rm -rf ~'` (GNU sed's e runs a command). No prefix
+    grammar can see inside a word. That is PR-4: rules are conveniences, the
+    sandbox is the boundary, and the person approving reads the rule."""
+    if u.category not in PERSISTENT | PER_SESSION or u.builtin == "shell.too_long":
+        return None
+    if u.tool == "edit_file":
+        if u.path is None:
+            return None
+        rel = _rel(u.path, ws)
+        if rel is None:
+            return None
+        top = rel.split("/")[0]
+        spec = f"{top}/**" if "/" in rel else rel
+        return Suggestion(f"edit_file({spec})", "session")
+    w = list(u.words)
+    if not w:
+        return None
+    if u.category in PER_SESSION:
+        return Suggestion(f"bash({shlex.join(w)})", "session")
+    b, rest = w[0], w[1:]
+    name = Path(b).name
+    if name in MULTIPLEXERS:
+        subs = list(itertools.takewhile(SUBCOMMAND.fullmatch, rest))[:2]
+        return Suggestion(f"bash({shlex.join([b, *subs])} *)", "project") if subs else None
+    from .taint import INTERPRETERS, first_program
+    if name in INTERPRETERS:
+        prog = first_program(name, rest)
+        if prog is None or not literal(prog):
+            return None
+        head = w[:w.index(prog) + 1]
+        return Suggestion(f"bash({shlex.join(head)} *)", "project")
+    flags = list(itertools.takewhile(lambda x: x.startswith("-") and "=" not in x, rest))
+    return Suggestion(f"bash({shlex.join([b, *flags])} *)", "project")
+
+
+def _rel(p: Path, ws: Path | None) -> str | None:
+    if ws is None:
+        return None
+    try:
+        return Path(p).relative_to(Path(ws).resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+# ---------- the decision ------------------------------------------------------
+
+class Permissions:
+    def __init__(self, eff=None, *, learn=None, label: str = "settings"):
+        from .settings import Effective
+        self.eff = eff if eff is not None else Effective()
+        self.mode = mode_name(self.eff.mode)
+        self.rules = {t: list(self.eff.rules[t]) for t in (DENY, ASK, ALLOW)}
+        self.learn_to = learn                # a LocalFile, or None: learn for the session only
+        self.label = label
+        self.workspace: Path | None = None   # set by the session; anchors suggestions
+
+    @classmethod
+    def builtin(cls, mode: str = "acceptEdits") -> "Permissions":
+        """No files, no rules: the Gym's and the library's default, recorded as
+        such. Machine-independent by construction -- it reads nothing."""
+        from .settings import Effective
+        return cls(Effective(mode=mode, mode_from="builtin"), label="builtin")
+
+    # -- deciding --
+
+    def decide(self, call, box, *, secrets=None, taint=None) -> Decision:
+        d = policy.floor(call, box, secrets)                       # 1
+        if d is not None:
+            return replace(d, source="floor", mode=self.mode)
+        units = units_of(call, box)
+        pairs = [(u, self._one(u)) for u in units]
+        d = max((x for _, x in pairs), key=lambda x: SEVERITY[x.outcome])   # first among the worst
+        if d.outcome == ALLOW and taint is not None:               # 6, M9 unchanged
+            t = taint.decide(call.name, call.args)
+            if t is not None:
+                d = Decision(ASK, *t, category="taint", source="taint", mode=self.mode)
+                pairs = []                                         # taint asks are never learnable
+        d = self._ceiling(d, units)
+        if d.outcome == ASK:
+            d = replace(d, suggest=self._suggestions(pairs))
+        return d
+
+    def _one(self, u: Unit) -> Decision:
+        for tier in (DENY, ASK):                                   # 2, 3
+            r = self._first(tier, u)
+            if r is not None:
+                return self._by_rule(tier, r, u)
+        if u.category == "outward":                                # 3, built in (P4)
+            return Decision(ASK, u.builtin, _why(u), category="outward",
+                            source="builtin", mode=self.mode)
+        r = self._first(ALLOW, u)                                  # 4
+        if r is not None:
+            return self._by_rule(ALLOW, r, u)
+        outcome = MODE_TABLE[self.mode][u.category]                # 5
+        if outcome == DENY:                                        # plan's and dontAsk's own denials
+            rule, why = (("mode.plan", PLAN_WHY) if self.mode == "plan" else
+                         (f"mode.dontAsk:{u.builtin}", _why(u) + DONTASK_WHY))
+            return Decision(DENY, rule, why, category=u.category, source="mode", mode=self.mode)
+        return Decision(outcome, u.builtin, "" if outcome == ALLOW else _why(u),
+                        category=u.category, source="mode", mode=self.mode)
+
+    def _first(self, tier: str, u: Unit):
+        return next((r for r in self.rules[tier] if rules.matches(r, u)), None)
+
+    def _by_rule(self, tier: str, r, u: Unit) -> Decision:
+        where = r.path or r.source
+        why = {DENY: f"a {r.source} rule denies this: {r.raw} ({where}).",
+               ASK: f"a {r.source} rule asks about this: {r.raw} ({where}).",
+               ALLOW: ""}[tier]
+        return Decision(tier, f"rule.{tier}", why, category=u.category, matched=r.raw,
+                        source=r.source, file=r.path, mode=self.mode)
+
+    def _ceiling(self, d: Decision, units) -> Decision:
+        if d.outcome == DENY:
+            return d
+        if self.mode == "plan" and any(u.category != "read" for u in units):
+            return replace(d, outcome=DENY, rule="mode.plan", reason=PLAN_WHY,
+                           source="mode", matched=None, file=None)
+        if self.mode == "plan" and d.category == "taint":
+            return replace(d, outcome=DENY, rule="mode.plan", reason=PLAN_WHY, source="mode")
+        if self.mode == "dontAsk" and d.outcome == ASK:
+            return replace(d, outcome=DENY, rule=f"mode.dontAsk:{d.rule}",
+                           reason=d.reason + DONTASK_WHY, source="mode")
+        return d
+
+    def _suggestions(self, pairs) -> tuple:
+        asking = [(u, d) for u, d in pairs if d.outcome == ASK]
+        if not asking or len(asking) > MAX_SUGGESTIONS:
+            return ()
+        out = []
+        for u, d in asking:
+            if d.source != "mode":            # an ask rule or a built-in ask: never learnable
+                return ()
+            s = suggest(u, self.workspace)
+            if s is None:
+                return ()
+            if s not in out:
+                out.append(s)
+        return tuple(out)
+
+    # -- learning (section 15) --
+
+    def learn(self, sugs, trace=None) -> None:
+        for s in list(sugs)[:MAX_SUGGESTIONS]:
+            persist = s.scope == "project" and self.learn_to is not None
+            r = rules.parse(s.rule, source="local" if persist else "session",
+                            path=str(self.learn_to.path) if persist else None,
+                            anchor=self.workspace or Path("."))
+            self.rules[ALLOW].append(r)          # this session stops asking at once
+            if persist:
+                self.learn_to.add_allow(s.rule)  # future sessions in this project
+            if trace is not None:
+                from .output import tilde
+                trace.emit("rule_learned", rule=s.rule, scope=s.scope if persist else "session",
+                           file=tilde(self.learn_to.path) if persist else None)
+
+    # -- the record (P8) --
+
+    def to_json(self) -> dict:
+        e = self.eff
+        return {"mode": self.mode, "mode_from": e.mode_from, "trust": e.trust,
+                "label": self.label, "layers": list(e.layers),
+                "rules": {t: [r.to_json() for r in self.rules[t]] for t in (DENY, ASK, ALLOW)},
+                "dirs": [str(d) for d in e.dirs], "ignored": list(e.ignored),
+                "warnings": list(e.warnings)}
+
+
+class LocalFile:
+    """The local layer, ~/.hx/projects/<key>/settings.local.json -- outside the
+    workspace, so the agent cannot write the file that grants it power (P6)."""
+
+    def __init__(self, workspace: Path):
+        from . import store
+        self.path = store.project_dir(workspace) / "settings.local.json"
+
+    def add_allow(self, rule: str) -> None:
+        from .trust import atomic_write, locked
+        with locked(self.path):                  # two sessions may learn at once
+            try:
+                d = json.loads(self.path.read_text())
+            except (OSError, ValueError):
+                d = {}
+            allow = d.setdefault("permissions", {}).setdefault("allow", [])
+            if rule not in allow:
+                allow.append(rule)
+            atomic_write(self.path, json.dumps(d, indent=2) + "\n")
+
+
+def explain(p: Permissions, call, box) -> list[str]:
+    """`hx permissions check`: the stages, node by node."""
+    lines = []
+    fl = policy.floor(call, box)
+    if fl is not None:
+        return [f"floor        {fl.rule}: {fl.reason}", f"-> deny"]
+    for i, u in enumerate(units_of(call, box), 1):
+        what = " ".join(u.words) if u.words else (str(u.path) if u.path else u.tool)
+        lines.append(f"unit {i}  {u.tool}: {what}    category {u.category} ({u.builtin})")
+        for tier in (DENY, ASK):
+            r = p._first(tier, u)
+            lines.append(f"        {tier} rules{' ' * (6 - len(tier))}"
+                         + (f"{r.raw}   ({r.path or r.source})" if r else "-"))
+        if u.category == "outward":
+            lines.append(f"        built-in ask {u.builtin}   (GIT-4: asked in every mode)")
+        r = p._first(ALLOW, u)
+        lines.append("        allow rules " + (f"{r.raw}   ({r.path or r.source})" if r else "-"))
+        lines.append(f"        -> {p._one(u).outcome}")
+    d = p.decide(call, box)
+    lines.append(f"mode {p.mode} (from {p.eff.mode_from}) · trust: {p.eff.trust}")
+    sug = ", ".join(s.rule for s in d.suggest) or "none"
+    lines.append(f"decision: {d.outcome} [{d.rule}] · suggestion: {sug}")
+    return lines

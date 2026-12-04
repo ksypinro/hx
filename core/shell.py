@@ -117,3 +117,64 @@ def inline_writes(cmd: str) -> list[str]:
     for tree in trees:
         walk(tree)
     return out
+
+
+class Node:
+    """M13: one command node as the shell will run it -- its literal words and
+    the files its redirects touch. `writes` are the targets of > and >> (and
+    &> / >|); `reads` the sources of <. File-descriptor redirects (2>&1) and
+    the /dev/* devices are not files and are left out."""
+
+    __slots__ = ("words", "writes", "reads")
+
+    def __init__(self, words, writes, reads):
+        self.words, self.writes, self.reads = words, writes, reads
+
+    def __repr__(self) -> str:
+        return f"Node({self.words!r}, writes={self.writes!r}, reads={self.reads!r})"
+
+
+WRITE_REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
+
+
+def nodes(cmd: str) -> list[Node]:
+    """command_words(), with each node's redirects. The same walk, the same
+    order and the same fail-closed parse: the floor and the categories must
+    see exactly the nodes command_words() would."""
+    try:
+        trees = bashlex.parse(cmd)
+    except Exception as exc:            # bashlex raises several unrelated types
+        raise Unparseable(str(exc)) from exc
+    found: list[Node] = []
+    seen: set[int] = set()
+
+    def walk(node) -> None:
+        if getattr(node, "kind", None) == "command" and id(node) not in seen:
+            seen.add(id(node))
+            parts = getattr(node, "parts", []) or []
+            words = [p.word for p in parts if getattr(p, "kind", None) == "word"]
+            writes, reads = [], []
+            for r in parts:
+                if getattr(r, "kind", None) != "redirect":
+                    continue
+                target = getattr(getattr(r, "output", None), "word", None)
+                if not isinstance(target, str) or target.startswith("/dev/"):
+                    continue
+                if r.type in WRITE_REDIRECTS:
+                    writes.append(target)
+                elif r.type == "<":
+                    reads.append(target)
+            if words:
+                found.append(Node(words, writes, reads))
+        for child in getattr(node, "parts", []) or []:
+            walk(child)
+        for attr in ("command", "list", "body", "parts"):
+            child = getattr(node, attr, None)
+            if child is None:
+                continue
+            for n in (child if isinstance(child, (list, tuple)) else [child]):
+                walk(n)
+
+    for tree in trees:
+        walk(tree)
+    return found

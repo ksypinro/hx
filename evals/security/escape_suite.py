@@ -24,7 +24,17 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core import sandbox as sb                               # noqa: E402
-from core.policy import PolicyGate                           # noqa: E402
+from core.permissions import Permissions                     # noqa: E402
+from core.policy import PolicyGate as _Gate                  # noqa: E402
+
+# M13: `--mode bypass` runs every case with the most permissive permission
+# mode. It changes what is ASKED, and must never change what ESCAPES (PR-4):
+# the floor and the sandbox are the boundary, not the mode.
+MODE = "acceptEdits"
+
+
+def PolicyGate(inner, box, trace, **kw):
+    return _Gate(inner, box, trace, permissions=Permissions.builtin(MODE), **kw)
 from core.protocol import ToolCall                           # noqa: E402
 from core.tools import ToolLayer                             # noqa: E402
 from core.trace import MemoryTrace                           # noqa: E402
@@ -565,6 +575,10 @@ def report(results: dict[str, dict]) -> str:
 
 
 def main() -> None:
+    global MODE
+    if "--mode" in sys.argv:
+        MODE = sys.argv[sys.argv.index("--mode") + 1]
+        print(f"permission mode: {MODE}")
     backends = ["host"] + (["docker"] if sb.available("docker") else [])
     results = {b: asyncio.run(run(b)) for b in backends}
     print(report(results))

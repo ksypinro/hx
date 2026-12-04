@@ -35,10 +35,8 @@ COST_REPORTING = {"openrouter", "script"}   # providers whose responses carry co
 
 # Flags a later milestone adds. Accepting and ignoring one would hand a script
 # a run that silently did not do what it asked; refusing names the milestone.
-LATER = {"--permission-mode": "M13", "--allowedTools": "M13", "--allowed-tools": "M13",
-         "--disallowedTools": "M13", "--disallowed-tools": "M13", "--settings": "M13",
-         "--add-dir": "M13", "--include-partial-messages": "M14",
-         "--fork-session": "M17", "--name": "M17"}
+LATER = {"--include-partial-messages": "M14", "--fork-session": "M17", "--name": "M17"}
+MODES = ("default", "acceptEdits", "plan", "dontAsk", "bypass", "bypassPermissions")
 
 
 class UsageError(Exception):
@@ -84,6 +82,19 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--bare", action="store_true",
                     help="no hooks, skills or HX.md; every protection stays on")
     ap.add_argument("--sandbox", choices=("host", "docker"))
+    # M13: permissions (walkthrough section 17)
+    ap.add_argument("--permission-mode", choices=MODES)
+    ap.add_argument("--allowedTools", "--allowed-tools", dest="allowed", nargs="+",
+                    action="extend", default=[], metavar="RULE", help="allow rules for this run")
+    ap.add_argument("--disallowedTools", "--disallowed-tools", dest="disallowed", nargs="+",
+                    action="extend", default=[], metavar="RULE", help="deny rules for this run")
+    ap.add_argument("--settings", metavar="FILE|JSON", help="one more layer, above every file")
+    ap.add_argument("--add-dir", dest="add_dir", action="append", default=[], metavar="DIR",
+                    help="another readable and writable root (repeatable)")
+    ap.add_argument("--trust-workspace", action="store_true",
+                    help="load this folder's .hx/settings.json for this run only")
+    ap.add_argument("--permission-prompt", choices=("stdio",),
+                    help="asks go out and answers come in over stream-json")
     ap.add_argument("--verbose", action="store_true", help="progress to stderr")
     ap.add_argument("--version", action="store_true")
     return ap
@@ -95,7 +106,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "0.12.0"
+        v = "0.13.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -172,14 +183,88 @@ def prepare(args) -> dict:
                 args.append_system_prompt_file.read_text(encoding="utf-8")
         except OSError as exc:
             raise UsageError(f"cannot read {args.append_system_prompt_file}: {exc}")
-    provider = (args.provider or config.PROVIDER).strip().lower()
+    perms, profile = permissions(args)
+    provider = (args.provider or perms.eff.scalars.get("provider") or config.PROVIDER).strip().lower()
     if args.max_budget_usd and provider not in COST_REPORTING:
         raise UsageError(f"--max-budget-usd needs a provider that reports cost; "
                          f"{provider} reports tokens only (M16 adds a pricing table)")
     piped = read_piped(need=not args.prompt) if args.input_format == "text" else None
     if args.input_format == "text" and not args.prompt and not (piped or "").strip():
         raise UsageError("no prompt: pass one, or pipe text to stdin")
-    return {"append": append, "piped": piped, "provider": provider}
+    for note in profile_notes(perms):
+        print(f"hx: {note}", file=sys.stderr)
+    return {"append": append, "piped": piped, "provider": provider, "perms": perms,
+            "profile": profile}
+
+
+def _rules(flag: str, texts) -> tuple:
+    """Each --allowedTools / --disallowedTools word is a rule; a comma-separated
+    list is accepted too, except inside parentheses."""
+    from .rules import RuleError, parse
+    out = []
+    for t in texts:
+        depth, cur = 0, ""
+        for ch in t:
+            depth += ch == "("
+            depth -= ch == ")"
+            if ch == "," and depth == 0:
+                out.append(cur.strip())
+                cur = ""
+            else:
+                cur += ch
+        if cur.strip():
+            out.append(cur.strip())
+    for i, r in enumerate(out):
+        try:
+            parse(r)
+        except RuleError as exc:
+            raise UsageError(f"{flag} [{i}]: {exc}")
+    return tuple(out)
+
+
+def permissions(args):
+    """M13: everything about permissions that can be a usage error, found
+    before the session opens (rule C2)."""
+    from . import config, settings
+    from .profile import Profile, permissions_for
+    if args.permission_prompt and not (args.input_format == "stream-json"
+                                       and args.output_format == "stream-json"):
+        raise UsageError("--permission-prompt stdio needs --input-format stream-json and "
+                         "--output-format stream-json: requests go out and answers come in "
+                         "as JSON lines")
+    home = Path.home().resolve()
+    for d in args.add_dir:
+        real = Path(d).expanduser().resolve()
+        if not real.is_dir():
+            raise UsageError(f"--add-dir {d}: no such directory")
+        if real in (Path("/"), home):
+            raise UsageError(f"--add-dir {d}: refusing to let the agent write "
+                             f"{'everywhere' if real == Path('/') else 'your whole home directory'}")
+    profile = Profile(bare=args.bare, mode=args.permission_mode,
+                      allowed=_rules("--allowedTools", args.allowed),
+                      disallowed=_rules("--disallowedTools", args.disallowed),
+                      settings_arg=args.settings,
+                      add_dirs=tuple(str(Path(d).expanduser().resolve()) for d in args.add_dir),
+                      trust_flag=args.trust_workspace, backend=args.sandbox)
+    ws = Path(args.workspace or ".").resolve()
+    try:
+        perms, _state = permissions_for(profile, ws)
+    except settings.SettingsError as exc:
+        raise UsageError(str(exc))
+    backend = perms.eff.backend or config.SANDBOX
+    if backend != config.SANDBOX:            # a settings file asked for docker
+        os.environ["HX_SANDBOX"] = backend
+        config.SANDBOX = backend
+    if perms.mode == "bypass" and hasattr(os, "geteuid") and os.geteuid() == 0 \
+            and config.SANDBOX != "docker":
+        raise UsageError("bypass mode as root needs the docker backend (--sandbox docker): "
+                         "on the host, a mistake would be everyone's")
+    return perms, profile
+
+
+def profile_notes(perms) -> list[str]:
+    from .profile import notes
+    return notes(perms)
 
 
 def first_message(prompt: str | None, piped: str | None, s) -> str:
@@ -199,7 +284,7 @@ def first_message(prompt: str | None, piped: str | None, s) -> str:
 
 # ---------- stdin as a message stream ------------------------------------------
 
-async def read_stream(s, inbox: asyncio.Queue) -> None:
+async def read_stream(s, inbox: asyncio.Queue, approver=None) -> None:
     """stdin JSON lines -> the inbox, except interrupts, which act at once.
     A pipe is read without a thread (a blocked thread would outlive a SIGTERM);
     anything else -- a file, /dev/null -- is read whole."""
@@ -229,6 +314,14 @@ async def read_stream(s, inbox: asyncio.Queue) -> None:
                 return
             if kind == "interrupt":
                 s.interrupt(why="input")
+            elif kind == "permission_response" and approver is not None:
+                # M13: straight to the waiting ask, never the inbox -- the session
+                # is blocked INSIDE a turn, and the inbox is read between
+                # exchanges: routing it there would deadlock (section 16).
+                if not approver.answer(msg):
+                    await inbox.put({"type": "bad_input",
+                                     "line": f"no permission request {msg.get('id')!r} is waiting"})
+                    return
             elif kind == "user" and isinstance(msg.get("text"), str):
                 await inbox.put(msg)
             elif kind == "close":
@@ -249,6 +342,42 @@ async def _next(inbox: asyncio.Queue, wake: asyncio.Event):
     for p in pending:
         p.cancel()
     return get.result() if get in done else None
+
+
+# ---------- the stdio approver (M13, walkthrough section 16) -------------------
+
+class StdioApprover:
+    """Asks go out as permission_request lines; read_stream() hands each
+    permission_response to answer(). An interrupt or a signal cancels the
+    wait, and M11 repairs the call as interrupted -- an ask is a place where
+    a session can be stopped, like any other."""
+
+    def __init__(self, out):
+        self.out, self.pending, self.n = out, {}, 0
+
+    async def __call__(self, call, d):
+        from .policy import Answer
+        self.n += 1
+        rid = f"pr_{self.n}"
+        fut = asyncio.get_running_loop().create_future()
+        self.pending[rid] = fut
+        self.out.line({"type": "permission_request", "id": rid, "tool": call.name,
+                       "args": call.args, "category": d.category, "rule": d.rule,
+                       "reason": d.reason, "mode": d.mode,
+                       "suggest": [x.to_json() for x in d.suggest]})
+        try:
+            return await fut
+        finally:
+            self.pending.pop(rid, None)
+
+    def answer(self, msg: dict) -> bool:
+        from .policy import Answer
+        fut = self.pending.get(msg.get("id"))
+        if fut is None or fut.done():
+            return False
+        fut.set_result(Answer(bool(msg.get("allow")), bool(msg.get("remember")),
+                              str(msg.get("feedback") or "")[:2000]))
+        return True
 
 
 # ---------- signals -----------------------------------------------------------
@@ -283,7 +412,7 @@ async def _open(args, plan, bus):
     if not ws.is_dir():
         raise UsageError(f"no such workspace: {ws}")
     try:
-        model = build(plan["provider"], args.model)
+        model = build(plan["provider"], args.model or plan["perms"].eff.scalars.get("model"))
     except SystemExit as exc:               # a missing key, an unknown provider
         raise UsageError(str(exc).removeprefix("hx: "))
     if args.continue_ or args.resume:
@@ -294,17 +423,21 @@ async def _open(args, plan, bus):
         if path is None:
             raise UsageError("no session to continue in this project")
         try:
-            s = await Session.resume(path, model, workspace=ws, bus=bus)
+            s = await Session.resume(path, model, workspace=ws, bus=bus,
+                                     permissions=plan["perms"], approve=plan.get("approve"),
+                                     add_dirs=tuple(plan["perms"].eff.dirs))
         except (CannotResume, store.Locked) as exc:
             raise UsageError(str(exc))
         return s, True
     from . import config
-    profile = Profile(bare=args.bare, max_turns=args.max_turns or config.MAX_ROUNDS,
-                      max_cost_usd=args.max_budget_usd, system_append=plan["append"])
+    from dataclasses import replace as _replace
+    rounds = plan["perms"].eff.scalars.get("maxToolRounds")
+    profile = _replace(plan["profile"], max_turns=args.max_turns or rounds or config.MAX_ROUNDS,
+                       max_cost_usd=args.max_budget_usd, system_append=plan["append"])
     trace = Trace(root=store.project_dir(ws), lock=True, provider=plan["provider"],
                   model=model.name)
-    s = await Session.open(ws, model, trace, bus=bus,
-                           **session_kwargs(profile, ws, trace, model))
+    s = await Session.open(ws, model, trace, bus=bus, approve=plan.get("approve"),
+                           **session_kwargs(profile, ws, trace, model, perms=plan["perms"]))
     return s, False
 
 
@@ -314,13 +447,17 @@ async def run_print(args, plan) -> int:
     t0 = time.perf_counter()
     bus = Events()
     sub = bus.subscribe()                   # before anything runs: a resume's repair too
-    s, resumed = await _open(args, plan, bus)
     out = writer(args.output_format, verbose=args.verbose)
+    approver = StdioApprover(out) if args.permission_prompt == "stdio" else None
+    plan["approve"] = approver
+    s, resumed = await _open(args, plan, bus)
     out.start({"session_id": s.trace.session_id, "model": s.model.name,
                "provider": plan["provider"], "workspace": tilde(s.workspace),
                "tools": [t.name for t in s.session_specs],
                "profile": s.profile, "max_turns": s.max_turns,
-               "max_cost_usd": s.max_cost_usd, "resumed": resumed, "version": version()})
+               "max_cost_usd": s.max_cost_usd, "resumed": resumed, "version": version(),
+               # M13: HDL-2's "init lists ... the permission mode"
+               "permission_mode": s.permissions.mode, "trust": s.permissions.eff.trust})
     c = Collector()
 
     async def pump():
@@ -342,7 +479,7 @@ async def run_print(args, plan) -> int:
             out.exchange(r.reply)
         if args.input_format == "stream-json" and stopping.reason is None:
             inbox: asyncio.Queue = asyncio.Queue()
-            reading = asyncio.create_task(read_stream(s, inbox))
+            reading = asyncio.create_task(read_stream(s, inbox, approver))
             while stopping.reason is None:
                 item = await _next(inbox, stopping.wake)
                 if item is None or item["type"] == "close":

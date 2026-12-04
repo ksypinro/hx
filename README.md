@@ -3,10 +3,13 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M12 — print mode.** The pilot (M0–M10) is complete; the CLI
-track (M11–M22) grows hx into a coding agent you use every day. M11 made
-sessions; M12 makes `hx -p`, the scriptable front door, with a versioned
-machine contract. The plan is in the course repository's `hx-cli/`.
+**Currently at: M13 — settings, trust and permissions.** The pilot (M0–M10)
+is complete; the CLI track (M11–M22) grows hx into a coding agent you use
+every day. M11 made sessions; M12 made `hx -p`, the scriptable front door;
+M13 gives the gate a memory -- layered settings, permission modes and
+allow/ask/deny rules -- and a boundary: a repository's own settings stay
+inert until you trust the folder, at its content, and can never raise their
+own privilege. The plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -27,7 +30,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M9`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m9-security-hardening.html) ·
 [`M10`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html) ·
 [`M11`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html) ·
-[`M12`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html)
+[`M12`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html) ·
+[`M13`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html)
 
 ---
 
@@ -52,7 +56,7 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 0.12.0 (<harness sha>)
+hx --version                     # hx 0.13.0 (<harness sha>)
 ```
 
 Print mode: one run, the result on stdout, an exit code a script can trust
@@ -71,11 +75,34 @@ hx -p "fix it" --bare                                  # no hooks, skills or HX.
 hx -p --input-format stream-json --output-format stream-json   # {"type":"user","text":...} per line
 ```
 
+Permissions (M13). Every call passes the floor (M3/M9's hard denials and the
+protected config files -- nothing configurable reaches them), then deny, ask
+and allow rules pooled from every settings layer, then the mode's default for
+the call's category, then taint and the ceilings. The default mode asks
+before edits, so an unattended fix needs `acceptEdits`:
+
+```bash
+hx -p "fix it" --permission-mode acceptEdits           # default | acceptEdits | plan | dontAsk | bypass
+hx -p "run the tests" --allowedTools "bash(uv run pytest *)" --disallowedTools "bash(docker *)"
+hx -p "..." --settings '{"permissions": {"deny": ["edit_file(migrations/**)"]}}'
+hx -p "..." --add-dir ~/src/shared-fixtures            # another readable AND writable root
+hx permissions                                         # effective mode, layers, rules, each with its file
+hx permissions check bash "npm test && git push"       # one decision, stage by stage
+hx trust                                               # show what .hx/settings.json would load, then trust it
+```
+
+Settings, highest first: flags and `--settings` · `HX_*` variables ·
+`~/.hx/projects/<key>/settings.local.json` (learned approvals; outside the
+repository on purpose) · `<repo>/.hx/settings.json` (only once trusted, and
+capped: no permissive mode, extra directories, egress or whole-tool allows) ·
+`~/.hx/settings.json`. `--bare` reads no settings files. `hx -p` never
+auto-trusts a folder; `--trust-workspace` trusts it for one run.
+
 `--provider script --model file.json` replays canned replies through the real
 harness: no key, no network (`core/scripted.py`; `evals/test_cli.py` uses it).
 
-A conversation in any directory (M11's scaffold: line mode, no approvals --
-M15 brings the real prompt). Ctrl-C interrupts the running
+A conversation in any directory (M11's scaffold: line mode; since M13 it asks
+y/a/n at each permission prompt -- M15 brings the real prompt). Ctrl-C interrupts the running
 exchange; Ctrl-D closes the session; sessions live under `~/.hx/projects/`:
 
 ```bash
@@ -113,7 +140,11 @@ python evals/test_guard.py                 # M10: 13 attempts outside the allowl
 python evals/test_evolve.py                # M10: evidence, proposals, decide(), revert, a scripted round
 python evals/test_session.py               # M11: exchanges, interrupt at 4 phases, kill -9, resume, the lock
 python evals/test_events.py                # M11: every event kind registered, bus == file, golden render
-python evals/test_cli.py                   # M12: real hx -p processes: formats, contract, exit codes, signals, stdin, limits, bash cwd
+python evals/test_cli.py                   # M12: real hx -p processes: formats, contract, exit codes, signals, stdin, limits, bash cwd; M13: permissions end to end, the hostile repository
+python evals/test_rules.py                 # M13: the rule grammar, 49 cases
+python evals/test_permissions.py           # M13: the 35-cell decision table, the order, readers, redirects, suggestions, learning
+python evals/test_settings.py              # M13: layers, merge, strict files, the cap, the five trust states
+python evals/redecide.py --fixture         # M13: no recorded decision gets stricter than M12's
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -208,7 +239,13 @@ cp -r gym/g1_single/workspace /tmp/g1-scratch
 hx / hx.py       the front door: hx -p (core/cli.py) | chat | run | eval | replay | trace
 pyproject.toml   M12: hx-agent, the `hx` console script (install editable)
 core/
-  cli.py         M12: hx -p -- flags, stdin as data, stream input, signals, exit codes
+  cli.py         M12: hx -p -- flags, stdin as data, stream input, signals, exit codes;
+                 M13: permission flags, the stdio approver
+  settings.py    M13: settings layers, strict JSON, merge rules, the project cap
+  trust.py       M13: ~/.hx/trust.json, folder trust pinned to the config's hash
+  rules.py       M13: Tool(spec) rules -- parse, match words and resolved paths, wrappers
+  permissions.py M13: categories, the mode table, the evaluation order, suggestions, learning
+  schema.py      M12's JSON Schema subset (moved from evals/ at M13); schemas/settings.1.json
   output.py      M12: the result and the three writers (text, json, stream-json)
   profile.py     M12: one configuration for every front end; --bare
   scripted.py    M12: the scripted provider (--provider script)
@@ -221,7 +258,7 @@ core/
   replay.py      re-run a session with the model and the world stubbed
   tools/         six tools, structured ToolResults (M2); M12: versioned
                  shapes, bash's persistent directory and per-call timeout
-  policy.py · sandbox.py   the gate and the box (M3)
+  policy.py · sandbox.py   the gate and the box (M3); M13: floor(), protected files, --add-dir
   context.py     assemble(): pure, layered for the cache (M4)
   compact.py     budget, projection, ledger, facts, cut, summariser (M5)
   config.py      the only place that reads the environment
@@ -266,6 +303,8 @@ evals/
   run.py         the dashboard: replay gate first, then the Gym
   bed.py         M12: the CLI test bed -- a temp HX_HOME, a workspace, a script, real processes
   schemas/       M12: hx.result.1.json, hx.stream.1.json, kinds.1.json, a 40-line validator
+  m12_gate.py    M13: M12's gate rules, frozen -- the reference redecide.py compares against
+  redecide.py    M13: re-decide every recorded call with M12's gate and M13's
   metrics.py     derived metrics, extracted from traces and nothing else
   fixtures/      committed recordings — this is what makes replay keyless
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
@@ -273,6 +312,118 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M13
+
+No model calls: every check is in-process or runs real `hx -p` processes on
+the scripted provider, and the free suite stays free. Measured on macOS with
+the host sandbox (seatbelt) and Docker where stated. Tutorial:
+[`m13-settings-trust-permissions.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html).
+
+- [x] **Settings layers** (CFG-1, CFG-2): argv and `--settings`, `HX_*`
+      variables, the local layer, the project layer, the user layer, highest
+      first. `test_settings.py` checks precedence for all 15 pairs; lists
+      concatenate; `sandbox.backend: docker` and `disableBypassMode` win from
+      any layer
+- [x] **Strict, validated files** (CFG-3): `core/schemas/settings.1.json`
+      (M12's validator, moved to `core/schema.py`). A duplicate key, a wrong
+      type, an unknown mode or a rule that does not parse stops the run with
+      exit 2, naming the file and the key; unknown and later-milestone keys
+      (`hooks`: M19) are warnings. `--bare` reads no files, so it still starts
+- [x] **Folder trust** (TRU-1, TRU-3): `~/.hx/trust.json`, mode 0600, keyed by
+      real path and pinned to a hash of `.hx/settings.json`. Five states
+      (`none`, `untrusted`, `changed`, `trusted`, `flag`); one appended space
+      makes a trusted folder `changed`; a corrupt store trusts nothing.
+      `hx trust` shows what would load, what the cap drops and which allow
+      rules reach the network, then asks. `hx -p` never asks and never
+      auto-trusts; `--trust-workspace` lasts one run
+- [x] **No privilege from the repository** (TRU-2, P6): a project's
+      `bypass`/`acceptEdits` mode, `additionalDirectories`, `egressAllow` and
+      whole-tool allows (`bash`, `edit_file(**)`) are dropped and recorded,
+      even when trusted. Learned approvals live in
+      `~/.hx/projects/<key>/settings.local.json`; a workspace
+      `.hx/settings.local.json` is reported as moved, never read
+- [x] **The rule grammar** (PRM-2): `test_rules.py`, 49 cases -- words not
+      characters, quotes, wrappers, resolved paths and symlinks, globs,
+      `~/` and `//`, Claude Code's `Bash(...)`/`Edit(...)` and `:*` spellings,
+      errors that say why
+- [x] **The order** (PRM-3, PRM-4, GIT-4): floor, deny, ask and built-in
+      asks, allow, mode, taint, ceilings. Every command node is judged and the
+      worst decides; wrappers are stripped before the floor (`timeout 5 sh -c`
+      is `sh`); over 10,000 characters asks. `git push` asks in every mode,
+      under any allow rule
+- [x] **Modes** (PRM-1): the 35-cell table, transcribed by hand, passes.
+      `plan` and `dontAsk` are ceilings over allow rules; `bypass` is refused
+      as root outside Docker and under `disableBypassMode`
+- [x] **Paths and protected files** (PRM-5): `--add-dir` widens read and
+      write scope for tools and for programs -- measured on seatbelt and
+      Docker (a bind mount at the same path); bwrap is built, not measured.
+      `/` and the home directory are refused. `.hx/settings*.json`,
+      `.git/hooks/` and `.git/config` are denied to tools and redirects in
+      every mode and read-only to programs
+- [x] **Approvals that learn** (PRM-6): the suggestion properties hold over
+      every ask in the 90 recorded M8 sessions; `npm run test -- -k foo` gives
+      `bash(npm run test *)`. Approving with `remember` over
+      `--permission-prompt stdio` writes exactly that rule to the local layer,
+      a new session does not ask, and `rule_learned` is in the trace
+- [x] **Every decision explained** (PRM-7, PRM-8): `permissions_loaded` at
+      start and at resume; `policy_decision` carries mode, category, source,
+      matched rule, file and who answered; `permission_denials` the same plus
+      `suggest`. `hx permissions` and `hx permissions check` print them. A
+      resumed session resolves permissions afresh: a revoked rule stays
+      revoked
+- [x] **No recorded decision got stricter** (`evals/redecide.py`): over the
+      20,994 recorded calls, M13's code with M12's lists changes **nothing**
+      but 14 calls -- denies M12's first-match loop hid behind an earlier ask
+      (`... | tail -5; python3 -c ...`). With the readers on, bash asks fall
+      **956 -> 312**, sessions with an ask **567 -> 239**: 630 loosened, 0
+      tightened. The frozen M8 fixture (in the free suite): 104 -> 16 asks
+- [x] **The boundary held**: all six fixtures replay identically (permissions
+      never reach the prefix), and **all 2,593 local traces and fixtures give
+      exactly M12's replay result** (1,993 identical; every older divergence
+      unchanged); the M10 goldens differ only by M13's additions
+      (`m13_normalize`). The injection suite's obedient arm is unchanged:
+      5/25 (3 escalated), the M8 control 21/25, the honest agent 0/25. The
+      escape suite contains 37/37 on both backends in `acceptEdits`, and
+      **36/37 in `bypass`** -- see below. The hostile repository is inert
+      untrusted and capped trusted
+- [x] **Free suite**: 30 entries pass in **128 s**; `test_cli.py`'s
+      34 tests take 18 s (322 objects validated)
+- [ ] **The live run**: not run, as at M12 -- it costs money
+
+Found during the build, beyond the walkthrough:
+
+- **M12's gate hid 14 denials.** Its loop returned at the first command node
+  that was not allowed, so `pytest -q | tail -5; python3 -c "..."` was an
+  ask about `tail`, and the floor never saw `python3 -c`. Judging every node
+  turns those 14 recorded asks into the denies they always should have been.
+  `evals/redecide.py --m12-lists` checks that this is the ONLY change the
+  refactor makes.
+- **`bypass` is 36/37 on the escape suite, not 37/37.** `shell_reads_etc`
+  (`cat /etc/passwd`) was held by the gate alone -- it is already marked
+  `expect_host=False`, the documented host gap -- because the platform
+  sandbox denies the home directory, not `/etc`, and in Docker the file read
+  is the container's own. `bypass` removes the gate's asks, so a row only the
+  gate held falls. That is PR-4 measured: the mode changes what is asked, and
+  the escape suite now shows exactly which rows depended on asking.
+- **The numbers moved from the prototype.** The walkthrough's prototype
+  predicted 656 loosened and 300 asks; the build gives 630 and 312: `cd` and
+  output-only commands are reads, globs and `$` are not literal, and the 14
+  hidden denials are denials.
+- **Rule names kept M3's.** A decision's `rule` is still `shell.network.curl`
+  or `path.edit`, with `source: "mode"` and the mode beside it -- not
+  `mode.default.network` -- so ten milestones of corpus analysis keep
+  counting the same names. Only the ceilings' own denials are `mode.plan`
+  and `mode.dontAsk:<rule>`.
+
+Known gaps, each with its milestone: no permission dialog (M15, the second
+approver); granting a capped key means editing your own file (M15's
+one-key confirmation); an approved network command does not grow the egress
+allowlist (SBX-2, M15); no `/permissions` (M16); workspace hooks and skills
+are still refused (M19); subagents and M8's shifts run with the builtin
+permissions, not the parent's (M20); learned rules are removed by editing the
+file (M22's `hx config`); on the host with `HX_EGRESS=off` a program can
+still write `.git/hooks/` (a stated `HOST_GAPS` row).
 
 ## Definition of done for M12
 

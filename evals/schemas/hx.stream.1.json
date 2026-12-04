@@ -31,7 +31,28 @@
     "max_turns": {"type": "integer", "description": "The round cap per exchange."},
     "max_cost_usd": {"type": ["number", "null"]},
     "resumed": {"type": "boolean"},
-    "version": {"type": "string"}
+    "version": {"type": "string"},
+    "permission_mode": {"type": ["string", "null"], "description": "M13: the effective permission mode (HDL-2)."},
+    "trust": {"type": ["string", "null"], "description": "M13: none, untrusted, changed, trusted, flag or bare."}
+   }
+  },
+  "permission_request": {
+   "type": "object",
+   "description": "M13: written only under --permission-prompt stdio. The run waits for a stdin line {type: permission_response, id, allow, remember?, feedback?} with the same id. Not a trace event (no seq): the answer is recorded on the policy_decision.",
+   "additionalProperties": true,
+   "required": ["type", "id", "tool", "args", "rule", "reason", "suggest"],
+   "properties": {
+    "type": {"type": "string", "enum": ["permission_request"]},
+    "id": {"type": "string"},
+    "tool": {"type": "string"},
+    "args": {"type": ["object", "null"]},
+    "category": {"type": ["string", "null"]},
+    "rule": {"type": "string"},
+    "reason": {"type": "string"},
+    "mode": {"type": ["string", "null"]},
+    "suggest": {"type": "array", "items": {"type": "object", "required": ["rule", "scope"],
+                "properties": {"rule": {"type": "string"},
+                               "scope": {"type": "string", "enum": ["project", "session"]}}}}
    }
   }
  }
