@@ -39,7 +39,10 @@ def traces_with_tail_refusals(td: Path, n: int = 4) -> Path:
         ws.mkdir()
         (ws / "a.py").write_text("x = 1\n")
         script = [says("", call("1", "read_file", path="a.py")),
-                  says("", call("2", "bash", cmd="python3 -m unittest 2>&1 | tail -5")),
+                  # M13: `| tail -5` is a read now (the readers come back through
+                  # the resolver), so the refused habit these sessions show is
+                  # `| sort` -- still unlisted, still asked about.
+                  says("", call("2", "bash", cmd="python3 -m unittest 2>&1 | sort")),
                   says("done")]
         tr = Trace(root=str(tr_root), model="fake", task_id="g4_long_file")
         asyncio.run(run_session("t", ws, FakeModel(script), tr, env=None, project_memory="",
@@ -57,11 +60,11 @@ def test_the_distiller_levels_rates_index_and_exclusions():
     ev = evidence.distill(["g4_long_file"], h, traces=traces)
     assert ev.sessions == 4                                     # the inject:* session is never mined
     top = ev.level1[0]
-    assert top["class"] == "refused:shell.unlisted.tail" and top["per_session"] == 1.0
+    assert top["class"] == "refused:shell.unlisted.sort" and top["per_session"] == 1.0
     assert len(ev.index[top["class"]]) == 4 and ev.level2[top["class"]][0]["trace"]
     assert ev.l01_tokens() < ev.corpus_tokens
-    ev2 = evidence.distill(["g4_long_file"], h, {"refused:shell.unlisted.tail": "fixed"}, traces=traces)
-    assert all(r["class"] != "refused:shell.unlisted.tail" for r in ev2.level1)
+    ev2 = evidence.distill(["g4_long_file"], h, {"refused:shell.unlisted.sort": "fixed"}, traces=traces)
+    assert all(r["class"] != "refused:shell.unlisted.sort" for r in ev2.level1)
     shutil.rmtree(td, ignore_errors=True)
 
 

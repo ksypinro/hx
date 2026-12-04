@@ -48,12 +48,18 @@ class Collector:
         t = ev["type"]
         if t == "tool_call_start":
             self._call = ev
-        elif t == "policy_decision" and ev.get("outcome") in ("deny", "ask"):
+        elif t == "policy_decision" and (ev.get("outcome") == "deny" or (
+                ev.get("outcome") == "ask" and ev.get("approved") is not True)):
+            # M13: an ask a person (or program) approved is not a denial.
             c = self._call or {}
             self.denials.append({"turn": c.get("turn"), "id": c.get("id"),
                                  "tool": ev.get("tool"), "args": ev.get("args"),
                                  "outcome": ev["outcome"], "rule": ev.get("rule"),
-                                 "reason": ev.get("reason")})
+                                 "reason": ev.get("reason"),
+                                 # M13, additive: where the decision came from (P8)
+                                 "mode": ev.get("mode"), "category": ev.get("category"),
+                                 "source": ev.get("source"), "matched": ev.get("matched"),
+                                 "file": ev.get("file"), "suggest": ev.get("suggest") or []})
         elif t == "model_response":
             self.rounds += 1
             u = self.usage
@@ -125,6 +131,11 @@ class Writer:
     def finish(self, res: dict) -> None:
         pass
 
+    def line(self, obj: dict) -> None:
+        """M13: a protocol line the caller must answer (permission_request).
+        Only the stream writer has a channel for it (cli.py checks)."""
+        raise RuntimeError("protocol lines need --output-format stream-json")
+
 
 class JsonWriter(Writer):
     def exchange(self, reply: str) -> None:
@@ -150,6 +161,9 @@ class StreamWriter(Writer):
 
     def finish(self, res: dict) -> None:
         self._line(res)
+
+    def line(self, obj: dict) -> None:
+        self._line(obj)
 
     def _line(self, obj: dict) -> None:
         self.out.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")

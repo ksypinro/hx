@@ -103,7 +103,7 @@ def _q(p) -> str:
     return str(p).replace("\\", "\\\\").replace('"', '\\"')
 
 
-def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(),
+def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(), write_extra=(),
                      proxy_port: int | None = None) -> str:
     """The whole policy, as text. Reads of the home directory are denied as
     file-read-DATA, not file-read*: path lookups (stat) through the home must
@@ -116,7 +116,8 @@ def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(),
     file-read* a workspace under ~ could not read its own files (measured)."""
     home = Path.home().resolve()
     ws, tmp = Path(ws).resolve(), Path(tmp).resolve()
-    extra = " ".join(f'(subpath "{_q(Path(p).resolve())}")' for p in read_extra)
+    extra = " ".join(f'(subpath "{_q(Path(p).resolve())}")' for p in (*read_extra, *write_extra))
+    wextra = " ".join(f'(subpath "{_q(Path(p).resolve())}")' for p in write_extra)   # M13
     rx = " ".join(f'(regex #"{r}")' for r in CREDENTIAL_RX)
     ro = "\n".join(f'(deny file-write* (subpath "{_q(ws / p.rstrip("/"))}"))'
                    for p in protect)
@@ -127,7 +128,7 @@ def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(),
 (deny network*)
 {net}
 (deny file-write*)
-(allow file-write* (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {DEVICES})
+(allow file-write* (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {wextra} {DEVICES})
 (deny file-read-data (subpath "{_q(home)}"))
 (allow file-read-data (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {extra})
 (deny file-read-data {rx})
@@ -136,7 +137,7 @@ def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(),
 
 
 def bwrap_argv(argv: list[str], ws: Path, tmp: Path, *, protect=(), read_extra=(),
-               proxy_port: int | None = None) -> list[str]:
+               write_extra=(), proxy_port: int | None = None) -> list[str]:
     """bubblewrap. A fresh network namespace has only loopback: no route out,
     no resolver. The home is hidden behind a tmpfs; credential files and
     protected paths are bind-mounted over. NOT MEASURED (see module doc).
@@ -151,6 +152,9 @@ def bwrap_argv(argv: list[str], ws: Path, tmp: Path, *, protect=(), read_extra=(
     for p in read_extra:
         p = Path(p).resolve()
         out += ["--ro-bind", str(p), str(p)]
+    for p in write_extra:                                       # M13: --add-dir
+        p = Path(p).resolve()
+        out += ["--bind", str(p), str(p)]
     for f in credential_files(ws):
         out += ["--ro-bind", "/dev/null", str(f)]
     for p in protect:

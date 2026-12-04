@@ -23,16 +23,81 @@ class Profile:
     max_turns: int = config.MAX_ROUNDS          # 200: a conversation, not a Gym task
     max_cost_usd: float | None = None
     system_append: str = ""
+    # M13: the permission flags (walkthrough section 17)
+    mode: str | None = None                     # --permission-mode
+    allowed: tuple = ()                         # --allowedTools
+    disallowed: tuple = ()                      # --disallowedTools
+    settings_arg: str | None = None             # --settings FILE|JSON
+    add_dirs: tuple = ()                        # --add-dir
+    trust_flag: bool = False                    # --trust-workspace
+    backend: str | None = None                  # --sandbox
 
     @property
     def name(self) -> str:
         return "bare" if self.bare else "full"
 
 
-def session_kwargs(p: Profile, workspace: Path, trace, model) -> dict:
+def permissions_for(p: Profile, ws: Path):
+    """M13. Every front end's permissions, from the same layers in the same
+    order (PR-1): argv, --settings, env, local, project (if trusted), user.
+    --bare reads no files: the run depends on its argv and hx's version only.
+    Raises settings.SettingsError for a file the run must not start with."""
+    from . import settings, store, trust
+    from .permissions import LocalFile, Permissions
+    ws = Path(ws).resolve()
+    layers = [settings.argv_layer(mode=p.mode, allow=p.allowed, deny=p.disallowed,
+                                  dirs=p.add_dirs, backend=p.backend)]
+    if p.settings_arg:
+        layers.append(settings.from_arg(p.settings_arg))
+    layers.append(settings.env_layer())
+    state = "bare"
+    if not p.bare:
+        state = trust.Store().state(ws, flag=p.trust_flag)
+        layers.append(settings.read(LocalFile(ws).path, "local"))
+        if state in ("trusted", "flag"):
+            layers.append(settings.read(ws / ".hx" / "settings.json", "project"))
+        layers.append(settings.read(store.hx_home() / "settings.json", "user"))
+    eff = settings.resolve([L for L in layers if L], ws)
+    eff.trust = state
+    if not p.bare and (ws / ".hx" / "settings.local.json").exists():
+        eff.ignored.append({"path": ".hx/settings.local.json", "key": "",
+                            "why": "moved: hx reads local settings from "
+                                   "~/.hx/projects/<key>/settings.local.json"})
+    if state in ("untrusted", "changed"):
+        eff.ignored.append({"path": ".hx/settings.json", "key": "", "why": state})
+    return Permissions(eff, learn=None if p.bare else LocalFile(ws)), state
+
+
+def notes(perms) -> list[str]:
+    """What a person must know about a run's permissions -- for stderr."""
+    out = []
+    for i in perms.eff.ignored:
+        why = i["why"]
+        if i["key"]:
+            continue                                   # capped keys: in permissions_loaded
+        if why == "untrusted":
+            out.append(f"{i['path']} not loaded: this folder is untrusted (hx trust)")
+        elif why == "changed":
+            out.append(f"{i['path']} not loaded: it changed since you trusted this "
+                       "folder (hx trust)")
+        else:
+            out.append(f"{i['path']} not loaded: {why}")
+    capped = [i for i in perms.eff.ignored if i["key"]]
+    if capped:
+        out.append(f".hx/settings.json: {len(capped)} key(s) dropped as privilege raises "
+                   "(hx permissions shows them)")
+    return out + list(perms.eff.warnings)
+
+
+def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None) -> dict:
     """Session.open keyword arguments for this profile in this workspace."""
     kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd,
               system_append=p.system_append, profile=p.name)
+    if perms is not None:
+        # M13: permissions, --add-dir, and the egress allowlist from the
+        # user's own layers (a project's additions were dropped by the cap).
+        kw.update(permissions=perms, add_dirs=tuple(perms.eff.dirs),
+                  egress_allow=tuple(perms.eff.egress_allow))
     if p.bare:
         return {**kw, "project_memory": "", "hook_specs": (), "extensions": ()}
     from ext import skills as ext_skills

@@ -50,6 +50,36 @@ DROP |= {"tool_shapes", "profile", "max_cost_usd", "system_append"}
 # out of that one map (test_session compares the rest).
 CHANGED_SINCE_M10 = {"tool.bash"}
 
+# M13: what the permission system adds to every session's events, and nothing
+# else. The goldens were recorded before it; m13_normalize() removes exactly
+# these, so any OTHER difference still fails (walkthrough section 18).
+M13_KINDS = {"permissions_loaded"}
+M13_DECISION_FIELDS = ("category", "matched", "source", "file", "mode", "answered",
+                       "approved", "suggest")
+
+
+def m13_normalize(events: list[dict]) -> list[dict]:
+    from core.policy import PROTECTED
+    from core.trust import CONFIG_FILES
+    out = []
+    for e in events:
+        if e["type"] in M13_KINDS:
+            continue
+        e = dict(e)
+        if e["type"] == "policy_decision":
+            for k in M13_DECISION_FIELDS:
+                e.pop(k, None)
+            if e.get("rule") == "path.edit":          # M12 called an allowed edit path.ok
+                e["rule"] = "path.ok"
+        if e["type"] == "session_start" and isinstance(e.get("egress"), dict):
+            eg = dict(e["egress"])
+            eg.pop("dirs", None)
+            kept = [x for x in (eg.get("protect") or []) if x not in (*PROTECTED, *CONFIG_FILES)]
+            eg["protect"] = kept or None
+            e["egress"] = eg
+        out.append(e)
+    return out
+
 
 def m10_config() -> dict:
     """run_session keyword arguments for the configuration the goldens ran."""

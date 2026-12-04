@@ -1,0 +1,36 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "hx.settings/1",
+ "title": "hx settings file (~/.hx/settings.json, <workspace>/.hx/settings.json, ~/.hx/projects/<key>/settings.local.json, --settings)",
+ "description": "Unknown top-level keys are allowed here and reported as warnings by core/settings.py: a file written for a later hx must still load. Wrong types are errors.",
+ "type": "object",
+ "additionalProperties": true,
+ "properties": {
+  "$schema": {"type": "string"},
+  "permissions": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "allow": {"type": "array", "items": {"type": "string"}},
+    "ask": {"type": "array", "items": {"type": "string"}},
+    "deny": {"type": "array", "items": {"type": "string"}},
+    "defaultMode": {"type": "string",
+                    "enum": ["default", "acceptEdits", "plan", "dontAsk", "bypass", "bypassPermissions"]},
+    "additionalDirectories": {"type": "array", "items": {"type": "string"}},
+    "disableBypassMode": {"type": "boolean"}
+   }
+  },
+  "sandbox": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "backend": {"type": "string", "enum": ["host", "docker"]},
+    "egressAllow": {"type": "array", "items": {"type": "string"}}
+   }
+  },
+  "model": {"type": "string"},
+  "provider": {"type": "string", "enum": ["openrouter", "openai", "anthropic", "script"]},
+  "maxToolRounds": {"type": "integer"},
+  "contextBudget": {"type": "integer"}
+ }
+}

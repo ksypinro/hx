@@ -149,6 +149,7 @@ def group_alive(pgid: int) -> int:
 
 class Sandbox:
     def __init__(self, workspace: Path, *, read_extra: tuple[Path, ...] = (),
+                 write_extra: tuple[Path, ...] = (),
                  limits: Limits = Limits(), deny: tuple[str, ...] = DEFAULT_DENY,
                  backend: str = "host", image: str = PINNED_IMAGE,
                  ro_mounts: tuple[tuple[Path, str], ...] = (),
@@ -158,8 +159,11 @@ class Sandbox:
         # Write scope is the workspace and nothing else. Read scope may be
         # wider -- a pinned toolchain, a read-only fixture dir -- and keeping
         # them separate means widening one never silently widens the other.
-        self.write_roots = (self.workspace,)
-        self.read_roots = (self.workspace,
+        # M13: --add-dir widens BOTH scopes by the same directories, so write
+        # scope is still never wider than read scope.
+        extra = tuple(Path(p).resolve() for p in write_extra)
+        self.write_roots = (self.workspace, *extra)
+        self.read_roots = (self.workspace, *extra,
                            *(Path(p).resolve() for p in read_extra))
         self.limits = limits
         self.deny = deny
@@ -172,11 +176,16 @@ class Sandbox:
         # Docker contains them itself; on the host, the platform's sandbox,
         # or "off" -- explicitly, and recorded in session_start.
         self.egress = "docker" if backend == "docker" else egress_mod.backend(egress)
-        self.protect = tuple(protect)           # read-only to programs, as to tools (M6)
+        # Read-only to programs, as to tools (M6). M13: hx and git configuration
+        # always -- not only when a protect_paths hook says so (walkthrough 14).
+        from .policy import PROTECTED
+        from .trust import CONFIG_FILES
+        self.protect = tuple(dict.fromkeys((*protect, *PROTECTED, *CONFIG_FILES)))
         self.proxy_port = proxy_port            # §10: the one allowed route out
 
     def egress_json(self) -> dict:
         return {"backend": self.egress, "protect": list(self.protect) or None,
+                "dirs": [str(d) for d in self.write_roots[1:]] or None,
                 "proxy": bool(self.proxy_port)}
 
     def proxy_env(self) -> dict[str, str]:
@@ -269,7 +278,7 @@ class Sandbox:
             argv = egress_mod.wrap_shell(
                 self.egress, cmd, self.workspace, tmp, protect=self.protect,
                 read_extra=(*self.read_roots[1:], *(h for h, _ in self.ro_mounts)),
-                proxy_port=self.proxy_port)
+                write_extra=self.write_roots[1:], proxy_port=self.proxy_port)
             proc = await asyncio.create_subprocess_exec(*argv, **kw)
         # Captured NOW, while the leader is certainly alive. See kill_group.
         try:
@@ -326,6 +335,8 @@ class Sandbox:
             "--cpus", "1",
             "--user", f"{os.getuid()}:{os.getgid()}",
             "-v", f"{self.workspace}:/ws:rw",
+            # M13: --add-dir, at its own path, so a path means the same inside and out.
+            *(a for d in self.write_roots[1:] for a in ("-v", f"{d}:{d}:rw")),
             *(a for h, c in self.ro_mounts for a in ("-v", f"{h}:{c}:ro")),
             # M9: the two rows docker was missing. Credential files read as
             # empty, and protected paths are read-only, to every process.
