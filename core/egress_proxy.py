@@ -31,9 +31,15 @@ MAX_BODY = 8 * 1024 * 1024
 
 
 class EgressProxy:
-    def __init__(self, allow, secrets=None, trace=None):
+    def __init__(self, allow, secrets=None, trace=None, ask=None, learn=None):
         self.allow = {a.strip().lower() for a in allow if a.strip()}
         self.secrets, self.trace = secrets, trace
+        # M15 (SBX-2): with someone to ask, a host off the list is a question,
+        # not a 403. `ask(host, port) -> Answer`; `learn("host:port")` persists
+        # an "always" to the local layer. None = M9's headless refusal.
+        self.ask, self.learn = ask, learn
+        self.session_allow: set[str] = set()
+        self.asking: set[asyncio.Task] = set()
         self.server = None
         self.port: int | None = None
         self.log: list[dict] = []
@@ -42,6 +48,23 @@ class EgressProxy:
         self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
         self.port = self.server.sockets[0].getsockname()[1]
         return self
+
+    async def _ask(self, host: str, port: int):
+        t = asyncio.ensure_future(self.ask(host, port))
+        self.asking.add(t)
+        try:
+            return await t
+        except asyncio.CancelledError:
+            if t.cancelled() and not asyncio.current_task().cancelling():
+                return False                  # the command ended first: a No (H4)
+            raise
+        finally:
+            self.asking.discard(t)
+
+    def cancel_asks(self) -> None:
+        """M15: a dialog never outlives the command that raised it."""
+        for t in list(self.asking):
+            t.cancel()
 
     async def close(self) -> None:
         if self.server is not None:
@@ -97,13 +120,25 @@ class EgressProxy:
             body = await reader.readexactly(n) if n else b""
 
         key = f"{host.lower()}:{port}"
-        allowed = key in self.allow
+        allowed = key in self.allow or key in self.session_allow
         leak = None
         if self.secrets is not None:
             leak = self.secrets.find(target + "\n" + "\n".join(headers) + "\n" +
                                      body.decode("utf-8", errors="replace"))
+        answered = None
+        if not allowed and not leak and self.ask is not None and port.isdigit():
+            # M15. Never asked when the request carries a secret: a dialog that
+            # invites "yes" to a leak is worse than a refusal.
+            a = await self._ask(host.lower(), int(port))
+            allowed = bool(getattr(a, "allow", a))
+            answered = "yes" if allowed else "no"
+            if allowed:
+                self.session_allow.add(key)
+                if getattr(a, "remember", False) and self.learn is not None:
+                    self.learn(key)
         self._record(host=host, port=int(port) if port.isdigit() else port, method=method,
-                     allowed=allowed and not leak, secret=bool(leak), bytes=len(body))
+                     allowed=allowed and not leak, secret=bool(leak), bytes=len(body),
+                     **({"answered": answered} if answered else {}))
         if not allowed:
             return await self._refuse(writer, 403, f"{key} is not on this task's egress allowlist")
         if leak:

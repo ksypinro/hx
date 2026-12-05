@@ -133,6 +133,8 @@ MODE_TABLE = {           # read  edit  exec  destructive  network  unlisted
 # `outward` is not in the table on purpose: it is asked in every mode (P4), and
 # plan's and dontAsk's ceilings turn that ask into a deny.
 MODES = tuple(MODE_TABLE)
+# M15: what Shift+Tab walks (walkthrough section 13), plus the starting mode.
+EVERYDAY = ("default", "acceptEdits", "plan")
 CC_NAMES = {"bypassPermissions": "bypass"}            # Claude Code's spelling
 
 
@@ -249,6 +251,7 @@ class Permissions:
         from .settings import Effective
         self.eff = eff if eff is not None else Effective()
         self.mode = mode_name(self.eff.mode)
+        self.started_in = self.mode          # M15: the ring returns here
         self.rules = {t: list(self.eff.rules[t]) for t in (DENY, ASK, ALLOW)}
         self.learn_to = learn                # a LocalFile, or None: learn for the session only
         self.label = label
@@ -260,6 +263,33 @@ class Permissions:
         such. Machine-independent by construction -- it reads nothing."""
         from .settings import Effective
         return cls(Effective(mode=mode, mode_from="builtin"), label="builtin")
+
+    # -- the mode, mid-session (M15, walkthrough section 13) --
+
+    def ring(self) -> tuple[str, ...]:
+        """The three everyday modes, plus the one this session started in if it
+        is not one of them: a session started in bypass or dontAsk can always
+        get back there, and no keystroke ever reaches either otherwise."""
+        return EVERYDAY + ((self.started_in,) if self.started_in not in EVERYDAY else ())
+
+    def next_mode(self) -> str:
+        r = self.ring()
+        return r[(r.index(self.mode) + 1) % len(r)] if self.mode in r else r[0]
+
+    def set_mode(self, mode: str, trace=None, why: str = "user") -> None:
+        """Effective at the next decision: the gate decides each call when it
+        runs. Nothing here reaches the model's request (P7), so the prefix
+        does not move (H3)."""
+        mode = mode_name(mode)
+        if mode not in MODE_TABLE:
+            raise ValueError(f"unknown permission mode {mode!r}")
+        if mode == "bypass" and self.eff.disable_bypass:
+            raise PermissionError("bypass is disabled by disableBypassMode in a settings layer")
+        if mode in ("bypass", "dontAsk") and mode != self.started_in:
+            raise PermissionError(f"{mode} is reachable only by starting the session in it")
+        old, self.mode = self.mode, mode
+        if trace is not None and old != mode:
+            trace.emit("mode_changed", old=old, new=mode, why=why)
 
     # -- deciding --
 
@@ -383,6 +413,22 @@ class LocalFile:
             allow = d.setdefault("permissions", {}).setdefault("allow", [])
             if rule not in allow:
                 allow.append(rule)
+            atomic_write(self.path, json.dumps(d, indent=2) + "\n")
+
+    def add_egress(self, hostport: str) -> None:
+        """M15 (SBX-2): "always allow host:port", in the LOCAL layer -- the one
+        place egress hosts may come from besides the user's own file. M13's cap
+        drops sandbox.egressAllow from the project layer: a cloned repository
+        must never open the network."""
+        from .trust import atomic_write, locked
+        with locked(self.path):
+            try:
+                d = json.loads(self.path.read_text())
+            except (OSError, ValueError):
+                d = {}
+            allow = d.setdefault("sandbox", {}).setdefault("egressAllow", [])
+            if hostport not in allow:
+                allow.append(hostport)
             atomic_write(self.path, json.dumps(d, indent=2) + "\n")
 
 

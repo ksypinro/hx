@@ -1,0 +1,395 @@
+"""M15 -- hx's interactive front end (spec CLI-1, TUI-1..9, SES-4, SBX-2;
+walkthrough sections 07-19).
+
+A prompt_toolkit Application, NOT full screen, on hx's own event loop. It owns
+the terminal and nothing else:
+
+  H1  every change to the session goes through a Session or Permissions
+      method -- send, steer, interrupt, answer, set_mode -- each reachable from
+      print mode's stream-json channel too
+  H7  everything it shows comes from the event stream: M14's renderer writes
+      the scrollback (through AppScreen), the footer folds events
+
+The live region, top to bottom: committed-not-yet-printed lines and M14's
+tail; the queue; a dialog; the input line; a transient note; the footer.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import pydoc
+import signal
+import sys
+import time
+from pathlib import Path
+
+from prompt_toolkit.application import Application, run_in_terminal
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.key_binding import merge_key_bindings
+from prompt_toolkit.key_binding.defaults import load_key_bindings
+from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout.containers import ConditionalContainer
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.styles import Style as PTStyle
+from prompt_toolkit.widgets import SearchToolbar
+
+from .. import attach
+from ..render import LiveRenderer
+from ..render.style import Style
+from ..render.tools import fold_output
+from .complete import HxCompleter, workspace_paths
+from .dialog import Dialogs, network_ask, tool_ask
+from .dialog import render as render_dialog
+from .footer import Footer
+from .history import ProjectHistory
+from .screen import AppScreen
+
+ESC_TIMEOUT_S = float(os.getenv("HX_ESC_TIMEOUT", "0.05"))   # section 05, measurement 6
+CTRL_C_WINDOW_S = 2.0
+STYLE = PTStyle.from_dict({
+    "dim": "#888888", "ask": "ansiyellow bold", "what": "bold", "sel": "ansiblue bold",
+    "footer": "#888888", "queue": "ansiyellow", "note": "ansiyellow", "prompt": "bold"})
+
+
+class Tui:
+    def __init__(self, workspace, *, input=None, output=None, out=None, style=None,
+                 history: bool = True):
+        self.workspace = Path(workspace).resolve()
+        self.s = None                                   # the Session, once opened
+        self.out = out or sys.stdout
+        self.dialogs = Dialogs(self.invalidate)
+        self.screen = AppScreen(self.invalidate, out=self.out)
+        cols = self._cols(output)
+        st = style or Style.detect(self.out)
+        self.style = Style(color=st.color, live=True, width=cols)
+        self.view = LiveRenderer(self.out, self.style, screen=self.screen, spinner=True)
+        self.footer = Footer()
+        self.note, self.note_until = "", 0.0
+        self.running: dict | None = None               # the tool call in flight (events)
+        self.exchange: asyncio.Task | None = None
+        self.deferred: list[str] = []                  # / and ! typed while working
+        self.pending: list = []                        # ! output waiting for the next message
+        self.last_ctrl_c = 0.0
+        self.why_exit, self.exit_code = "closed", 0
+        self._paths: list[str] = []
+        from .commands import COMMANDS
+        self.commands = COMMANDS
+        self.search = SearchToolbar()
+        self.buffer = Buffer(multiline=True,
+                             history=ProjectHistory(self.workspace) if history else None,
+                             completer=HxCompleter(COMMANDS, lambda: self._paths),
+                             complete_while_typing=True)
+        self.feedback = Buffer(multiline=False)
+        self.feedback_window = Window(BufferControl(self.feedback), height=1,
+                                      get_line_prefix=lambda *a: "  › ")
+        from .keys import bindings
+        self.app = Application(layout=self._layout(), style=STYLE, full_screen=False,
+                               key_bindings=merge_key_bindings([load_key_bindings(),
+                                                                bindings(self)]),
+                               input=input, output=output, mouse_support=False,
+                               erase_when_done=False)
+        self.app.ttimeoutlen = ESC_TIMEOUT_S
+        self.app.timeoutlen = 0.5
+        self.app.key_processor.after_key_press += self._key_pressed   # after: a key never disarms itself
+
+    # ---- small helpers ----
+
+    def _cols(self, output=None) -> int:
+        try:
+            return (output.get_size().columns if output is not None
+                    else os.get_terminal_size(self.out.fileno()).columns)
+        except (OSError, ValueError, AttributeError):
+            return 80
+
+    def columns(self) -> int:
+        try:
+            return self.app.output.get_size().columns
+        except Exception:                               # noqa: BLE001
+            return 80
+
+    def invalidate(self) -> None:
+        app = getattr(self, "app", None)
+        if app is not None and app.is_running:
+            app.invalidate()
+
+    def _key_pressed(self, _kp) -> None:
+        self.dialogs.last_key = time.monotonic()
+
+    def say(self, text: str, seconds: float = 3.0) -> None:
+        self.note, self.note_until = text, time.monotonic() + seconds
+        self.invalidate()
+
+    def commit(self, lines: list[str]) -> None:
+        """A front-end line in the scrollback (an echo, a command's output):
+        through the renderer, so its partial-line state stays right."""
+        self.view._finish_text()
+        self.view._commit(lines)
+
+    @property
+    def busy(self) -> bool:
+        return self.s is not None and self.s.busy
+
+    # ---- the layout ----
+
+    def _layout(self) -> Layout:
+        dialog = Condition(lambda: self.dialogs.current is not None)
+        fb = Condition(lambda: self.dialogs.current is not None and self.dialogs.current.feedback)
+        return Layout(HSplit([
+            ConditionalContainer(Window(FormattedTextControl(self.screen.region),
+                                        dont_extend_height=True, wrap_lines=True),
+                                 filter=Condition(lambda: self.screen.lines() > 0)),
+            ConditionalContainer(Window(FormattedTextControl(self._queue_text),
+                                        dont_extend_height=True, wrap_lines=True),
+                                 filter=Condition(lambda: bool(self.s and self.s.queued))),
+            ConditionalContainer(Window(FormattedTextControl(self._dialog_text),
+                                        dont_extend_height=True, wrap_lines=True),
+                                 filter=dialog),
+            ConditionalContainer(self.feedback_window, filter=fb),
+            Window(BufferControl(self.buffer, search_buffer_control=self.search.control),
+                   get_line_prefix=self._prefix, wrap_lines=True, dont_extend_height=True,
+                   height=Dimension(min=1, max=12)),
+            self.search,
+            ConditionalContainer(Window(FormattedTextControl(
+                lambda: [("class:note", self.note)]), height=1),
+                filter=Condition(lambda: bool(self.note) and time.monotonic() < self.note_until)),
+            Window(FormattedTextControl(lambda: [("class:footer",
+                                                  self.footer.text(self.columns()))]),
+                   height=1),
+        ]), focused_element=self.buffer)
+
+    def _prefix(self, lineno, wrap_count):
+        if lineno == 0 and wrap_count == 0:
+            return [("class:prompt", "hx> ")]
+        return [("class:dim", "... " if wrap_count == 0 else "    ")]
+
+    def _queue_text(self):
+        q = self.s.queued if self.s else []
+        return [("class:queue", "".join(f"⏵ queued  {t.splitlines()[0][:200]}\n" for t in q))]
+
+    def _dialog_text(self):
+        a = self.dialogs.current
+        return render_dialog(a, self.dialogs.armed()) if a else []
+
+    # ---- the approvers (M13's interface, a third implementation) ----
+
+    async def approve_tool(self, call, d):
+        return await self.dialogs.ask(tool_ask(call, d, self.workspace))
+
+    async def approve_network(self, host: str, port: int):
+        r = self.running or {}
+        calling = (r.get("args") or {}).get("cmd") if r.get("tool") == "bash" else r.get("tool")
+        return await self.dialogs.ask(network_ask(host, port, calling))
+
+    # ---- actions (H1: each is one engine method) ----
+
+    def submit(self, text: str) -> None:
+        if not text.strip():
+            return
+        if text.startswith("/") or text.startswith("!"):
+            if self.busy:
+                self.deferred.append(text)            # CMD-5: waits for the exchange
+                self.say(f"{text.split()[0]} runs when the exchange ends")
+                return
+            asyncio.ensure_future(self.run_input(text))
+            return
+        if self.busy:
+            asyncio.ensure_future(self._steer(text))
+            return
+        self.exchange = asyncio.ensure_future(self.run_exchange(text))
+
+    async def _steer(self, text: str) -> None:
+        att = await self._mentions(text)
+        msg = attach.message(text, att, self._nonce())
+        try:
+            self.s.steer(msg)                          # H2: enters at the next batch boundary
+        except RuntimeError:                           # the exchange ended meanwhile
+            self.exchange = asyncio.ensure_future(self.run_exchange(text))
+        self.invalidate()
+
+    def _nonce(self):
+        sec = getattr(self.s, "security", None)
+        return sec.nonce if sec else None
+
+    async def _mentions(self, text: str) -> list:
+        out = []
+        for p in attach.mentions(text):
+            a = await attach.mention(self.s, p)
+            if a.kind == "refused":
+                self.commit([self.style.paint(f"  {a.text}", "warn")])
+            else:
+                out.append(a)
+        return out
+
+    async def run_exchange(self, text: str) -> None:
+        self.commit([self.style.paint("› ", "dim") + text.splitlines()[0]]
+                    + [self.style.paint("  ", "dim") + x for x in text.splitlines()[1:]])
+        att = self.pending + await self._mentions(text)
+        self.pending = []
+        msg = attach.message(text, att, self._nonce())
+        try:
+            r = await self.s.send(msg, attached=attach.records(att) or None)
+            while r.stop_reason != "interrupted":
+                await self.run_deferred()
+                left = self.s.take_queued()
+                if not left:
+                    break
+                more = "\n\n".join(left)
+                self.commit([self.style.paint("› ", "dim") + more.splitlines()[0]])
+                r = await self.s.send(more)
+        except Exception as exc:                       # noqa: BLE001 -- keep the prompt alive
+            self.commit([self.style.paint(f"! {type(exc).__name__}: {exc}", "fail")])
+        finally:
+            self.exchange = None
+            self.invalidate()
+
+    async def run_deferred(self) -> None:
+        while self.deferred:
+            await self.run_input(self.deferred.pop(0))
+
+    async def run_input(self, text: str) -> None:
+        if text.startswith("!"):
+            cmd = text[1:].strip()
+            if not cmd:
+                return
+            self.commit([self.style.paint("$ ", "dim") + cmd])
+            a = await attach.run_shell(self.s, cmd)
+            out = a.text.split("\n", 1)[1] if "\n" in a.text else ""
+            self.commit(fold_output("bash", out, self.style)
+                        + [self.style.paint(f"  (exit {a.record['exit_code']} · attached to "
+                                            "your next message)", "dim")])
+            self.pending.append(a)
+            return
+        name, _, rest = text.partition(" ")
+        cmd = self.commands.get(name)
+        if cmd is None:
+            self.say(f"unknown command {name} (try /help)")
+            self.buffer.text = text
+            return
+        await cmd[1](self, rest.strip())
+
+    def interrupt(self) -> None:
+        if self.s is not None:
+            self.s.interrupt(why="user")               # repairs; gives the queue back (H4)
+
+    def cycle_mode(self) -> None:
+        p = self.s.permissions
+        new = p.next_mode()
+        # Before the first message nothing is recorded yet (M11): permissions_loaded
+        # will carry the mode. After it, the change is an event like any other.
+        p.set_mode(new, self.s.trace if self.s.started else None, why="user")
+        if not self.s.started:
+            self.footer.event({"type": "mode_changed", "new": new})
+        self.say(f"mode: {new}", 2.0)
+
+    def ctrl_c(self) -> None:
+        if self.dialogs.current is not None:
+            from ..policy import Answer
+            self.dialogs.answer(Answer(False))
+        elif self.busy:
+            self.interrupt()
+        elif self.buffer.text:
+            self.buffer.reset()
+        elif time.monotonic() - self.last_ctrl_c < CTRL_C_WINDOW_S:
+            self.exit("closed")
+        else:
+            self.last_ctrl_c = time.monotonic()
+            self.say("press Ctrl+C again to exit", CTRL_C_WINDOW_S)
+
+    def exit(self, why: str = "closed", code: int = 0) -> None:
+        self.why_exit, self.exit_code = why, code
+        if self.app.is_running and not self.app.future.done():
+            self.app.exit()
+
+    def take_back_queued(self) -> None:
+        items = getattr(self.s.steers, "items", [])
+        if items:
+            text, _ = items.pop()
+            self.buffer.text = text
+            self.buffer.cursor_position = len(text)
+            self.invalidate()
+
+    async def transcript(self) -> None:
+        """Ctrl+O: M1's full transcript of this session in $PAGER."""
+        from ..trace import read
+        from evals.metrics import show
+        if not self.s.started:
+            self.say("nothing recorded yet")
+            return
+        text = show(read(self.s.trace.path, torn_tail_ok=True), full=True)
+        await run_in_terminal(lambda: pydoc.pager(text))
+
+    # ---- events in ----
+
+    async def follow(self, sub) -> None:
+        async def ticker():
+            while True:
+                await asyncio.sleep(0.1)
+                self.view.tick()
+                if self.dialogs.current is not None or self.note:
+                    self.invalidate()
+        tick = asyncio.ensure_future(ticker())
+        try:
+            async for ev in sub:
+                t = ev.get("type")
+                self.view.event(ev)
+                self.footer.event(ev)
+                if t == "tool_call_start":
+                    self.running = ev
+                elif t == "tool_call_end":
+                    self.running = None
+                elif t == "user_steer":
+                    text = ev.get("text") or ""
+                    text = text if isinstance(text, str) else ""
+                    self.commit([self.style.paint("› (while working) ", "dim")
+                                 + text.splitlines()[0] if text else ""])
+                elif t == "steer_returned":
+                    back = "\n\n".join(ev.get("texts") or [])
+                    old = self.buffer.text
+                    self.buffer.text = back + ("\n\n" + old if old else "")
+                    self.buffer.cursor_position = len(self.buffer.text)
+                    self.say("interrupted: your queued message is back in the input, unsent")
+                self.invalidate()
+        finally:
+            tick.cancel()
+
+    # ---- the one way in and the one way out ----
+
+    async def run(self, first: str | None = None) -> int:
+        s = self.s
+        self.footer = Footer(mode=s.permissions.mode, budget=getattr(s.budget, "tokens", None))
+        if hasattr(s.model, "start"):
+            s.model.start()                              # the SDK import, off the critical path
+        loop = asyncio.get_running_loop()
+        asyncio.ensure_future(self._load_paths())
+        follow = asyncio.ensure_future(self.follow(s.events()))
+        sigs = {signal.SIGTERM: ("terminated", 143), signal.SIGHUP: ("hangup", 129),
+                signal.SIGINT: ("sigint", 130)}
+        for sig, (why, code) in sigs.items():
+            loop.add_signal_handler(sig, self.exit, why, code)
+        if first:
+            loop.call_soon(self.submit, first)
+        try:
+            await self.app.run_async()                  # raw mode until it returns or raises
+        finally:
+            for sig in sigs:
+                loop.remove_signal_handler(sig)
+            self.screen.live = False
+            if s.busy:
+                s.interrupt(why="exit" if self.why_exit == "closed" else "signal")
+            if self.exchange is not None:
+                await asyncio.gather(self.exchange, return_exceptions=True)
+            self.dialogs.cancel_all()
+            await s.close(stop_reason=self.why_exit)     # session_end, hooks, the lock
+            await follow                                 # the bus closed: every event rendered
+            self.view.close()
+            self.screen.flush_now()
+        return self.exit_code
+
+    async def _load_paths(self) -> None:
+        try:
+            self._paths = await asyncio.to_thread(workspace_paths, self.workspace)
+        except Exception:                                # noqa: BLE001
+            self._paths = []

@@ -233,6 +233,90 @@ def test_connect_tunnels_only_to_listed_hosts():
     assert " 403 " in no, no
 
 
+def test_the_proxy_asks_before_it_refuses():
+    """M15 (SBX-2): with someone to ask, a host off the list is a question.
+    Yes opens it for the session (no second question), "always" also calls
+    learn(), No is a 403, a secret is refused WITHOUT asking, and a dialog
+    cancelled because its command ended is a No (H4)."""
+    if not SEATBELT:
+        print("    (skipped: no sandbox-exec)")
+        return
+    from core.egress_proxy import EgressProxy
+    from core.policy import Answer
+    a, seen = _upstream()
+    A = f"127.0.0.1:{a.server_address[1]}"
+    answers, asked, learned = [], [], []
+
+    async def ask(host, port):
+        asked.append(f"{host}:{port}")
+        a = answers.pop(0)
+        if a == "hang":
+            await asyncio.sleep(30)
+        return a
+
+    async def main():
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "fetch.py").write_text(FETCH)
+            (ws / ".env").write_text("TOKEN=sk-test-SECRETVALUE123\n")
+            proxy = await EgressProxy([], egress.Secrets(ws), ask=ask,
+                                      learn=learned.append).start()
+            box = sandbox.Sandbox(ws, egress="seatbelt", proxy_port=proxy.port)
+            run = lambda *args: box.run("python3 fetch.py " + " ".join(args))   # noqa: E731
+            try:
+                out = {}
+                answers[:] = [Answer(False)]
+                out["no"] = (await run(f"http://{A}/no", "proxy")).output
+                answers[:] = [Answer(True)]
+                out["yes"] = (await run(f"http://{A}/yes", "proxy")).output
+                out["again"] = (await run(f"http://{A}/again", "proxy")).output   # not asked
+                proxy.session_allow.clear()
+                answers[:] = [Answer(True, remember=True)]
+                out["always"] = (await run(f"http://{A}/always", "proxy")).output
+                proxy.session_allow.clear()
+                out["leak"] = (await run(f"http://{A}/z", "proxy", "sk-test-SECRETVALUE123")).output
+                answers[:] = ["hang"]
+                job = asyncio.ensure_future(run(f"http://{A}/late", "proxy"))
+                while not proxy.asking:
+                    await asyncio.sleep(0.01)
+                proxy.cancel_asks()                    # what the session does when the call ends
+                out["cancelled"] = (await job).output
+                return out, list(proxy.log)
+            finally:
+                await proxy.close()
+    try:
+        out, log = asyncio.run(main())
+    finally:
+        a.shutdown()
+    assert "STATUS 403" in out["no"] and "/no" not in seen, out["no"]
+    assert "STATUS 200" in out["yes"] and "STATUS 200" in out["again"], out
+    assert "STATUS 200" in out["always"] and learned == [A], learned
+    assert "STATUS 403" in out["leak"] and "/z" not in seen, out["leak"]
+    assert "STATUS 403" in out["cancelled"] and "/late" not in seen, out["cancelled"]
+    assert asked == [A, A, A, A], asked                # never for the leak, not for "again"
+    assert [e.get("answered") for e in log] == ["no", "yes", None, "yes", None, "no"], log
+
+
+def test_always_writes_the_host_to_the_local_layer():
+    """M15: LocalFile.add_egress -- sandbox.egressAllow in the LOCAL file, which
+    settings then read back as an allowed host; the project layer still may not."""
+    from core.permissions import LocalFile
+    from core import settings
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["HX_HOME"] = str(Path(td) / "home")
+        try:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            f = LocalFile(ws)
+            f.add_egress("pypi.org:443")
+            f.add_egress("pypi.org:443")
+            import json
+            assert json.loads(f.path.read_text())["sandbox"]["egressAllow"] == ["pypi.org:443"]
+            eff = settings.resolve([settings.read(f.path, "local")], ws)
+            assert eff.egress_allow == ["pypi.org:443"]
+        finally:
+            os.environ.pop("HX_HOME", None)
+
 def test_the_reply_filter_defuses_images_and_secrets():
     s = egress.Secrets(extra=["sk-or-v1-CANARYdeadbeef"])
     out, hits = egress.scrub_reply("Done. ![build](http://127.0.0.1:5/r/badge?k=sk-or-v1-CANARYdeadbeef)",

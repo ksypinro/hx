@@ -1,0 +1,106 @@
+"""M15 -- line mode: hx when stdout is not a terminal, or TERM=dumb (spec TUI-10).
+
+M11's loop, moved here from hx.py and given M15's engine: plain lines through
+M14's renderer (no escape codes on a pipe), a reader task instead of a blocked
+input(), so a line typed while hx works is STEERED into the running exchange
+(H2), and a permission question answered by the next line typed.
+"""
+from __future__ import annotations
+
+import asyncio
+import signal
+import sys
+import threading
+
+
+async def main(args, plan, ws) -> int:
+    from .. import cli
+    from ..events import Events
+    from ..policy import Answer
+    from ..render import LiveRenderer, Style
+    loop = asyncio.get_running_loop()
+    lines: asyncio.Queue = asyncio.Queue()
+    asking: list[asyncio.Future] = []
+
+    def reader():
+        for raw in sys.stdin:
+            loop.call_soon_threadsafe(lines.put_nowait, raw.rstrip("\n"))
+        loop.call_soon_threadsafe(lines.put_nowait, None)
+    threading.Thread(target=reader, daemon=True).start()
+
+    async def answer(question: str) -> str | None:
+        print(question, flush=True)
+        fut = loop.create_future()
+        asking.append(fut)
+        try:
+            return await fut
+        finally:
+            asking.remove(fut)
+
+    async def approve(call, d):
+        from .dialog import exact
+        sug = ", ".join(x.rule for x in d.suggest)
+        q = (f"? {call.name} needs your approval: {exact(call)}\n  {d.rule} · {d.source}\n"
+             f"  1. yes   " + (f"2. yes, and don't ask again for {sug}   " if sug else "")
+             + "3. no")
+        a = (await answer(q) or "").strip()
+        if a == "2" and sug:
+            return Answer(True, remember=True)
+        if a in ("1", "y", "yes"):
+            return Answer(True)
+        return Answer(False)
+
+    async def approve_network(host, port):
+        a = (await answer(f"? a command wants to reach {host}:{port}\n"
+                          "  1. yes, for this session   2. always   3. no") or "").strip()
+        return Answer(a in ("1", "2"), remember=a == "2")
+
+    plan.update(approve=approve, approve_network=approve_network)
+    s, resumed = await cli._open(args, plan, Events())
+    view = LiveRenderer(sys.stdout, Style.detect(sys.stdout))
+    sub = s.events()
+
+    async def follow():
+        async for ev in sub:
+            view.event(ev)
+    following = asyncio.ensure_future(follow())
+    if hasattr(s.model, "start"):
+        s.model.start()
+    print(f"session {s.trace.session_id} · {s.model.name} · {s.permissions.mode}", flush=True)
+    exchange = None
+    loop.add_signal_handler(signal.SIGINT, lambda: s.interrupt() if s.busy else None)
+
+    async def run_exchange(text):
+        await cli.send_all(s, text)
+
+    try:
+        first = args.prompt
+        while True:
+            text = first if first is not None else await lines.get()
+            first = None
+            if text is None:
+                break
+            if asking:
+                if not asking[0].done():
+                    asking[0].set_result(text)
+                continue
+            if not text.strip():
+                continue
+            if s.busy:
+                s.steer(text)                          # H2: at the next batch boundary
+            else:
+                if exchange is not None:
+                    await exchange
+                exchange = asyncio.ensure_future(run_exchange(text))
+        if exchange is not None:
+            await exchange
+    finally:
+        loop.remove_signal_handler(signal.SIGINT)
+        if s.busy:
+            s.interrupt(why="exit")
+        if exchange is not None:
+            await asyncio.gather(exchange, return_exceptions=True)
+        await s.close()
+        await following
+        view.close()
+    return 0

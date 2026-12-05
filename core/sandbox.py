@@ -266,6 +266,11 @@ class Sandbox:
                            wall: int) -> Completed:
         env = safe_env(self.workspace) | {"TMPDIR": str(tmp)} | self.proxy_env()
         kw = dict(cwd=str(cwd or self.workspace), env=env,     # see SAFE_ENV_KEYS
+                  # M15: never hx's own stdin. A child in a new session has no
+                  # controlling terminal, so nothing stops it reading an
+                  # inherited tty fd: it would eat the person's keystrokes (and,
+                  # in print mode, stream-json's input lines).
+                  stdin=asyncio.subprocess.DEVNULL,
                   stdout=asyncio.subprocess.PIPE,
                   stderr=asyncio.subprocess.STDOUT,
                   start_new_session=True,                     # setsid -> a killable group
@@ -357,7 +362,7 @@ class Sandbox:
         workdir = "/ws" if rel in (".", "") else f"/ws/{rel}"      # M12: bash's cwd
         argv = ["docker", *self.docker_args(name, workdir), cmd]
         proc = await asyncio.create_subprocess_exec(
-            *argv, stdout=asyncio.subprocess.PIPE,
+            *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, start_new_session=True)
         try:
             pgid_docker = os.getpgid(proc.pid)

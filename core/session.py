@@ -64,6 +64,38 @@ INTERRUPTED_CALL = ("[interrupted: the user stopped this call before it finished
                     "Anything it changed may be half-done; check before relying on it.]")
 NOT_RUN = "[not run: the user interrupted before this call started.]"
 INTERRUPTED_REPLY = "[The user interrupted this request before you replied.]"
+# M15: how a message typed mid-exchange reaches the model. A constant too.
+STEER_HEAD = "[The user sent this while you were working:]"
+
+
+class Steers:
+    """M15 (SES-4). Messages typed while an exchange runs. They are DISPLAY
+    until take() hands them to Session._deliver_steers -- the one place a
+    steer enters the history, at the top of a round after the first, where I1
+    holds: every call of the batch before has its answer, and no request is in
+    flight (walkthrough section 10). Replay answers the same take() from the
+    trace (core/replay.RecordedSteers), so a steer lands where it landed (I6)."""
+
+    def __init__(self, session):
+        self.session = session
+        self.items: list[tuple[str, float]] = []      # (text, when queued)
+
+    def put(self, text: str) -> None:
+        self.items.append((text, time.monotonic()))
+        self.session.bus.display("steer_queued", n=len(self.items), text=text)
+
+    def take(self, turn: int) -> list[tuple[str, int]]:
+        out = [(t, round((time.monotonic() - q) * 1000)) for t, q in self.items]
+        self.items = []
+        return out
+
+    def give_back(self) -> list[str]:
+        """H4: an interrupt sends nothing. What was queued goes back."""
+        out = [t for t, _ in self.items]
+        self.items = []
+        if out:
+            self.session.bus.display("steer_returned", texts=out)
+        return out
 
 
 # ---------- M14: previews (walkthrough section 11) -------------------------------
@@ -227,6 +259,7 @@ class Session:
         self._why = "user"
         self._phase = _Phase()
         self._lock = None
+        self.steers = Steers(self)            # M15: messages for the running exchange
 
     # ---------- open: the setup phase of M10's run_session -------------------
 
@@ -247,8 +280,11 @@ class Session:
                    system_append: str = "", max_cost_usd: float | None = None,
                    profile: str | None = None, bus=None,
                    permissions=None, approve=None, add_dirs: tuple = (),
-                   stream: bool = False) -> "Session":
+                   stream: bool = False, approve_network=None) -> "Session":
         s = cls()
+        # M15 (SBX-2): who answers "may a command reach this host?". None:
+        # M9's headless refusal, exactly.
+        s.approve_network = approve_network
         # M14: preview replies as they are generated. A front end with someone
         # watching sets it (hx chat, --verbose, --include-partial-messages);
         # the Gym does not, so its numbers stay comparable.
@@ -352,11 +388,33 @@ class Session:
         self.trace = trace
         trace.bus = self.bus
 
+    def _can_ask_network(self) -> bool:
+        """M15: someone can be asked, and the proxy is reachable from the
+        sandbox -- seatbelt only (bubblewrap and Docker: M9's known gaps)."""
+        if getattr(self, "approve_network", None) is None or config.SANDBOX == "docker":
+            return False
+        try:
+            return egress.backend() == "seatbelt"
+        except Exception:                                  # noqa: BLE001
+            return False
+
+    def _learn_egress(self, key: str) -> None:
+        from .output import tilde
+        from .permissions import LocalFile
+        f = LocalFile(Path(self.workspace))
+        f.add_egress(key)
+        host, _, port = key.rpartition(":")
+        self.trace.emit("egress_learned", host=host, port=int(port), file=tilde(f.path))
+
     async def _build_sandbox(self) -> None:
         # M9: an allowlist means a proxy, the sandbox's one route out (§10).
-        if self.egress_allow:
+        # M15: so does someone to ask -- an empty list then asks, host by host.
+        ask = self._can_ask_network()
+        if self.egress_allow or ask:
             self.proxy = await EgressProxy(self.egress_allow, egress.Secrets(self.workspace),
-                                           self.trace).start()
+                                           self.trace,
+                                           ask=self.approve_network if ask else None,
+                                           learn=self._learn_egress).start()
         # M9: the protect_paths prefixes are read-only to PROGRAMS too --
         # one list for both layers (core/egress.protected_from).
         self.box = sandbox.Sandbox(self.workspace, backend=config.SANDBOX,
@@ -451,7 +509,7 @@ class Session:
         """Every recorded event as it is written, plus display-only events."""
         return self.bus.subscribe()
 
-    async def send(self, text: str) -> ExchangeResult:
+    async def send(self, text: str, attached: list | None = None) -> ExchangeResult:
         if self._running is not None:
             raise SessionBusy("an exchange is running: interrupt() it or wait")
         if self.closed:
@@ -461,7 +519,9 @@ class Session:
         n = self.exchange
         self.trace.emit("exchange_start", exchange=n,
                         # exchange 1's text is session_start.task already
-                        text=text if n > 1 else None)
+                        text=text if n > 1 else None,
+                        # M15: what !cmd and @path attached; the text has them already
+                        **({"attached": attached} if attached else {}))
         if n == 1:
             self.history = [UserStep(text)]                 # the opening: protected (M5)
         else:
@@ -475,6 +535,34 @@ class Session:
         finally:
             self._running = None
             self._phase = _Phase()
+
+    def steer(self, text: str) -> None:
+        """M15. A message for the RUNNING exchange: it enters at the next batch
+        boundary (H2). If the exchange ends first, take_queued() returns it, and
+        the front end sends it as the next exchange."""
+        if self._running is None:
+            raise RuntimeError("no exchange is running: send() it")
+        if text.strip():
+            self.steers.put(text)
+
+    @property
+    def queued(self) -> list[str]:
+        return [t for t, _ in getattr(self.steers, "items", ())]
+
+    def take_queued(self) -> list[str]:
+        out = self.queued
+        if hasattr(self.steers, "items"):
+            self.steers.items = []
+        return out
+
+    def _deliver_steers(self, x: "_Exchange", turn: int) -> None:
+        for text, waited in self.steers.take(turn):
+            self.trace.emit("user_steer", exchange=x.n, turn=turn, text=text,
+                            queued_ms=waited)      # a fact about the run, like latency_ms
+            msg = f"{STEER_HEAD}\n{text}"
+            self.history.append(UserStep(msg))
+            self.appended.append(msg)              # M5's projection counts it
+            self.requests.observe(x.n, text)       # survives compaction verbatim (M11)
 
     def interrupt(self, why: str = "user") -> None:
         if self._running is None or self._interrupt:
@@ -559,6 +647,13 @@ class Session:
                     self.turn -= 1                     # this round never happened
                     x.rounds -= 1
                     break
+                if x.rounds > 1:
+                    # M15 (H2). The previous round's batch is complete: every call
+                    # has its answer (I1) and no request is in flight -- the one
+                    # point in the loop where the conversation is whole. After the
+                    # cost check (a round that will not happen takes no message),
+                    # before compaction (which must see it).
+                    self._deliver_steers(x, turn)
                 system_text = self.session_system
                 if (self.wrap_up and x.rounds == self.max_turns and x.rounds > 1):
                     # M7: a subagent's last allowed round. Ask for the answer
@@ -790,7 +885,11 @@ class Session:
                             f"{call.raw_args[:200]}"),
                     ok=False, error_kind="bad_args")
             else:
-                result = await self.tool_runner(call, self.workspace)
+                try:
+                    result = await self.tool_runner(call, self.workspace)
+                finally:
+                    if self.proxy is not None:
+                        self.proxy.cancel_asks()   # M15: no dialog outlives its command
             self._phase = _Phase()
             # M8: shown as the trace will hold it.
             result = replace(result, output=trace.as_recorded(result.output))
@@ -868,6 +967,7 @@ class Session:
                         # never the text: the history keeps M11's placeholder.
                         **({"shown_chars": shown} if shown else {}))
         x.stop_reason = "interrupted"
+        self.steers.give_back()                  # M15 (H4): nothing sent on anyone's behalf
         return self._end_exchange(x)
 
     # ---------- the end of an exchange, and of a session -----------------------
@@ -950,7 +1050,8 @@ class Session:
 
     @classmethod
     async def resume(cls, path, model, *, workspace, bus=None, permissions=None,
-                     approve=None, add_dirs: tuple = (), stream: bool = False) -> "Session":
+                     approve=None, add_dirs: tuple = (), stream: bool = False,
+                     approve_network=None) -> "Session":
         """Replay the trace into a fresh Session, repair an unfinished exchange,
         then go live on the same file. Refuses what it cannot replay."""
         from .replay import compare, rebuild, unfinished_exchange
@@ -984,6 +1085,7 @@ class Session:
         s.permissions.workspace = Path(workspace).resolve()
         s.approve, s.add_dirs = approve, tuple(add_dirs)
         s.stream = stream
+        s.approve_network = approve_network
         await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
         return s
 
@@ -1014,6 +1116,7 @@ class Session:
             self.taint_state = taint.Taint.for_session(workspace)
             self.taint_state.sources.extend(taint.sources_of(replayed.calls))
         self.tool_runner = self._runner_stack()
+        self.steers = Steers(self)                 # M15: replay's RecordedSteers, swapped out
         self.closed = False
         self.bus.reopen()
         for ev in replayed.unfinished or ():       # section 19: a crash, found late
