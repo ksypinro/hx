@@ -559,6 +559,19 @@ State only what the transcript shows. If a check was not run, say so."""
 HEADINGS = ("## State", "## Facts", "## Failed approaches", "## Next step")
 
 
+def summary_ask(keep: int, focus: str = "", instructions: str = "") -> str:
+    """M16 (CTX-5): M5's text, byte for byte, plus the person's two inputs when
+    present -- the project's '## Compact instructions' (HX.md) and /compact's
+    focus. Without them every automatic compaction asks exactly what it asked."""
+    ask = SUMMARY_ASK.format(keep=keep)
+    if instructions:
+        ask += f"\n\nThe project's compact instructions (HX.md):\n{instructions}"
+    if focus:
+        ask += ("\n\nThe user asked for this compaction and wants you to keep, "
+                f"above all: {focus}")
+    return ask
+
+
 @dataclass(frozen=True)
 class Summary:
     text: str
@@ -590,9 +603,10 @@ class Summarizer:
     def __init__(self, model):
         self.model = model
 
-    async def __call__(self, system, history, tools, cache, *, keep: int) -> Summary:
+    async def __call__(self, system, history, tools, cache, *, keep: int,
+                       focus: str = "", instructions: str = "") -> Summary:
         from .model import ModelError          # lazy: keep this module SDK-free
-        ask = UserStep(SUMMARY_ASK.format(keep=keep))
+        ask = UserStep(summary_ask(keep, focus, instructions))
         try:
             # A CONTINUATION: same system, same tools, same history, plus one
             # message. It reads the conversation from cache (measured 3.2x
@@ -687,7 +701,10 @@ class NothingToCompact(Exception):
     ceiling check instead."""
 
 
-def plan_cut(history, view, budget: Budget, tools) -> tuple[int, int]:
+MANUAL_KEEP = 1   # M16: /compact folds everything but the newest turn -- the person asked now
+
+
+def plan_cut(history, view, budget: Budget, tools, keep_max: int = 6) -> tuple[int, int]:
     """(fixed head size, cut index). The head -- system, tool schemas, the
     opening -- is never cut, so the room for kept turns is what the low-water
     mark leaves after it and a reserve for the block."""
@@ -695,12 +712,13 @@ def plan_cut(history, view, budget: Budget, tools) -> tuple[int, int]:
     # An unbounded budget compacts only on the emergency path, where the
     # provider has already refused: keep the newest turn and nothing else.
     low = budget.low_water if budget.tokens else 0
-    return fixed, choose_cut(history, room=low - fixed - BLOCK_RESERVE)
+    return fixed, choose_cut(history, room=low - fixed - BLOCK_RESERVE, keep_max=keep_max)
 
 
 async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
                   ledger: Ledger, facts: Facts, summarize, tools, n: int,
-                  force_eviction: bool = False, extra: str = "", requests: str = ""):
+                  force_eviction: bool = False, extra: str = "", requests: str = "",
+                  focus: str = "", instructions: str = ""):
     """One compaction. Returns (new_history, event_fields). Never raises for
     a model-shaped reason: a failed summary falls back to the eviction digest.
 
@@ -710,7 +728,8 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
     continuation and reads nothing from cache.
     """
     opening = history[0]                              # protected: never rewritten
-    fixed, cut = plan_cut(history, view, budget, tools)
+    fixed, cut = plan_cut(history, view, budget, tools,
+                          keep_max=MANUAL_KEEP if trigger == "manual" else 6)
     dropped, kept = history[1:cut], history[cut:]      # dropped may hold an old block
     if not any(isinstance(s, AssistantStep) for s in dropped):
         raise NothingToCompact(f"turn {turn}: the newest turn alone exceeds the room")
@@ -721,8 +740,11 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
         # so a continuation summary would be the same oversized request.
         s = Summary("", ok=False, reason="emergency")
     else:
+        kw = {}
+        if focus or instructions:              # M16: only when present (replay doubles too)
+            kw = {"focus": focus, "instructions": instructions}
         s = await summarize(view.system, list(view.history), tools, view.plan,
-                            keep=spans_kept)
+                            keep=spans_kept, **kw)
     body = s.text if s.ok else evicted_digest(dropped)
 
     folded = turn_index(history[:cut])                 # turns now inside the block
@@ -752,4 +774,8 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
         "summary_cached_tokens": s.usage.cached_tokens,
         "summary_cost_usd": s.usage.cost_usd,
     }
+    if focus:
+        event["focus"] = focus                            # M16: /compact's focus
+    if instructions:
+        event["instructions_sha"] = digest(instructions)  # M16: HX.md's compact instructions
     return new, event

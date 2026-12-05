@@ -1,0 +1,17 @@
+{
+ "schema": 1,
+ "about": "M16 (spec MOD-3, MOD-6): per model -- context window, max output, tool calling, prices. Every value carries its source; null means UNKNOWN, never a default. Refreshed by hand (evals/refresh_models.py, evals/fit_prices.py) and read at run time from this file only.",
+ "models": {
+  "deepseek/deepseek-v4-flash": {
+   "aliases": ["~deepseek/deepseek-flash-latest", "deepseek/deepseek-v4.1-flash"],
+   "window": null,
+   "max_output": null,
+   "tools": true,
+   "price": {"input": 0.0365, "cached_input": 0.010, "cache_write": null, "output": 0.50,
+             "per": 1000000, "currency": "USD",
+             "source": "fitted to 12,462 OpenRouter-reported costs, one upstream (Wafer); 97.9% of responses within 1%, corpus total within 0.06% (evals/fit_prices.py)",
+             "as_of": "2026-12-05"},
+   "source": "observed in hx's recorded corpus; window unknown, so the configured budget alone applies"
+  }
+ }
+}

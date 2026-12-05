@@ -42,6 +42,7 @@ class Collector:
         self.cost = 0.0
         self.priced = self.unpriced = 0
         self.exchanges = 0
+        self.sources: dict[str, int] = {}     # M16: reported | table | unknown
         self._call: dict | None = None
 
     def observe(self, ev: dict) -> None:
@@ -67,11 +68,15 @@ class Collector:
             u["output_tokens"] += ev.get("output_tokens") or 0
             u["cache_read_tokens"] += ev.get("cached_tokens") or 0
             u["cache_write_tokens"] += ev.get("cache_write_tokens") or 0
-            if ev.get("cost_usd") is None:
+            # M16 (K5): reported, else the table's estimate, else unknown.
+            cost = ev.get("cost_usd") if ev.get("cost_usd") is not None else ev.get("est_cost_usd")
+            src = ev.get("cost_source") or ("reported" if ev.get("cost_usd") is not None else "unknown")
+            self.sources[src] = self.sources.get(src, 0) + 1
+            if cost is None:
                 self.unpriced += 1
             else:
                 self.priced += 1
-                self.cost += ev["cost_usd"]
+                self.cost += cost
         elif t == "compaction" and ev.get("summary_cost_usd"):
             self.cost += ev["summary_cost_usd"]
         elif t == "exchange_end":
@@ -101,6 +106,7 @@ def result(*, session_id: str, stop_reason: str, reply: str, c: Collector,
             # sums these without double-counting.
             "total_cost_usd": round(c.cost, 6) if c.priced else None,
             "cost_known": c.unpriced == 0 and c.priced > 0,
+            "cost_sources": {k: c.sources.get(k, 0) for k in ("reported", "table", "unknown")},
             "permission_denials": list(c.denials),
             "trace": tilde(trace_path)}
 
@@ -109,6 +115,16 @@ class Writer:
     """text: replies to stdout. With --verbose, M14's live renderer on STDERR --
     styled when stderr is a terminal, plain lines when it is not. Stdout never
     shows a draft (rule S7): the contract channel is unchanged by watching."""
+
+    command_text = ""
+
+    def command(self, r) -> None:
+        """M16: a command's answer. text: its text on stdout; json: kept for the
+        result's `result`; stream-json: one command_result line."""
+        self.command_text = r.text
+        if type(self).__name__ == "Writer":
+            self.out.write(r.text + "\n")
+            self.out.flush()
 
     def __init__(self, out=None, err=None, verbose: bool = False, partials: bool = False):
         self.out, self.err, self.verbose = out or sys.stdout, err or sys.stderr, verbose
@@ -183,6 +199,10 @@ class StreamWriter(Writer):
 
     def finish(self, res: dict) -> None:
         self._line(res)
+
+    def command(self, r) -> None:
+        self.command_text = r.text
+        self._line(r.to_json())
 
     def line(self, obj: dict) -> None:
         self._line(obj)

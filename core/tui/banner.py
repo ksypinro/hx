@@ -41,12 +41,19 @@ def lines(s, *, provider: str, version: str, resumed: str | None = None) -> list
     if e.ignored:
         detail += f" · {len(e.ignored)} key(s) dropped by the cap"
     out.append(f"trust    {trust}" + (f" · {detail}" if detail else ""))
-    try:
-        found = memory.discover(Path(s.workspace))
-    except Exception:                                    # noqa: BLE001
-        found = []
-    mem = " · ".join(f"{tilde(p)} {p.stat().st_size} B" for p in found if p.exists())
+    # M16: what the session actually loaded (the hierarchy), and the snapshot.
+    mem = " · ".join(f"{m['path']} {m['chars']} chars" for m in getattr(s, "memory_files", ()))
     out.append(f"memory   {mem or 'none'}")
+    g = getattr(s, "git", None)
+    if g is not None:
+        changed = len(g.status) + g.more
+        last = g.log[0].split(" ", 1)[1] if g.log and " " in g.log[0] else ""
+        out.append(f"git      {g.branch} · {changed} changed" + (f' · last: "{last[:60]}"' if last else ""))
+    from .. import models
+    info = models.lookup(s.model.name)
+    if info.tools is None:
+        out.append(f"note     {s.model.name} is not in core/models.json: window and tool "
+                   "calling not verified, cost unknown unless the provider reports it")
     out.append(f"mode     {s.permissions.mode} · Shift+Tab to change · /help for keys")
     if config.SANDBOX == "host" and eg == "off":
         out.append("⚠ sandbox host with HX_EGRESS=off: commands run unconfined, "

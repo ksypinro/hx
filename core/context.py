@@ -50,10 +50,21 @@ class Env:
         return cls(**d) if d else None
 
 
+# M16 (walkthrough section 09). Recorded in session_start as context_layout;
+# replay passes the recorded one, and a trace without it is layout 1.
+#   v1 (M4-M15)  memory is a system layer with its own cache breakpoint
+#   v2 (M16)     memory and the git snapshot are part of the OPENING message,
+#                so the system prompt and tools are byte-identical across every
+#                project and a provider's cache can share them (K7)
+LAYOUT = 2
+
+
 @dataclass(frozen=True)
 class ContextConfig:
     system: str
     memory: str = ""
+    git: str = ""            # M16: the rendered snapshot block, or ""
+    layout: int = 1          # callers that say nothing get M4-M15's layout
 
 
 @dataclass(frozen=True)
@@ -87,13 +98,21 @@ def render_env(env: Env) -> str:
 def assemble(state: dict, env: Env | None, cfg: ContextConfig) -> Assembled:
     """env=None means "no environment block" -- which is how a pre-M4
     recording is replayed faithfully: it never had one."""
+    # The memory LAYER stays in v2, empty: a session without memory then has
+    # the same layers, wire bytes and prefix_sha in both layouts -- every Gym
+    # session and every recorded trace is one of those.
+    in_system = cfg.layout < 2 and bool(cfg.memory)
     layers = (
         CacheLayer("system", cfg.system, breakpoint=True),
         CacheLayer("memory",
-                   f"Project memory (HX.md):\n{cfg.memory}" if cfg.memory else "",
-                   breakpoint=bool(cfg.memory)),
+                   f"Project memory (HX.md):\n{cfg.memory}" if in_system else "",
+                   breakpoint=in_system),
     )
     first, rest = state["history"][0], state["history"][1:]
-    opening = (UserStep(f"{render_env(env)}\n\n{first.text}")
-               if env is not None else first)
+    parts = [render_env(env)] if env is not None else []
+    if cfg.layout >= 2 and cfg.git:
+        parts.append(cfg.git)
+    if cfg.layout >= 2 and cfg.memory:
+        parts.append(f"<project-memory>\n{cfg.memory}\n</project-memory>")
+    opening = UserStep("\n\n".join([*parts, first.text])) if parts else first
     return Assembled(layers=layers, history=(opening, *rest))

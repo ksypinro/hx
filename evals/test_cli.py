@@ -334,9 +334,10 @@ def test_max_budget_stops_at_a_round():
 
 
 def test_budget_needs_reported_cost():
+    """M16: reported cost, OR a price in core/models.json; with neither, refused."""
     r = Bed().run("-p", "hi", "--provider", "openai", "--max-budget-usd", "1")
     assert r.code == 2 and r.stdout == "", (r.code, r.stdout)
-    assert "M16" in r.stderr, r.stderr
+    assert "needs a known cost" in r.stderr, r.stderr
 
 
 # ---------- sessions and profiles ----------------------------------------------------
@@ -810,6 +811,8 @@ def test_every_run_matches_the_schema():
             validate(obj, RESULT)
         elif obj["type"] == "permission_request":                # M13: not a trace event
             validate(obj, STREAM["$defs"]["permission_request"])
+        elif obj["type"] == "command_result":                    # M16: not a trace event
+            validate(obj, STREAM["$defs"]["command_result"])
         elif obj.get("display"):                                  # M14: previews
             key = "steer" if obj["type"].startswith("steer_") else "partial"   # M15
             validate(obj, STREAM["$defs"][key])

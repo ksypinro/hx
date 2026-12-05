@@ -60,6 +60,20 @@
     "discarded_chars": {"type": "integer"}
    }
   },
+  "command_result": {
+   "type": "object",
+   "description": "M16: the answer to a user line that starts with / and names a command (core/commands.py). Not a trace event: no seq. Instruments (/context, /cost, /status, /help, /memory, /diff, /permissions) answer at once, even mid-exchange; controls (/compact, /model) after the exchange, and their effect is recorded (compaction trigger manual, model_switch). Session commands (/clear, /resume) are refused here with ok false: in print mode a process is one session.",
+   "additionalProperties": true,
+   "required": ["type", "name", "ok", "text", "data"],
+   "properties": {
+    "type": {"type": "string", "enum": ["command_result"]},
+    "name": {"type": "string"},
+    "ok": {"type": "boolean"},
+    "text": {"type": "string"},
+    "data": {"type": "object"},
+    "then": {"type": "string"}
+   }
+  },
   "steer": {
    "type": "object",
    "description": "M15: a display-only acknowledgement of the client's own input, written WITHOUT --include-partial-messages: steer_queued when a {type: user, steer: true} line was queued for the running exchange, steer_returned when an interrupt gave queued messages back unsent. Not a trace event: no seq. A delivered steer is the recorded user_steer event.",

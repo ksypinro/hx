@@ -95,6 +95,8 @@ KINDS: dict[str, Kind] = {
     # display-only (M15): the queue's state, acknowledging the person's input
     "steer_queued": Kind(False, ("n", "text"), "M15"),
     "steer_returned": Kind(False, ("texts",), "M15"),
+    # M16: a /model switch, recorded where it acted (walkthrough section 15)
+    "model_switch": Kind(True, ("old", "new", "after_exchange", "budget"), "M16"),
 }
 
 

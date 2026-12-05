@@ -163,6 +163,28 @@ def compare_steers(recorded: list[dict], replayed: list[dict]) -> list[Divergenc
     return [Divergence(turn, "steer", str(a), str(b))]
 
 
+class RecordedControls:
+    """M16 (K3). Controls the person applied between exchanges -- a manual
+    /compact, a /model switch -- each recorded with the exchange it followed.
+    The rebuild driver applies them before the next exchange, through the
+    session's own code: compact_now() (the recorded summariser answers it) and
+    the recorded budget of a switch."""
+
+    def __init__(self, session: Recording):
+        self.after: dict[int, list[dict]] = {}
+        for e in session.events:
+            if (e["type"] == "compaction" and e.get("trigger") == "manual") \
+                    or e["type"] == "model_switch":
+                self.after.setdefault(e.get("after_exchange", 0), []).append(e)
+
+    async def apply(self, s, after_exchange: int) -> None:
+        for e in self.after.pop(after_exchange, []):
+            if e["type"] == "model_switch":
+                s.apply_recorded_switch(e)
+            else:
+                await s.compact_now(e.get("focus") or "")
+
+
 class RecordedModel:
     """A ModelClient whose answers come out of a trace.
 
@@ -235,7 +257,7 @@ class RecordedSummarizer:
         self.max_response = max((e["turn"] for e in session.of("model_response")),
                                 default=0)
 
-    async def __call__(self, system, history, tools, cache, *, keep: int) -> Summary:
+    async def __call__(self, system, history, tools, cache, *, keep: int, **_m16) -> Summary:
         turn = turn_index(history) + 1
         self.oracle.check(turn, "compaction")
         e = self.by_turn.get(turn)
@@ -528,6 +550,12 @@ def recorded_config(rec: Recording) -> dict:
         # M12: what a front end configured -- all part of the prefix or of a
         # decision, so all handed back.
         system_append=start.get("system_append") or "",
+        # M16: the recorded layout (a trace without one is layout 1), the
+        # recorded snapshot, and whether its costs were table-priced.
+        context_layout=start.get("context_layout", 1),
+        git=start.get("git") or False,
+        table_pricing=bool(start.get("table_pricing", False)),
+        memory_files=tuple(start.get("memory_files") or ()),
         max_cost_usd=start.get("max_cost_usd"),
         profile=start.get("profile"),
         extensions=extensions, **agent_kw)
@@ -555,10 +583,12 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
     crashed = crash_ok and unfinished_exchange(rec)
     oracle.crash_ok = crashed
     t0 = time.perf_counter()
+    controls = RecordedControls(rec)
     for n, text in script:
         oracle.exchange = n
         mark = len(sink.events)
         try:
+            await controls.apply(s, n - 1)              # M16: /compact, /model, where they acted
             out.results.append(await s.send(text))
         except OverranRecording as exc:
             out.overran = exc
