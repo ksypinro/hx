@@ -1,0 +1,81 @@
+{
+ "dialect": "openai",
+ "source": "hand-built from the OpenAI chat-completions streaming reference",
+ "chunks": [
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "role": "assistant",
+      "content": ""
+     }
+    }
+   ],
+   "model": "gpt-x",
+   "id": "c1"
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": "Hello"
+     }
+    }
+   ]
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": ", "
+     }
+    }
+   ]
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": "world."
+     }
+    }
+   ]
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {},
+     "finish_reason": "stop"
+    }
+   ]
+  },
+  {
+   "choices": [],
+   "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 3
+   }
+  }
+ ],
+ "expect": {
+  "text": "Hello, world.",
+  "calls": [],
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 12,
+   "output_tokens": 3,
+   "cached_tokens": 0,
+   "cache_write_tokens": 0,
+   "cost_usd": null
+  },
+  "meta": {
+   "served_by": null,
+   "resolved_model": "gpt-x"
+  }
+ }
+}

@@ -30,7 +30,8 @@ TIMEOUT_S = 60
 # repositories run test suites and builds that take minutes.
 BASH_TIMEOUT_DEFAULT, BASH_TIMEOUT_MAX = 120, 600
 CWD_MARK = "__hx_cwd__"
-MAX_OUTPUT = components.param("MAX_OUTPUT")      # M10: params.json, bounded
+MAX_OUTPUT = components.param("MAX_OUTPUT")
+DIFF_LINES = 400                     # M14: stored; the renderer shows far fewer      # M10: params.json, bounded
 DEFAULT_LIMIT = components.param("DEFAULT_LIMIT")
 MAX_LINE = 500          # a minified bundle must not eat the whole window
 MAX_HITS = components.param("MAX_HITS")
@@ -56,6 +57,21 @@ def _truncate(text: str) -> str:
     return (f"{text[:half]}\n\n... [{dropped} {TRUNCATION_MARK}] ...\n\n"
             f"{text[-half:]}")
 
+
+
+def unified(rel: str, before: str | None, after: str) -> tuple[str, int, int]:
+    """M14: (diff, added, removed). `before` None: a new file."""
+    import difflib
+    a = (before or "").splitlines(keepends=True)
+    b = after.splitlines(keepends=True)
+    lines = [x if x.endswith("\n") else x + "\n" for x in difflib.unified_diff(
+        a, b, fromfile=f"a/{rel}" if before is not None else "/dev/null",
+        tofile=f"b/{rel}", n=2)]
+    added = sum(1 for x in lines if x.startswith("+") and not x.startswith("+++"))
+    removed = sum(1 for x in lines if x.startswith("-") and not x.startswith("---"))
+    if len(lines) > DIFF_LINES:
+        lines = lines[:DIFF_LINES] + [f"... {len(lines) - DIFF_LINES} more diff lines\n"]
+    return "".join(lines), added, removed
 
 class ToolLayer:
     def __init__(self, root: Path, errors: str = "enriched",
@@ -330,24 +346,27 @@ class ToolLayer:
 
         before = text[:text.index(old_text)]
         line = before.count("\n") + 1
+        diff, added, removed = unified(self._rel(p), text, updated)
         return ToolResult(
             output=(f"Edited {self._rel(p)}: {n if replace_all else 1} "
                     f"replacement(s), first at line {line}."),
-            changed=True)
+            changed=True, diff=diff, diff_stat=(added, removed))
 
     async def write_file(self, path: str, content: str) -> ToolResult:
         p, bad = self._resolve(path, write=True)
         if bad:
             return bad
         existed = p.exists()
+        before = p.read_text(encoding="utf-8", errors="replace") if existed else None
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         self.read_at[p] = _sha(content)
         n = len(content.splitlines())
+        diff, added, removed = unified(self._rel(p), before, content)
         return ToolResult(
             output=f"{'Overwrote' if existed else 'Created'} {self._rel(p)} "
                    f"({n} lines).",
-            changed=True)
+            changed=True, diff=diff, diff_stat=(added, removed))
 
     async def grep(self, pattern: str, path: str = ".", glob: str = "*",
                    ignore_case: bool = False) -> ToolResult:

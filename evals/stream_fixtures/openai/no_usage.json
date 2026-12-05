@@ -1,0 +1,41 @@
+{
+ "dialect": "openai",
+ "source": "hand-built from the OpenAI chat-completions streaming reference -- a stream sent WITHOUT stream_options.include_usage",
+ "chunks": [
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": "ok"
+     }
+    }
+   ]
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {},
+     "finish_reason": "stop"
+    }
+   ]
+  }
+ ],
+ "expect": {
+  "text": "ok",
+  "calls": [],
+  "finish_reason": "stop",
+  "usage": {
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "cached_tokens": 0,
+   "cache_write_tokens": 0,
+   "cost_usd": null
+  },
+  "meta": {
+   "served_by": null,
+   "resolved_model": null
+  }
+ }
+}

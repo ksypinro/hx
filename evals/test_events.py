@@ -122,7 +122,8 @@ def test_render_golden():
         GOLDEN.write_text(got)
     want = GOLDEN.read_text()
     assert got == want, "rendering changed; inspect, then rerun with --record if deliberate"
-    assert "> read_file" in got or "> list_dir" in got
+    # M14's tool lines (core/render/tools.py): a mark, the tool, its key argument
+    assert "✓ read_file  calc.py" in got and "✗ bash  rm test_calc.py" in got
 
 
 if __name__ == "__main__":

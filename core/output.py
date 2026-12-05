@@ -106,30 +106,39 @@ def result(*, session_id: str, stop_reason: str, reply: str, c: Collector,
 
 
 class Writer:
-    """text: replies to stdout; with --verbose, M11's plain renderer to stderr."""
+    """text: replies to stdout. With --verbose, M14's live renderer on STDERR --
+    styled when stderr is a terminal, plain lines when it is not. Stdout never
+    shows a draft (rule S7): the contract channel is unchanged by watching."""
 
-    def __init__(self, out=None, err=None, verbose: bool = False):
+    def __init__(self, out=None, err=None, verbose: bool = False, partials: bool = False):
         self.out, self.err, self.verbose = out or sys.stdout, err or sys.stderr, verbose
+        self.partials = partials
+        self.view = None
+        self.session = None
 
     def start(self, init: dict) -> None:
+        self.session = init.get("session_id")
         if self.verbose:
+            from .render import LiveRenderer, Style
             self.err.write(f"hx: session {init['session_id']} · {init['model']}"
                            f"{' (resumed)' if init['resumed'] else ''}\n")
+            self.view = LiveRenderer(self.err, Style.detect(self.err), spinner=False)
 
     def event(self, ev: dict) -> None:
-        if self.verbose:
-            from .render import line
-            text = line(ev)
-            if text is not None:
-                self.err.write(text + "\n")
-                self.err.flush()
+        if self.view is not None:
+            self.view.event(ev)
 
     def exchange(self, reply: str) -> None:
         self.out.write(reply.rstrip("\n") + "\n")
         self.out.flush()
 
+    def close_view(self) -> None:
+        if self.view is not None:
+            self.view.close()
+            self.view = None
+
     def finish(self, res: dict) -> None:
-        pass
+        self.close_view()
 
     def line(self, obj: dict) -> None:
         """M13: a protocol line the caller must answer (permission_request).
@@ -142,6 +151,7 @@ class JsonWriter(Writer):
         pass
 
     def finish(self, res: dict) -> None:
+        self.close_view()
         self.out.write(json.dumps(res, ensure_ascii=False, default=str) + "\n")
         self.out.flush()
 
@@ -151,9 +161,16 @@ class StreamWriter(Writer):
     never sees half an object."""
 
     def start(self, init: dict) -> None:
+        self.session = init.get("session_id")
         self._line({"type": "init", "schema": STREAM_SCHEMA, **init})
 
     def event(self, ev: dict) -> None:
+        if ev.get("display"):
+            # M14: previews only when asked for (--include-partial-messages),
+            # with the session id the trace's envelope would have carried.
+            if self.partials:
+                self._line({**ev, "session": self.session})
+            return
         self._line(ev)
 
     def exchange(self, reply: str) -> None:
@@ -170,6 +187,6 @@ class StreamWriter(Writer):
         self.out.flush()
 
 
-def writer(fmt: str, verbose: bool = False) -> Writer:
+def writer(fmt: str, verbose: bool = False, partials: bool = False) -> Writer:
     return {"text": Writer, "json": JsonWriter, "stream-json": StreamWriter}[fmt](
-        verbose=verbose)
+        verbose=verbose, partials=partials)

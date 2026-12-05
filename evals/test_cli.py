@@ -135,7 +135,7 @@ def test_exit_codes():
     for args, says_ in ((["-p", "hi", "--frobnicate"], "unrecognized"),
                         (["-p", "hi", "--allowedTools", "bash(npm test"], "Tool(spec)"),
                         (["-p", "hi", "--fork-session"], "M17"),
-                        (["-p", "hi", "--include-partial-messages"], "M14"),
+                        (["-p", "hi", "--include-partial-messages"], "stream-json"),
                         (["-p"], "no prompt")):
         u = Bed().run(*args)
         assert u.code == 2 and u.stdout == "", (args, u.code, u.stdout)
@@ -723,6 +723,82 @@ def test_hostile_repository():
     assert pl["trust"] == "changed" and not pl["rules"]["allow"]
 
 
+# ---------- M14: streaming and the renderer (walkthrough sections 11, 18-20) -------------
+
+STREAMED = {"first_ms": 300, "every_ms": 10, "size": 4}
+
+
+def test_partial_messages_stream_in_order_and_add_up():
+    bed = Bed(files={"a.txt": "one\n"},
+              script=[{"text": "Reading the file now.", "stream": STREAMED,
+                       "calls": [read_file("a.txt")]},
+                      {"text": "It says one.", "stream": STREAMED}])
+    r = bed.run("-p", "read it", "--output-format", "stream-json", "--include-partial-messages")
+    assert r.code == 0, r.stderr
+    assert (r.lines[0]["streaming"], r.lines[0]["partial_messages"]) == (True, True)
+    answered = set()
+    for o in r.lines:
+        if o["type"] == "model_response":
+            answered.add(o["turn"])
+        if o.get("display"):
+            assert o["turn"] not in answered, "a preview after its record (S6)"
+            assert o["session"] == r.result["session_id"]
+    for turn, resp in ((o["turn"], o) for o in r.of("model_response")):
+        text = "".join(o["text"] for o in r.of("assistant_delta") if o["turn"] == turn)
+        assert text == resp["text"], (text, resp["text"])
+    assert r.of("tool_progress")[-1]["chars"] == len('{"path": "a.txt"}')
+    assert not [e for e in read(r.trace).events if KINDS[e["type"]].recorded is False]
+    plain = bed.run("-p", "read it", "--output-format", "stream-json")
+    assert not [o for o in plain.lines if o.get("display")]
+    assert plain.lines[0]["streaming"] is False
+    assert read(plain.trace).of("model_response")[0].get("ttft_ms") is None
+
+
+def test_time_to_first_visible_token():
+    """TUI-2: TTFV <= TTFT + 100 ms. The scripted model's first delta comes 300 ms
+    into the call; context_assembled is published just before the call starts."""
+    worst = 0.0
+    for _ in range(3):
+        bed = Bed(script=[{"text": "Streaming works. " * 20, "stream": STREAMED}])
+        p = bed.start("-p", "hi", "--output-format", "stream-json", "--include-partial-messages")
+        p.wait_for(lambda o: o.get("type") == "context_assembled")
+        t0 = time.monotonic()
+        p.wait_for(lambda o: o.get("type") == "assistant_delta")
+        worst = max(worst, (time.monotonic() - t0) * 1000)
+        run = p.finish()
+        ttft = read(run.trace).of("model_response")[0]["ttft_ms"]
+        assert 295 <= ttft <= 400, ttft
+    assert worst <= 300 + 100, worst
+    test_time_to_first_visible_token.measured = round(worst)
+
+
+def test_verbose_streams_to_stderr_and_leaves_stdout_alone():
+    script = [{"text": "Here is the **answer**.", "stream": STREAMED}]
+    a = Bed(script=script).run("-p", "q")
+    b = Bed(script=script).run("-p", "q", "--verbose")
+    assert a.stdout == b.stdout == "Here is the **answer**.\n"      # C1, S7
+    assert "Here is the **answer**." in b.stderr and "\x1b" not in b.stderr   # a pipe: plain
+    assert "end_turn" in b.stderr
+
+
+def test_a_mid_stream_fault_resets_the_preview():
+    bed = Bed(script=[{"text": "A complete answer after a dropped connection.",
+                       "stream": {"first_ms": 5, "every_ms": 1, "size": 5, "fail_after": 10}}])
+    r = bed.run("-p", "q", "--output-format", "stream-json", "--include-partial-messages")
+    assert r.code == 0, r.stderr
+    (retry,) = r.of("model_retrying")
+    assert retry["discarded_chars"] >= 10 and retry["kind"] == "overloaded", retry
+    rec = read(r.trace).of("model_retry")
+    assert rec and rec[0]["discarded_chars"] == retry["discarded_chars"]
+    after = [o for o in r.lines[r.lines.index(retry):] if o["type"] == "assistant_delta"]
+    assert "".join(o["text"] for o in after) == r.result["result"]
+
+
+def test_partials_need_stream_json():
+    u = Bed().run("-p", "x", "--include-partial-messages")
+    assert u.code == 2 and u.stdout == "" and "stream-json" in u.stderr
+
+
 # ---------- last: everything any test wrote fits the contract (C4) -----------------------
 
 def test_every_run_matches_the_schema():
@@ -734,6 +810,10 @@ def test_every_run_matches_the_schema():
             validate(obj, RESULT)
         elif obj["type"] == "permission_request":                # M13: not a trace event
             validate(obj, STREAM["$defs"]["permission_request"])
+        elif obj.get("display"):                                  # M14: previews
+            validate(obj, STREAM["$defs"]["partial"])
+            missing = set(promised.get(obj["type"], ())) - set(obj)
+            assert not missing, f"{obj['type']} without {sorted(missing)}"
         elif obj["type"] == "init":
             validate(obj, STREAM["$defs"]["init"])
         else:

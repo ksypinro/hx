@@ -1,0 +1,78 @@
+{
+ "dialect": "openai",
+ "source": "hand-built: a defensive case from gateway reports, not observed in hx's corpus (walkthrough section 07): id and name repeated on every fragment",
+ "chunks": [
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "tool_calls": [
+       {
+        "index": 0,
+        "id": "c1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": "{\"cmd\": "
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "tool_calls": [
+       {
+        "index": 0,
+        "id": "c1",
+        "type": "function",
+        "function": {
+         "name": "bash",
+         "arguments": "\"ls\"}"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {},
+     "finish_reason": "tool_calls"
+    }
+   ]
+  }
+ ],
+ "expect": {
+  "text": "",
+  "calls": [
+   {
+    "id": "c1",
+    "name": "bash",
+    "raw_args": "{\"cmd\": \"ls\"}"
+   }
+  ],
+  "finish_reason": "tool_calls",
+  "usage": {
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "cached_tokens": 0,
+   "cache_write_tokens": 0,
+   "cost_usd": null
+  },
+  "meta": {
+   "served_by": null,
+   "resolved_model": null
+  },
+  "call_starts": 1
+ }
+}

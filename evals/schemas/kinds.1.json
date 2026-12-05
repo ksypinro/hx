@@ -151,10 +151,15 @@
  "canary": [],
  "grade": [],
  "assistant_delta": [
+  "turn",
   "text"
  ],
  "tool_progress": [
-  "id"
+  "turn",
+  "index",
+  "id",
+  "name",
+  "chars"
  ],
  "permissions_loaded": [
   "mode",
@@ -168,5 +173,10 @@
  "permission_request": [
   "id",
   "tool"
+ ],
+ "model_retrying": [
+  "turn",
+  "attempt",
+  "kind"
  ]
 }

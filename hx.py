@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -58,7 +59,17 @@ def cmd_replay(args) -> int:
 
 def cmd_show(args) -> int:
     path = resolve(args.session) if args.session else latest()
-    print(show(read(path), turn=args.turn, full=args.full))
+    rec = read(path)
+    if args.full or args.turn or getattr(args, "transcript", False):
+        print(show(rec, turn=args.turn, full=args.full))      # every byte, M1's transcript
+        return 0
+    # M14: the same renderer as the live session, over the recorded events --
+    # the screen a person watching it saw, without the previews (rule S5).
+    from core.render import LiveRenderer, Style
+    view = LiveRenderer(sys.stdout, Style.detect(sys.stdout), text_of=rec.text, clock=None)
+    for ev in rec.events:
+        view.event(ev)
+    view.close()
     return 0
 
 
@@ -122,20 +133,29 @@ def _chat_trust(ws: Path) -> None:
         print("trusted. A change to these files will need trusting again.")
 
 
+VIEW = None                     # M14: hx chat's renderer, paused while asking
+
+
 async def _chat_approve(call, d):
     """M13: a line-mode approver for hx chat, until M15's dialog."""
     from core.policy import Answer
+    if VIEW is not None:
+        VIEW.pause()
     what = call.args.get("cmd") if call.name == "bash" else f"{call.name} {call.args.get('path', '')}"
     print(f"\n[ask] {what}\n      {d.rule}: {d.reason}")
     sug = ", ".join(x.rule for x in d.suggest)
     opts = "[y]es / " + (f"[a]lways ({sug}) / " if sug else "") + "[n]o"
-    a = (await asyncio.to_thread(input, f"      {opts}: ")).strip().lower()
-    if a == "a" and sug:
-        return Answer(True, remember=True)
-    if a == "y":
-        return Answer(True)
-    fb = (await asyncio.to_thread(input, "      what should it do instead? (enter to skip) ")).strip()
-    return Answer(False, feedback=fb)
+    try:
+        a = (await asyncio.to_thread(input, f"      {opts}: ")).strip().lower()
+        if a == "a" and sug:
+            return Answer(True, remember=True)
+        if a == "y":
+            return Answer(True)
+        fb = (await asyncio.to_thread(input, "      what should it do instead? (enter to skip) ")).strip()
+        return Answer(False, feedback=fb)
+    finally:
+        if VIEW is not None:
+            VIEW.resume()
 
 
 async def cmd_chat(args) -> int:
@@ -144,7 +164,8 @@ async def cmd_chat(args) -> int:
     interactive prompt. Ctrl-C interrupts a running exchange; Ctrl-D at the
     prompt closes the session."""
     import signal
-    from core import config, render, store
+    from core import config, store
+    streaming = os.getenv("HX_STREAM", "1") != "0"         # M14: someone is watching
     from core.model import build
     from core.session import CannotResume, Session
     from core.trace import Trace
@@ -165,7 +186,7 @@ async def cmd_chat(args) -> int:
         if path is None:
             raise SystemExit("no session to continue in this project")
         try:
-            s = await Session.resume(path, model, workspace=ws, permissions=perms,
+            s = await Session.resume(path, model, workspace=ws, permissions=perms, stream=streaming,
                                      approve=_chat_approve, add_dirs=tuple(perms.eff.dirs))
         except (CannotResume, store.Locked) as exc:
             raise SystemExit(str(exc))
@@ -176,10 +197,14 @@ async def cmd_chat(args) -> int:
         from core.profile import session_kwargs
         trace = Trace(root=store.project_dir(ws), lock=True, provider=args.provider or
                       config.PROVIDER, model=model.name)
-        s = await Session.open(ws, model, trace, approve=_chat_approve,
+        s = await Session.open(ws, model, trace, approve=_chat_approve, stream=streaming,
                                **session_kwargs(Profile(), ws, trace, model, perms=perms))
         print(f"session {trace.session_id} · {model.name} · sandbox {config.SANDBOX}")
-    show = asyncio.create_task(render.follow(s.events(), sys.stdout))
+    # M14: the live renderer -- replies stream, tool lines, folded output, diffs.
+    global VIEW
+    from core.render import LiveRenderer, Style
+    VIEW = LiveRenderer(sys.stdout, Style.detect(sys.stdout), spinner=True)
+    show = asyncio.create_task(_follow(s.events(), VIEW))
 
     loop = asyncio.get_running_loop()
 
@@ -204,6 +229,21 @@ async def cmd_chat(args) -> int:
         await show
     print()
     return 0
+
+
+async def _follow(subscription, view) -> None:
+    """Feed a session's events to the renderer; tick the spinner meanwhile."""
+    async def ticker():
+        while True:
+            await asyncio.sleep(0.1)
+            view.tick()
+    tick = asyncio.ensure_future(ticker())
+    try:
+        async for ev in subscription:
+            view.event(ev)
+    finally:
+        tick.cancel()
+        view.close()
 
 
 def cmd_delegate(argv: list[str], script: str) -> int:
@@ -358,6 +398,8 @@ def main() -> None:
     s.add_argument("session", nargs="?")
     s.add_argument("--turn", type=int)
     s.add_argument("--full", action="store_true", help="do not elide output")
+    s.add_argument("--transcript", action="store_true",
+                   help="M1's transcript instead of the rendered screen")
     st = t.add_parser("stats", help="derived metrics")
     st.add_argument("session", nargs="*")
     d = t.add_parser("diff", help="where two sessions parted ways")

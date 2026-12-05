@@ -1,0 +1,66 @@
+{
+ "dialect": "anthropic",
+ "source": "hand-built from the Anthropic Messages streaming reference -- max_tokens inside a tool's input",
+ "chunks": [
+  {
+   "type": "message_start",
+   "message": {
+    "model": "c",
+    "usage": {
+     "input_tokens": 3,
+     "output_tokens": 1
+    }
+   }
+  },
+  {
+   "type": "content_block_start",
+   "index": 0,
+   "content_block": {
+    "type": "tool_use",
+    "id": "t1",
+    "name": "write_file",
+    "input": {}
+   }
+  },
+  {
+   "type": "content_block_delta",
+   "index": 0,
+   "delta": {
+    "type": "input_json_delta",
+    "partial_json": "{\"path\": \"a.py\", \"con"
+   }
+  },
+  {
+   "type": "message_delta",
+   "delta": {
+    "stop_reason": "max_tokens"
+   },
+   "usage": {
+    "output_tokens": 8
+   }
+  }
+ ],
+ "expect": {
+  "text": "",
+  "calls": [
+   {
+    "id": "t1",
+    "name": "write_file",
+    "raw_args": "{\"path\": \"a.py\", \"con",
+    "args": null
+   }
+  ],
+  "finish_reason": "max_tokens",
+  "usage": {
+   "input_tokens": 3,
+   "output_tokens": 8,
+   "cached_tokens": 0,
+   "cache_write_tokens": 0,
+   "cost_usd": null
+  },
+  "meta": {
+   "served_by": "anthropic",
+   "resolved_model": "c"
+  }
+ }
+}

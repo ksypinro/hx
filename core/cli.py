@@ -35,7 +35,7 @@ COST_REPORTING = {"openrouter", "script"}   # providers whose responses carry co
 
 # Flags a later milestone adds. Accepting and ignoring one would hand a script
 # a run that silently did not do what it asked; refusing names the milestone.
-LATER = {"--include-partial-messages": "M14", "--fork-session": "M17", "--name": "M17"}
+LATER = {"--fork-session": "M17", "--name": "M17"}
 MODES = ("default", "acceptEdits", "plan", "dontAsk", "bypass", "bypassPermissions")
 
 
@@ -95,7 +95,10 @@ def parser() -> argparse.ArgumentParser:
                     help="load this folder's .hx/settings.json for this run only")
     ap.add_argument("--permission-prompt", choices=("stdio",),
                     help="asks go out and answers come in over stream-json")
-    ap.add_argument("--verbose", action="store_true", help="progress to stderr")
+    ap.add_argument("--verbose", action="store_true",
+                    help="the live view on stderr (replies stream); stdout is unchanged")
+    ap.add_argument("--include-partial-messages", dest="partials", action="store_true",
+                    help="stream-json: also assistant_delta, tool_progress, model_retrying")
     ap.add_argument("--version", action="store_true")
     return ap
 
@@ -106,7 +109,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "0.13.0"
+        v = "0.14.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -191,10 +194,15 @@ def prepare(args) -> dict:
     piped = read_piped(need=not args.prompt) if args.input_format == "text" else None
     if args.input_format == "text" and not args.prompt and not (piped or "").strip():
         raise UsageError("no prompt: pass one, or pipe text to stdin")
+    if args.partials and args.output_format != "stream-json":
+        raise UsageError("--include-partial-messages needs --output-format stream-json")
     for note in profile_notes(perms):
         print(f"hx: {note}", file=sys.stderr)
+    # M14: stream when someone is watching -- the live view or partial lines.
+    # HX_STREAM=0 forces the non-streaming path (a misbehaving gateway, a bisect).
+    stream = bool(args.verbose or args.partials) and os.getenv("HX_STREAM", "1") != "0"
     return {"append": append, "piped": piped, "provider": provider, "perms": perms,
-            "profile": profile}
+            "profile": profile, "stream": stream}
 
 
 def _rules(flag: str, texts) -> tuple:
@@ -425,6 +433,7 @@ async def _open(args, plan, bus):
         try:
             s = await Session.resume(path, model, workspace=ws, bus=bus,
                                      permissions=plan["perms"], approve=plan.get("approve"),
+                                     stream=plan.get("stream", False),
                                      add_dirs=tuple(plan["perms"].eff.dirs))
         except (CannotResume, store.Locked) as exc:
             raise UsageError(str(exc))
@@ -437,6 +446,7 @@ async def _open(args, plan, bus):
     trace = Trace(root=store.project_dir(ws), lock=True, provider=plan["provider"],
                   model=model.name)
     s = await Session.open(ws, model, trace, bus=bus, approve=plan.get("approve"),
+                           stream=plan.get("stream", False),
                            **session_kwargs(profile, ws, trace, model, perms=plan["perms"]))
     return s, False
 
@@ -447,7 +457,7 @@ async def run_print(args, plan) -> int:
     t0 = time.perf_counter()
     bus = Events()
     sub = bus.subscribe()                   # before anything runs: a resume's repair too
-    out = writer(args.output_format, verbose=args.verbose)
+    out = writer(args.output_format, verbose=args.verbose, partials=args.partials)
     approver = StdioApprover(out) if args.permission_prompt == "stdio" else None
     plan["approve"] = approver
     s, resumed = await _open(args, plan, bus)
@@ -457,7 +467,9 @@ async def run_print(args, plan) -> int:
                "profile": s.profile, "max_turns": s.max_turns,
                "max_cost_usd": s.max_cost_usd, "resumed": resumed, "version": version(),
                # M13: HDL-2's "init lists ... the permission mode"
-               "permission_mode": s.permissions.mode, "trust": s.permissions.eff.trust})
+               "permission_mode": s.permissions.mode, "trust": s.permissions.eff.trust,
+               # M14
+               "streaming": bool(getattr(s, "stream", False)), "partial_messages": args.partials})
     c = Collector()
 
     async def pump():

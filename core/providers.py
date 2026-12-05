@@ -6,9 +6,11 @@ so it reuses the same adapter with a different base_url and key.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from .protocol import (AssistantStep, CachePlan, Step, ToolCall, ToolSpec,
                        ToolStep, Turn, Usage, UserStep, CompactedStep)
+from .stream import AnthropicFold, OpenAIFold, as_chunk, as_events
 from .trace import digest
 
 
@@ -20,13 +22,6 @@ def _part(text: str, breakpoint: bool) -> dict:
     if breakpoint:
         p["cache_control"] = {"type": "ephemeral"}
     return p
-
-
-def _parse(raw: str) -> dict | None:
-    try:
-        return json.loads(raw or "{}")
-    except json.JSONDecodeError:
-        return None
 
 
 class OpenAIChatClient:
@@ -107,55 +102,44 @@ class OpenAIChatClient:
                 last["content"] = [_part(last["content"], True)]
         return out
 
-    async def complete(self, system: str, history, tools, *,
-                       cache: CachePlan | None = None) -> Turn:
-        messages = self.render(system, history, cache, self.explicit_cache)
-        tool_json = self._tools(tools)
+    def _extra(self) -> dict:
         extra: dict = {}
         if self.openrouter:
             extra["usage"] = {"include": True}       # billed cost per call
             if self.route_provider:
                 extra["provider"] = {"order": [self.route_provider],
                                      "allow_fallbacks": False}
-        resp = await self.client.chat.completions.create(
-            model=self.name,
-            max_tokens=self.max_tokens,
-            messages=messages,
-            tools=tool_json,
-            tool_choice="auto",
-            extra_body=extra or None,
-        )
-        choice = resp.choices[0]
-        msg = choice.message
-        calls = tuple(
-            ToolCall(id=c.id, name=c.function.name,
-                     args=_parse(c.function.arguments),
-                     raw_args=c.function.arguments or "")
-            for c in (msg.tool_calls or [])
-        )
-        u = resp.usage
-        details = getattr(u, "prompt_tokens_details", None)
-        return Turn(
-            text=msg.content or "",
-            tool_calls=calls,
-            finish_reason=choice.finish_reason or "stop",
-            usage=Usage(
-                input_tokens=u.prompt_tokens,         # total, cached included
-                output_tokens=u.completion_tokens,
-                cached_tokens=(getattr(details, "cached_tokens", 0) or 0)
-                if details is not None else 0,
-                cost_usd=(u.model_extra or {}).get("cost")),
-            meta={
-                "served_by": (resp.model_extra or {}).get("provider"),
-                # An alias like ~deepseek/deepseek-flash-latest moves when a
-                # new release ships. The resolved id is what actually ran.
-                "resolved_model": resp.model,
-                # The RENDERED prefix, markers included: caching keys on
-                # literal bytes, which the neutral prefix_sha cannot see.
-                "wire_prefix_sha": digest({"tools": tool_json,
-                                           "system": messages[0]}),
-            },
-        )
+        return extra
+
+    async def complete(self, system: str, history, tools, *,
+                       cache: CachePlan | None = None, on_delta=None) -> Turn:
+        """M14: both branches end in the same fold (core/stream.py). Without
+        on_delta the whole response is fed as ONE chunk; with it, the stream
+        is folded chunk by chunk and each delta is handed to on_delta."""
+        messages = self.render(system, history, cache, self.explicit_cache)
+        tool_json = self._tools(tools)
+        kw = dict(model=self.name, max_tokens=self.max_tokens, messages=messages,
+                  tools=tool_json, tool_choice="auto", extra_body=self._extra() or None)
+        fold = OpenAIFold()
+        if on_delta is None:
+            resp = await self.client.chat.completions.create(**kw)
+            fold.feed(as_chunk(resp.model_dump()))
+        else:
+            stream = await self.client.chat.completions.create(
+                **kw, stream=True,
+                # Without this the usage chunk never comes, and every streamed
+                # Turn reports zero tokens: M4, M5 and M12 degrade quietly.
+                stream_options={"include_usage": True})
+            async with stream:    # an interrupt closes the connection: billing stops too
+                async for chunk in stream:
+                    for d in fold.feed(chunk.model_dump()):
+                        on_delta(d)
+        turn = fold.turn()
+        return replace(turn, meta={
+            **turn.meta,
+            # The RENDERED prefix, markers included: caching keys on literal
+            # bytes, which the neutral prefix_sha cannot see.
+            "wire_prefix_sha": digest({"tools": tool_json, "system": messages[0]})})
 
 
 class AnthropicMessagesClient:
@@ -232,38 +216,25 @@ class AnthropicMessagesClient:
         return (sys_blocks or system), messages
 
     async def complete(self, system: str, history, tools, *,
-                       cache: CachePlan | None = None) -> Turn:
+                       cache: CachePlan | None = None, on_delta=None) -> Turn:
+        """M14: as OpenAIChatClient -- one fold, two feeds. UNVERIFIED LIVE,
+        like the rest of this client: no key has run it (the walkthrough's
+        section 12 says which dialect paths are checked against what)."""
         sys_payload, messages = self.render(system, history, cache)
         tool_json = self._tools(tools)
-        resp = await self.client.messages.create(
-            model=self.name,
-            max_tokens=self.max_tokens,
-            system=sys_payload,                  # top-level, not a message
-            messages=messages,
-            tools=tool_json,
-        )
-        text = "".join(b.text for b in resp.content if b.type == "text")
-        calls = tuple(
-            # Already an object here -- nothing to parse, so never None.
-            ToolCall(id=b.id, name=b.name, args=b.input,
-                     raw_args=json.dumps(b.input))
-            for b in resp.content if b.type == "tool_use"
-        )
-        u = resp.usage
-        read = getattr(u, "cache_read_input_tokens", 0) or 0
-        write = getattr(u, "cache_creation_input_tokens", 0) or 0
-        return Turn(
-            text=text,
-            tool_calls=calls,
-            finish_reason=resp.stop_reason or "stop",
-            # Native input_tokens counts only what came AFTER the last cache
-            # hit. Normalise to the protocol's meaning -- all input -- or
-            # cache_hit is meaningless and tokens/solved appears to collapse.
-            # UNVERIFIED LIVE: this client has never run against the API.
-            usage=Usage(input_tokens=u.input_tokens + read + write,
-                        output_tokens=u.output_tokens,
-                        cached_tokens=read, cache_write_tokens=write),
-            meta={"served_by": "anthropic", "resolved_model": resp.model,
-                  "wire_prefix_sha": digest({"tools": tool_json,
-                                             "system": sys_payload})},
-        )
+        kw = dict(model=self.name, max_tokens=self.max_tokens, system=sys_payload,
+                  messages=messages, tools=tool_json)
+        fold = AnthropicFold()
+        if on_delta is None:
+            resp = await self.client.messages.create(**kw)
+            for ev in as_events(resp.model_dump()):
+                fold.feed(ev)
+        else:
+            stream = await self.client.messages.create(**kw, stream=True)
+            async with stream:
+                async for ev in stream:
+                    for d in fold.feed(ev.model_dump()):
+                        on_delta(d)
+        turn = fold.turn()
+        return replace(turn, meta={**turn.meta, "wire_prefix_sha":
+                                   digest({"tools": tool_json, "system": sys_payload})})

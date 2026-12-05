@@ -58,6 +58,21 @@ M13_DECISION_FIELDS = ("category", "matched", "source", "file", "mode", "answere
                        "approved", "suggest")
 
 
+# M14: recorded fields added after the goldens -- facts about the call or the
+# screen, never about what the model saw.
+M14_FIELDS = {"model_response": ("ttft_ms",), "tool_call_end": ("diff", "diff_stat"),
+              "interrupted": ("shown_chars",), "model_retry": ("discarded_chars",)}
+
+
+def normalize(events: list[dict]) -> list[dict]:
+    """Remove exactly what M13 and M14 add; any other difference still fails."""
+    out = []
+    for e in m13_normalize(events):
+        drop = M14_FIELDS.get(e["type"])
+        out.append({k: v for k, v in e.items() if k not in drop} if drop else e)
+    return out
+
+
 def m13_normalize(events: list[dict]) -> list[dict]:
     from core.policy import PROTECTED
     from core.trust import CONFIG_FILES

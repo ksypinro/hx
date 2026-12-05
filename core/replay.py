@@ -167,7 +167,8 @@ class RecordedModel:
                                 e.get("cache_write_tokens") or 0,
                                 cost_usd=e.get("cost_usd")))
 
-    async def complete(self, system, history, tools, *, cache=None) -> Turn:
+    async def complete(self, system, history, tools, *, cache=None, on_delta=None) -> Turn:
+        # M14: on_delta is accepted and ignored -- replay never previews (S1).
         # M5: by turn, not by AssistantStep count -- a compaction folds
         # turns away, and counting would rewind the script.
         i = turn_index(history)

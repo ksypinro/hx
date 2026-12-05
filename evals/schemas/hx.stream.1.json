@@ -33,7 +33,31 @@
     "resumed": {"type": "boolean"},
     "version": {"type": "string"},
     "permission_mode": {"type": ["string", "null"], "description": "M13: the effective permission mode (HDL-2)."},
-    "trust": {"type": ["string", "null"], "description": "M13: none, untrusted, changed, trusted, flag or bare."}
+    "trust": {"type": ["string", "null"], "description": "M13: none, untrusted, changed, trusted, flag or bare."},
+    "streaming": {"type": "boolean", "description": "M14: replies are streamed (someone is watching: --verbose or --include-partial-messages)."},
+    "partial_messages": {"type": "boolean", "description": "M14: --include-partial-messages."}
+   }
+  },
+  "partial": {
+   "type": "object",
+   "description": "M14: a display-only preview line, written only under --include-partial-messages. Not a trace event: no seq, and never in the trace file. A consumer that renders partials must treat the round's model_response as authoritative: the concatenated assistant_delta texts of a round equal its model_response.text unless a model_retrying with discarded_chars > 0 came between them.",
+   "additionalProperties": true,
+   "required": ["type", "display", "session", "turn"],
+   "properties": {
+    "type": {"type": "string", "enum": ["assistant_delta", "tool_progress", "model_retrying"]},
+    "display": {"type": "boolean", "enum": [true]},
+    "session": {"type": ["string", "null"]},
+    "turn": {"type": "integer"},
+    "text": {"type": "string"},
+    "index": {"type": "integer"},
+    "id": {"type": "string"},
+    "name": {"type": "string"},
+    "chars": {"type": "integer"},
+    "key": {"type": ["string", "null"]},
+    "attempt": {"type": "integer"},
+    "kind": {"type": "string"},
+    "delay_s": {"type": "number"},
+    "discarded_chars": {"type": "integer"}
    }
   },
   "permission_request": {
