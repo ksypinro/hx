@@ -133,6 +133,22 @@ def test_docker_cancel_leaves_no_container():
         assert _mine() == [], _mine()
 
 
+def test_a_tool_never_reads_hx_stdin():
+    """M15 (walkthrough section 05, measurement 11): a command the agent runs
+    must not read hx's own stdin -- the person's keystrokes in the TUI, the
+    protocol's lines in stream-json. Both host backends, with data waiting."""
+    probe = ("import asyncio, sys, tempfile; from pathlib import Path; "
+             f"sys.path.insert(0, {str(ROOT)!r}); from core.sandbox import Sandbox; "
+             "ws = Path(tempfile.mkdtemp()); "
+             "b = Sandbox(ws, egress=sys.argv[1] or None); "
+             "print(repr(asyncio.run(b.run('head -c 40', ws)).output))")
+    for eg in ("off", ""):
+        p = subprocess.run([sys.executable, "-c", probe, eg], input="typed-by-the-person\n",
+                           capture_output=True, text=True, timeout=60)
+        assert p.returncode == 0, p.stderr
+        assert "typed-by-the-person" not in p.stdout, (eg or "default", p.stdout)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         fn()

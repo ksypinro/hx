@@ -2,3 +2,7 @@ python-dotenv>=1.0
 openai>=1.40
 anthropic>=0.40
 bashlex>=0.18
+# M15: the interactive prompt's input line (walkthrough section 07). Pure
+# Python, BSD, one dependency (wcwidth); the version every M15 number was
+# measured with.
+prompt_toolkit>=3.0.52,<3.1

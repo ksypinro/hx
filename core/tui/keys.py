@@ -1,0 +1,133 @@
+"""M15 -- the key bindings (spec TUI-1, TUI-6; walkthrough section 12).
+
+Filters decide which binding owns a key: a dialog first, then "hx is working",
+then the idle prompt. Esc is EAGER where it acts -- it does not wait to see
+whether Esc starts an Alt chord (section 05, measurement 6: 1,511 ms -> 61 ms
+with ttimeoutlen 0.05). The price, written down: while hx works an Alt chord
+reads as Esc, so the newline keys that work everywhere are Ctrl+J and \\ Enter.
+"""
+from __future__ import annotations
+
+import asyncio
+
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
+
+from ..policy import Answer
+
+
+def bindings(ui) -> KeyBindings:
+    kb = KeyBindings()
+    dialog = Condition(lambda: ui.dialogs.current is not None)
+    feedback = Condition(lambda: ui.dialogs.current is not None and ui.dialogs.current.feedback)
+    armed = dialog & ~feedback & Condition(ui.dialogs.armed)
+    busy = Condition(lambda: ui.busy)
+    empty = Condition(lambda: not ui.buffer.text)
+    queued = Condition(lambda: bool(ui.s and ui.s.queued))
+    typing = ~armed & ~feedback
+
+    # ---- Esc: No in a dialog; interrupt while working (both eager) ----
+    @kb.add("escape", filter=dialog, eager=True)
+    def _(e):
+        ui.dialogs.answer(Answer(False))                # H4: refusing is always safe
+        ui.app.layout.focus(ui.buffer)
+
+    @kb.add("escape", filter=busy & ~dialog, eager=True)
+    def _(e):
+        ui.interrupt()
+
+    # ---- the dialog, once armed ----
+    for i in (1, 2, 3):
+        @kb.add(str(i), filter=armed)
+        def _(e, i=i):
+            _choose(ui, i)
+
+    @kb.add("up", filter=armed)
+    def _(e):
+        a = ui.dialogs.current
+        a.selected = (a.selected - 1) % len(a.options)
+
+    @kb.add("down", filter=armed)
+    def _(e):
+        a = ui.dialogs.current
+        a.selected = (a.selected + 1) % len(a.options)
+
+    @kb.add("enter", filter=armed)
+    def _(e):
+        _choose(ui, ui.dialogs.current.selected + 1)
+
+    @kb.add("enter", filter=feedback)
+    def _(e):
+        note = ui.feedback.text.strip()
+        ui.feedback.reset()
+        ui.dialogs.answer(Answer(False, feedback=note))
+        ui.app.layout.focus(ui.buffer)
+
+    @kb.add(Keys.Any, filter=armed)
+    def _(e):
+        pass                                            # swallowed: nothing leaks anywhere
+
+    # ---- the input line ----
+    @kb.add("enter", filter=typing)
+    def _(e):
+        b = ui.buffer
+        if b.complete_state is not None and b.complete_state.current_completion is not None:
+            b.apply_completion(b.complete_state.current_completion)
+            return
+        if b.text.endswith("\\"):                      # "\ Enter": a newline
+            b.delete_before_cursor(1)
+            b.insert_text("\n")
+            return
+        text = b.text
+        if text.strip():
+            b.append_to_history()
+        b.reset()
+        ui.submit(text)
+
+    @kb.add("c-j", filter=typing)
+    def _(e):
+        ui.buffer.insert_text("\n")
+
+    @kb.add("escape", "enter", filter=typing & ~busy)   # Alt+Enter, idle only
+    def _(e):
+        ui.buffer.insert_text("\n")
+
+    @kb.add("c-c")
+    def _(e):
+        ui.ctrl_c()
+
+    @kb.add("c-d", filter=~dialog & empty)
+    def _(e):
+        ui.exit("closed")
+
+    @kb.add("s-tab", filter=~feedback)
+    def _(e):
+        ui.cycle_mode()
+
+    @kb.add("up", filter=typing & empty & queued)
+    def _(e):
+        ui.take_back_queued()
+
+    @kb.add("c-g", filter=typing)
+    def _(e):
+        ui.buffer.open_in_editor()
+
+    @kb.add("c-o", filter=~dialog)
+    def _(e):
+        asyncio.ensure_future(ui.transcript())
+
+    return kb
+
+
+def _choose(ui, i: int) -> None:
+    a = ui.dialogs.current
+    if a is None or not 1 <= i <= len(a.options):
+        return
+    if a.kind == "tool" and a.options[i - 1].startswith("No"):
+        a.feedback = True                                # option 3: open the note line
+        a.selected = i - 1
+        ui.app.layout.focus(ui.feedback_window)
+        ui.invalidate()
+        return
+    ui.dialogs.choose(i)

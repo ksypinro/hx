@@ -3,12 +3,15 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M14 — streaming and the renderer.** The pilot (M0–M10) is
+**Currently at: M15 — the interactive prompt.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
-and renders the session -- Markdown, one line per tool call with its output
-folded, diffs for edits -- without changing a byte of what is recorded. The plan is in the course repository's `hx-cli/`.
+and renders the session without changing a byte of what is recorded; M15
+makes `hx` itself an interactive session -- an input line that works while
+the agent works, messages that steer a running exchange between tool batches,
+Esc that stops it within a quarter of a second, and a permission dialog that
+says exactly what it would remember. The plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -31,7 +34,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M11`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html) ·
 [`M12`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html) ·
 [`M13`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html) ·
-[`M14`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html)
+[`M14`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html) ·
+[`M15`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html)
 
 ---
 
@@ -56,8 +60,29 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 0.14.0 (<harness sha>)
+hx --version                     # hx 0.15.0 (<harness sha>)
 ```
+
+The interactive session (M15), in the current directory:
+
+```bash
+hx                               # the prompt; hx "fix the tests" opens it with a first message
+hx -c   ·   hx -r <id>           # continue the latest session here · resume one
+```
+
+In the prompt: Enter sends, or, while hx works, queues the message -- it
+enters the running exchange after the current tool batch. Esc interrupts (and
+gives a queued message back, unsent); in a dialog Esc is No. Ctrl+C
+interrupts, or clears the line, and a second press on an empty line exits;
+Ctrl+D exits. Shift+Tab walks default -> acceptEdits -> plan. Newlines: `\`
+Enter or Ctrl+J everywhere, Alt+Enter at an idle prompt only (while hx works
+an Alt chord reads as Esc: the price of a 61 ms Esc). Up/Down and Ctrl+R:
+this project's history (a line starting with a space is not saved). Ctrl+G:
+edit in `$EDITOR`. Ctrl+O: the full transcript in `$PAGER`. `!cmd` runs a
+command yourself in the sandbox and `@path` attaches a file through the read
+rules; both reach the model as data with your next message. `/help`,
+`/permissions`, `/exit` (M16 adds the rest). With stdout a pipe or
+`TERM=dumb`, hx runs in plain line mode; with stdin a pipe, use `hx -p`.
 
 Print mode: one run, the result on stdout, an exit code a script can trust
 (0 finished; 1 any other stop; 2 usage error, nothing on stdout; 130/143 for
@@ -115,8 +140,9 @@ exchange; Ctrl-D closes the session; sessions live under `~/.hx/projects/`:
 
 ```bash
 ./hx chat                      # a new session in the current directory
-./hx chat --continue           # resume this project's most recent session
-./hx chat --resume <id>        # resume a session by id or path
+hx -p "run it" --input-format stream-json --output-format stream-json   # then, on stdin:
+#   {"type": "user", "text": "use pytest", "steer": true}   joins the RUNNING exchange (M15)
+#   {"type": "permission_mode", "mode": "plan"}             the mode, recorded (M15)
 ```
 
 No key needed for the free suite — the replay fixtures are committed:
@@ -156,7 +182,9 @@ python evals/redecide.py --fixture         # M13: no recorded decision gets stri
 python evals/test_stream.py                # M14: the folds -- fixtures, one fold two feeds, every recorded reply re-chunked
 python evals/stream_replay.py --fixtures   # M14: replay with every reply passing through a stream
 python evals/test_render.py                # M14: the renderer -- convergence, wrap, plain mode, folding, diffs
-python evals/test_tty.py                   # M14: hx chat on a real pseudo-terminal
+python evals/test_tty.py                   # M14, M15: hx on a real pseudo-terminal -- time to prompt, Esc to idle, a dialog, a steer, NO_COLOR, line mode
+python evals/test_steer.py                 # M15: steering -- the batch boundary, the prefix, replay, leftovers, print mode, the mode ring
+python evals/test_tui.py                   # M15: the TUI in-process -- dialogs, keys, the scrollback, the footer, ! and @, loop lag
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -256,6 +284,10 @@ core/
   settings.py    M13: settings layers, strict JSON, merge rules, the project cap
   trust.py       M13: ~/.hx/trust.json, folder trust pinned to the config's hash
   rules.py       M13: Tool(spec) rules -- parse, match words and resolved paths, wrappers
+  tui/           M15: the interactive prompt -- app (the prompt_toolkit application),
+                 screen (the renderer's live region), keys, dialog, footer, banner,
+                 history, complete, commands, line (line mode for pipes)
+  attach.py      M15: !cmd through the sandbox, @path through the read rules, as data
   stream.py      M14: one fold per wire dialect (OpenAI, Anthropic); deltas; mid-stream errors
   render/        M14: the renderer -- style, markdown, tools, diff, live (replaces render.py,
                  kept as render_m11.py)
@@ -267,7 +299,6 @@ core/
   session.py     M11: Session -- many exchanges, interrupt, close, resume; the loop
   events.py      M11: the event bus, and KINDS, the registry of every event type
   store.py       M11: ~/.hx/projects/<name>-<sha8>/, --continue, the writer lock
-  render.py      M11: the event stream as plain lines (hx chat, the golden test)
   trace.py       versioned JSONL + content store + redaction at write time;
                  M11: crash-safe appends, torn-tail reads, reopen, atomic blobs
   replay.py      re-run a session with the model and the world stubbed
@@ -332,6 +363,74 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M15
+
+No model calls: every check runs on the scripted provider, prompt_toolkit's
+pipe input, or a real pseudo-terminal, and the free suite stays free.
+Measured on macOS. Tutorial:
+[`m15-interactive-prompt.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html).
+
+- [x] **Tools cannot read the person's keys**: every tool process gets
+      `stdin=DEVNULL`, on both host backends (and M8's feature checks). Before,
+      `head -c 40` in a tool read hx's own stdin -- in the TUI the person's
+      keystrokes, in M12's stream-json channel the protocol's lines.
+      `test_cancel.py::test_a_tool_never_reads_hx_stdin`
+- [x] **One engine** (H1): `Session.steer()`, `interrupt()`, the approver and
+      `Permissions.set_mode()` are all reachable from stream-json
+      (`{"type": "user", "steer": true}`, `{"type": "permission_mode"}`) and
+      tested there; the TUI holds no state the session needs
+- [x] **A queued message arrives within the same turn** (SES-4, H2): typed
+      during a tool, it is recorded as `user_steer` at the top of the next
+      round and is in the next request of the same exchange, after every tool
+      result, as a pure extension of the previous request (OpenAI and
+      Anthropic renderings both checked; Anthropic now merges a message that
+      follows tool results into that message). A steered session replays
+      identically: `RecordedSteers` hands each one back where it entered
+- [x] **Nothing sent on the person's behalf** (H4): leftovers start the next
+      exchange; an interrupt gives the queue back (`steer_returned`), and the
+      TUI puts it back in the input line; Esc in a dialog is No; a network
+      dialog whose command ended is cancelled as No
+- [x] **The dialog** (TUI-5, PRM-6, H5): each option gives the right decision;
+      "don't ask again" for `sed -n 1,2p a.txt` writes exactly the displayed
+      `bash(sed -n *)` to the local layer and nothing else; feedback reaches
+      the model ("They said: ..."); keys typed before the dialog arms (400 ms
+      without a keystroke) go to the input line and never answer it
+- [x] **Keys** (TUI-6, P0): Esc, Ctrl+C (clear, then exit on a second press),
+      Ctrl+D, Shift+Tab (default -> acceptEdits -> plan, recorded as
+      `mode_changed` once the session has started), in-process and on a pty;
+      Alt+Enter while busy interrupts, as documented
+- [x] **Interrupt within 500 ms, no orphans** (NFR-2): **221 ms** from the Esc
+      byte written to a pty to the interrupt on screen, during `sleep 30`;
+      no process of the killed group survives
+- [x] **The prompt within 1.0 s** (NFR-1): **292-368 ms** scripted and
+      **288-302 ms** with OpenRouter configured (five runs each, nothing sent):
+      the provider SDK (527 ms) is now imported in a thread after the prompt
+      is up (`core/model.Deferred`); a missing key still fails at start
+- [x] **Responsive while working** (NFR-3): loop lag **7.5 ms at p99** (10.5 ms
+      max) with the TUI attached while a session streams, reads 3,000 lines
+      and runs a command
+- [x] **Input, banner, footer** (TUI-1, 8, 9): per-project history, a leading
+      space not saved; `\` Enter, Ctrl+J, Alt+Enter at idle; Ctrl+G, Ctrl+O;
+      the banner names the sandbox, egress, trust and memory, and warns on
+      host with egress off; the footer equals the values recomputed from the
+      trace (`footer.from_trace`)
+- [x] **`!`, `@` and the network** (TUI-7, SBX-2, H8): `!` runs in the sandbox,
+      `@` obeys deny rules (a denied file attaches nothing and says which rule);
+      both arrive inside the boundary and are recorded as
+      `exchange_start.attached`. The proxy asks before it refuses: yes for the
+      session, always (`sandbox.egressAllow` in the local layer,
+      `egress_learned`), no (403); a request carrying a secret is refused
+      without asking; with no one to ask, M9 is unchanged
+- [x] **The screen converges** (S5): AppScreen's scrollback equals
+      `hx trace show`'s screen with 0 redraws; the pty screen uses exactly the
+      measured prompt_toolkit vocabulary (vt.py's lenient mode), plus the
+      backspace it writes after the footer
+- [x] **Nothing else moved**: every local recording (3,238) replays with the
+      same verdict as on M14's code, 0 different; every fixture replays
+      identically; print-mode stdout unchanged (`test_cli.py` passes as it
+      was); M14's render tests, M9's escape and injection suites unchanged.
+      The free suite is 36 entries in **172 s**
 
 ## Definition of done for M14
 

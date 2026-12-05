@@ -12,16 +12,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hx-agent"
-version = "0.14.0"
+version = "0.15.0"
 description = "hx: a coding-agent harness, built one milestone at a time"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
-dependencies = ["python-dotenv>=1.0", "openai>=1.40", "anthropic>=0.40", "bashlex>=0.18"]
+dependencies = ["python-dotenv>=1.0", "openai>=1.40", "anthropic>=0.40", "bashlex>=0.18",
+                "prompt_toolkit>=3.0.52,<3.1"]
 
 [project.scripts]
 hx = "hx:entry"
 
 [tool.setuptools]
 py-modules = ["hx", "main"]
-packages = ["core", "core.tools", "ext", "workflows", "evolve", "evals",
+packages = ["core", "core.tools", "core.render", "core.tui", "ext", "workflows", "evolve", "evals",
             "evals.security", "evals.schemas"]

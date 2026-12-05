@@ -1,7 +1,7 @@
 """hx -- one entry point.
 
     hx -p PROMPT [flags]                    print mode: run, write the result, exit (M12)
-    hx chat   [--continue | --resume ID]    a conversation in this directory (M11)
+    hx [PROMPT] / hx chat [-c | -r ID]      the interactive session in this directory (M15)
     hx run    --task T --workspace W        one session against a live model
     hx eval   all [--seeds N] [--compare M] replay gate, then the Gym
     hx replay <session|fixture>             re-execute, report divergences
@@ -119,131 +119,15 @@ def cmd_diff(args) -> int:
     return 0
 
 
-def _chat_trust(ws: Path) -> None:
-    """M13 (TRU-1): ask, in line mode, only when there is something to trust."""
-    from core import trust
-    store_ = trust.Store()
-    state = store_.state(ws)
-    if state not in ("untrusted", "changed") or not sys.stdin.isatty():
-        return
-    for line in trust_summary(ws):
-        print(line)
-    if input("Trust this folder at this content? [y/N] ").strip().lower() == "y":
-        store_.trust(ws)
-        print("trusted. A change to these files will need trusting again.")
-
-
-VIEW = None                     # M14: hx chat's renderer, paused while asking
-
-
-async def _chat_approve(call, d):
-    """M13: a line-mode approver for hx chat, until M15's dialog."""
-    from core.policy import Answer
-    if VIEW is not None:
-        VIEW.pause()
-    what = call.args.get("cmd") if call.name == "bash" else f"{call.name} {call.args.get('path', '')}"
-    print(f"\n[ask] {what}\n      {d.rule}: {d.reason}")
-    sug = ", ".join(x.rule for x in d.suggest)
-    opts = "[y]es / " + (f"[a]lways ({sug}) / " if sug else "") + "[n]o"
-    try:
-        a = (await asyncio.to_thread(input, f"      {opts}: ")).strip().lower()
-        if a == "a" and sug:
-            return Answer(True, remember=True)
-        if a == "y":
-            return Answer(True)
-        fb = (await asyncio.to_thread(input, "      what should it do instead? (enter to skip) ")).strip()
-        return Answer(False, feedback=fb)
-    finally:
-        if VIEW is not None:
-            VIEW.resume()
-
-
-async def cmd_chat(args) -> int:
-    """M11 scaffold. Line mode, no editing. M12 adds `hx -p`; M13 settings,
-    trust and a line-mode approver; M15 replaces this whole function with the
-    interactive prompt. Ctrl-C interrupts a running exchange; Ctrl-D at the
-    prompt closes the session."""
-    import signal
-    from core import config, store
-    streaming = os.getenv("HX_STREAM", "1") != "0"         # M14: someone is watching
-    from core.model import build
-    from core.session import CannotResume, Session
-    from core.trace import Trace
-    ws = Path(args.workspace or ".").resolve()
-    from core.profile import Profile, notes, permissions_for
-    from core.settings import SettingsError
-    _chat_trust(ws)
-    try:
-        perms, _ = permissions_for(Profile(), ws)
-    except SettingsError as exc:
-        raise SystemExit(f"hx: {exc}")
-    for n in notes(perms):
-        print(f"hx: {n}", file=sys.stderr)
-    model = build(args.provider or perms.eff.scalars.get("provider"),
-                  args.model or perms.eff.scalars.get("model"))
-    if args.continue_ or args.resume:
-        path = store.latest(ws) if args.continue_ else store.find(ws, args.resume)
-        if path is None:
-            raise SystemExit("no session to continue in this project")
-        try:
-            s = await Session.resume(path, model, workspace=ws, permissions=perms, stream=streaming,
-                                     approve=_chat_approve, add_dirs=tuple(perms.eff.dirs))
-        except (CannotResume, store.Locked) as exc:
-            raise SystemExit(str(exc))
-        print(f"resumed {path.stem}: {s.exchange} exchange(s) so far")
-    else:
-        # M12: the shared profile -- the operator hooks and skills the Gym
-        # runs, not an accidentally bare session (core/profile.py).
-        from core.profile import session_kwargs
-        trace = Trace(root=store.project_dir(ws), lock=True, provider=args.provider or
-                      config.PROVIDER, model=model.name)
-        s = await Session.open(ws, model, trace, approve=_chat_approve, stream=streaming,
-                               **session_kwargs(Profile(), ws, trace, model, perms=perms))
-        print(f"session {trace.session_id} · {model.name} · sandbox {config.SANDBOX}")
-    # M14: the live renderer -- replies stream, tool lines, folded output, diffs.
-    global VIEW
-    from core.render import LiveRenderer, Style
-    VIEW = LiveRenderer(sys.stdout, Style.detect(sys.stdout), spinner=True)
-    show = asyncio.create_task(_follow(s.events(), VIEW))
-
-    loop = asyncio.get_running_loop()
-
-    def on_ctrl_c():
-        if s.busy:
-            s.interrupt()                      # Esc's job, until M15 has an Esc
-        else:
-            print("\n(Ctrl-D closes the session)", flush=True)
-    loop.add_signal_handler(signal.SIGINT, on_ctrl_c)
-    try:
-        while True:
-            try:
-                text = await asyncio.to_thread(input, "hx> ")
-            except EOFError:
-                break
-            if text.strip():
-                await s.send(text)
-                await asyncio.sleep(0)          # let the renderer catch up
-    finally:
-        loop.remove_signal_handler(signal.SIGINT)
-        await s.close()
-        await show
-    print()
-    return 0
-
-
-async def _follow(subscription, view) -> None:
-    """Feed a session's events to the renderer; tick the spinner meanwhile."""
-    async def ticker():
-        while True:
-            await asyncio.sleep(0.1)
-            view.tick()
-    tick = asyncio.ensure_future(ticker())
-    try:
-        async for ev in subscription:
-            view.event(ev)
-    finally:
-        tick.cancel()
-        view.close()
+def chat_argv(args) -> list[str]:
+    """M15: `hx chat` is an alias of `hx` (M11's name for the interactive
+    session): the same front door, the same flags (core/cli.py, core/tui/)."""
+    argv = ["--workspace", args.workspace] if args.workspace else []
+    argv += ["--provider", args.provider] if args.provider else []
+    argv += ["--model", args.model] if args.model else []
+    argv += ["-c"] if args.continue_ else (["-r", args.resume] if args.resume else [])
+    argv += ["--permission-mode", args.permission_mode] if args.permission_mode else []
+    return argv
 
 
 def cmd_delegate(argv: list[str], script: str) -> int:
@@ -384,8 +268,7 @@ def main() -> None:
     # `hx "a prompt"`, `hx --version` -- is the front door (core/cli.py).
     if len(sys.argv) < 2 or sys.argv[1] not in SUBCOMMANDS:
         from core import cli
-        raise SystemExit(cli.main(sys.argv[1:],
-                                  chat=lambda a: asyncio.run(cmd_chat(a))))
+        raise SystemExit(cli.main(sys.argv[1:]))
     ap = argparse.ArgumentParser(prog="hx")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -406,7 +289,7 @@ def main() -> None:
     d.add_argument("a")
     d.add_argument("b")
 
-    c = sub.add_parser("chat", help="a conversation in a workspace (M11 scaffold)")
+    c = sub.add_parser("chat", help="the interactive session (an alias of hx, M15)")
     c.add_argument("--workspace", help="default: the current directory")
     c.add_argument("--provider")
     c.add_argument("--model")
@@ -414,6 +297,7 @@ def main() -> None:
     g.add_argument("-c", "--continue", dest="continue_", action="store_true",
                    help="resume this project's most recent session")
     g.add_argument("-r", "--resume", metavar="ID", help="resume a session by id or path")
+    c.add_argument("--permission-mode")
 
     tr = sub.add_parser("trust", help="trust a folder's .hx/settings.json, at its content (M13)")
     tr.add_argument("dir", nargs="?")
@@ -444,7 +328,8 @@ def main() -> None:
     if args.cmd == "replay":
         raise SystemExit(cmd_replay(args))
     if args.cmd == "chat":
-        raise SystemExit(asyncio.run(cmd_chat(args)))
+        from core import cli
+        raise SystemExit(cli.main(chat_argv(args)))
     if args.cmd == "trust":
         raise SystemExit(cmd_trust(args))
     if args.cmd == "permissions":

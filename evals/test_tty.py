@@ -1,111 +1,191 @@
-"""M14 -- hx chat under a real pseudo-terminal (spec TUI-2; walkthrough section 20).
+"""M14, M15 -- hx on a real pseudo-terminal (spec TUI-2, TUI-6, TUI-10, OBS-3,
+NFR-1, NFR-2; walkthrough M15 section 21).
 
-The renderer's styled path only runs when stdout is a terminal, so this test
-gives it one: os.openpty(), an 80x24 window, a scripted model that streams
-its first token 300 ms into the call. It checks that the bytes on the
-terminal use only the renderer's vocabulary (evals/vt.py raises otherwise),
-that the final screen holds the reply, and how long the first reply
-characters took to appear after Enter. macOS and Linux only.
+Only what a terminal can show is tested here; everything else is in-process
+(evals/test_tui.py). The driver is evals/term.py: a pty pair at 80x24, the
+lenient vt.py emulator (prompt_toolkit's measured vocabulary -- a twelfth code
+raises), and an answer to CSI 6 n. macOS and Linux only. Free: the scripted
+model everywhere, and OpenRouter only to build a client that sends nothing.
+
+    time to prompt   <= 1.0 s, five runs, scripted and OpenRouter (NFR-1)
+    Esc to idle      <= 500 ms from the Esc BYTE, during `sleep 30`; no process
+                     of the killed group survives (NFR-2)
+    first token      visible within 400 ms of a 300 ms scripted first token
+    a dialog         answered by real key bytes
+    a steer          typed while a tool runs, delivered in the same exchange
+    plain output     NO_COLOR: no colour codes; stdout a pipe: line mode, no
+                     escape bytes; stdin a pipe: exit 2
 """
 from __future__ import annotations
 
-import fcntl
-import json
 import os
-import select
-import struct
+import re
 import subprocess
 import sys
 import tempfile
-import termios
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from evals import vt                                            # noqa: E402
+from core.trace import read                                     # noqa: E402
+from evals.term import ESC, Tty                                  # noqa: E402
 
 REPLY = "Streaming works in a terminal, and the line is redrawn as it grows. " * 3
 
 
-def read_until(fd, needle: bytes, buf: bytearray, timeout: float = 20) -> float | None:
-    end = time.monotonic() + timeout
-    while needle not in buf:
-        left = end - time.monotonic()
-        if left <= 0:
-            return None
-        r, _, _ = select.select([fd], [], [], left)
-        if r:
+def test_time_to_prompt():
+    for provider in ("script", "openrouter"):
+        if provider == "openrouter":
             try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                return None
-            if not chunk:
-                return None
-            buf.extend(chunk)
-    return time.monotonic()
+                from core import config
+                config.require_key("openrouter")
+            except SystemExit:
+                print("    (openrouter: no key configured; skipped)")
+                continue
+        ms = []
+        for _ in range(5):
+            t = Tty.start(provider=provider)
+            try:
+                t.wait_for("hx>", 10)
+                ms.append(round((t.first_prompt_at - t.t0) * 1000))
+            finally:
+                t.close()
+        assert max(ms) <= 1000, (provider, ms)
+        test_time_to_prompt.measured = getattr(test_time_to_prompt, "measured", {})
+        test_time_to_prompt.measured[provider] = sorted(ms)
 
 
-def test_hx_chat_streams_on_a_terminal():
+def test_esc_reaches_idle_within_500_ms_and_leaves_no_process():
+    marker = "30.4242"
+    t = Tty.start(script=[{"calls": [{"name": "bash", "args": {"cmd": f"sleep {marker}"}}]},
+                          {"text": "stopped"}], flags=["--permission-mode", "bypass"])
+    try:
+        t.wait_for("hx>", 10)
+        t.type("run the long thing\r")
+        pid = None
+        end = time.monotonic() + 10
+        while pid is None and time.monotonic() < end:
+            out = subprocess.run(["pgrep", "-f", f"sleep {marker}"], capture_output=True,
+                                 text=True).stdout.split()
+            pid = int(out[0]) if out else None
+            time.sleep(0.02)
+        assert pid, "the tool never started"
+        pgid = os.getpgid(pid)
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        t.write(ESC)
+        t.wait_for("⎋ interrupted", 5)
+        ms = (time.monotonic() - t0) * 1000
+        assert ms <= 500, ms
+        try:
+            os.killpg(pgid, 0)
+            raise AssertionError("a process of the interrupted group survived")
+        except ProcessLookupError:
+            pass
+        test_esc_reaches_idle_within_500_ms_and_leaves_no_process.measured = round(ms)
+    finally:
+        t.close()
+
+
+def test_hx_streams_on_a_terminal():
+    t = Tty.start(script=[{"text": REPLY, "stream": {"first_ms": 300, "every_ms": 10, "size": 6}}])
+    try:
+        t.wait_for("hx>", 10)
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        t.type("go\r")
+        t_first = t.wait_for(REPLY[:12], 10)
+        ttfv = (t_first - t0) * 1000
+        t.wait_for("end_turn", 20)
+        assert REPLY.strip() in t.text().replace("\n", ""), t.text()
+        assert b"\x1b[" in bytes(t.raw)
+        assert ttfv <= 300 + 400, ttfv
+        test_hx_streams_on_a_terminal.measured = round(ttfv)
+    finally:
+        t.close()
+    assert t.error is None, t.error
+
+
+def test_a_dialog_answered_by_key_bytes():
+    t = Tty.start(script=[{"calls": [{"name": "bash", "args": {"cmd": "sed -n 1p a.txt"}}]},
+                          {"text": "printed it"}], files={"a.txt": "first line\n"},
+                  flags=["--permission-mode", "default"])
+    try:
+        t.wait_for("hx>", 10)
+        t.type("show the first line\r")
+        t.wait_for("needs your approval", 10)
+        t.wait_for("1-3 or", 3)                            # armed
+        t.type("1")
+        t.wait_for("end_turn", 10)
+        assert "first line" in t.text()
+        rec = read(t.trace())
+        pd = [e for e in rec.of("policy_decision") if e["tool"] == "bash"][0]
+        assert pd["answered"] == "approver" and pd["approved"] is True
+    finally:
+        t.close()
+
+
+def test_a_steer_typed_while_a_tool_runs():
+    t = Tty.start(script=[{"calls": [{"name": "bash", "args": {"cmd": "sleep 1"}}]},
+                          {"text": "done with pytest"}], flags=["--permission-mode", "bypass"])
+    try:
+        t.wait_for("hx>", 10)
+        t.type("run it\r")
+        t.wait_for("sleep 1", 5)
+        t.type("use pytest\r")
+        t.wait_for("queued", 3)
+        t.wait_for("end_turn", 10)
+        rec = read(t.trace())
+        assert [e["text"] for e in rec.of("user_steer")] == ["use pytest"]
+        assert len(rec.of("exchange_start")) == 1
+    finally:
+        t.close()
+
+
+def test_no_color_and_pipes():
+    t = Tty.start(script=[{"text": "**bold** and `code`"}], env={"NO_COLOR": "1"})
+    try:
+        t.wait_for("hx>", 10)
+        t.type("go\r")
+        t.wait_for("end_turn", 10)
+    finally:
+        t.close()
+    raw = bytes(t.raw).decode(errors="replace")
+    colours = re.findall(r"\x1b\[[0-9;]*(?:3[0-9]|9[0-7]|38;5;[0-9]+)[0-9;]*m", raw)
+    assert not colours, colours[:5]
+    # stdout a pipe, stdin a terminal: line mode, not one escape byte
+    import pty
     td = Path(tempfile.mkdtemp())
     (td / "ws").mkdir()
-    script = td / "s.json"
-    script.write_text(json.dumps({"turns": [{"text": REPLY, "stream": {
-        "first_ms": 300, "every_ms": 10, "size": 6}}]}))
-    master, slave = os.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-    env = {**os.environ, "HX_HOME": str(td / "home"), "HX_SANDBOX": "host", "TERM": "xterm-256color"}
-    env.pop("NO_COLOR", None)
-    p = subprocess.Popen([sys.executable, "-I", str(ROOT / "hx.py"), "chat", "--workspace",
-                          str(td / "ws"), "--provider", "script", "--model", str(script)],
-                         stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
+    sp = td / "s.json"
+    sp.write_text('{"turns": [{"text": "plain reply"}]}')
+    master, slave = pty.openpty()
+    p = subprocess.Popen([sys.executable, "-I", str(ROOT / "hx.py"), "--workspace",
+                          str(td / "ws"), "--provider", "script", "--model", str(sp)],
+                         stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env={**os.environ, "HX_HOME": str(td / "home"), "HX_SANDBOX": "host"})
     os.close(slave)
-    buf = bytearray()
-    try:
-        assert read_until(master, b"hx> ", buf), buf.decode(errors="replace")
-        t0 = time.monotonic()
-        os.write(master, b"go\n")
-        t_first = read_until(master, REPLY[:12].encode(), buf)
-        assert t_first is not None, buf.decode(errors="replace")
-        ttfv_ms = (t_first - t0) * 1000
-        end = time.monotonic() + 20
-        while buf.count(b"hx> ") < 2 and time.monotonic() < end:   # the prompt again
-            r, _, _ = select.select([master], [], [], 0.2)
-            if r:
-                buf.extend(os.read(master, 65536))
-        os.write(master, b"\x04")                      # Ctrl-D: close the session
-        p.wait(timeout=20)
-        try:
-            while True:
-                r, _, _ = select.select([master], [], [], 0.2)
-                if not r:
-                    break
-                chunk = os.read(master, 65536)
-                if not chunk:
-                    break
-                buf.extend(chunk)
-        except OSError:
-            pass
-    finally:
-        if p.poll() is None:
-            p.kill()
-        os.close(master)
-    out = buf.decode("utf-8", errors="replace")
-    assert "\x1b[" in out, "no escape codes at all: the styled path did not run"
-    screen = vt.Screen(80).feed(out).text()           # raises on a fourth cursor code
-    flat = screen.replace("\n", "")                  # rows joined: hard wraps cut mid-word
-    assert REPLY.strip() in flat, screen
-    assert "end_turn" in screen
-    # The first token comes 300 ms into the call; the session's own work before
-    # the call (assembly, the trace) is in this number too, unlike the pipe test.
-    assert ttfv_ms <= 300 + 400, ttfv_ms
-    test_hx_chat_streams_on_a_terminal.measured = round(ttfv_ms)
+    os.write(master, b"hello\n")
+    time.sleep(1.5)
+    os.write(master, b"\x04")
+    out, err = p.communicate(timeout=20)
+    os.close(master)
+    assert b"plain reply" in out, (out, err)
+    assert b"\x1b" not in out, out
+    # stdin a pipe: that is print mode's job
+    r = subprocess.run([sys.executable, "-I", str(ROOT / "hx.py"), "--workspace", str(td / "ws"),
+                        "--provider", "script", "--model", str(sp)], input="hi",
+                       capture_output=True, text=True, env={**os.environ,
+                                                            "HX_HOME": str(td / "home")})
+    assert r.returncode == 2 and "hx -p" in r.stderr, r
 
 
 if __name__ == "__main__":
-    t0 = time.monotonic()
-    test_hx_chat_streams_on_a_terminal()
-    print(f"  ok  test_hx_chat_streams_on_a_terminal  (first reply text "
-          f"{test_hx_chat_streams_on_a_terminal.measured} ms after Enter)")
-    print(f"tty: PASS  ({time.monotonic() - t0:.1f}s)")
+    t_all = time.monotonic()
+    for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:
+        fn()
+        m = getattr(fn, "measured", "")
+        print(f"  ok  {name}" + (f"  {m}" if m != "" else ""))
+    print(f"tty: PASS  ({time.monotonic() - t_all:.1f}s)")

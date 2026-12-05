@@ -60,6 +60,20 @@
     "discarded_chars": {"type": "integer"}
    }
   },
+  "steer": {
+   "type": "object",
+   "description": "M15: a display-only acknowledgement of the client's own input, written WITHOUT --include-partial-messages: steer_queued when a {type: user, steer: true} line was queued for the running exchange, steer_returned when an interrupt gave queued messages back unsent. Not a trace event: no seq. A delivered steer is the recorded user_steer event.",
+   "additionalProperties": true,
+   "required": ["type", "display", "session"],
+   "properties": {
+    "type": {"type": "string", "enum": ["steer_queued", "steer_returned"]},
+    "display": {"type": "boolean", "enum": [true]},
+    "session": {"type": ["string", "null"]},
+    "n": {"type": "integer"},
+    "text": {"type": "string"},
+    "texts": {"type": "array", "items": {"type": "string"}}
+   }
+  },
   "permission_request": {
    "type": "object",
    "description": "M13: written only under --permission-prompt stdio. The run waits for a stdin line {type: permission_response, id, allow, remember?, feedback?} with the same id. Not a trace event (no seq): the answer is recorded on the policy_decision.",

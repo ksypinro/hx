@@ -131,6 +131,38 @@ class RecordedInterrupts:
                                 "in_flight": in_flight, "repaired": [], "why": "crash"})
 
 
+class RecordedSteers:
+    """M15. take(turn) from the recording: each user_steer at the round it
+    entered, through the session's own _deliver_steers -- replay tests THIS
+    code, not a copy. queued_ms comes back as recorded, never compared."""
+
+    def __init__(self, session: Recording):
+        self.by_turn: dict[int, list] = {}
+        for e in session.of("user_steer"):
+            self.by_turn.setdefault(e["turn"], []).append(
+                (session.text(e["text"]), e.get("queued_ms", 0)))
+        self.items: list = []
+
+    def put(self, text):
+        raise RuntimeError("a replayed session takes no new steers")
+
+    def take(self, turn: int):
+        return self.by_turn.pop(turn, [])
+
+    def give_back(self):
+        return []
+
+
+def compare_steers(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """M15: every steer entered at the round it entered live."""
+    a = [(e["turn"], e["exchange"]) for e in recorded]
+    b = [(e["turn"], e["exchange"]) for e in replayed]
+    if a == b:
+        return []
+    turn = next((x[0] for x, y in zip(a, b) if x != y), (a or b)[0][0])
+    return [Divergence(turn, "steer", str(a), str(b))]
+
+
 class RecordedModel:
     """A ModelClient whose answers come out of a trace.
 
@@ -516,6 +548,7 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
     s = await Session.open(Path(ws), model, sink, tool_runner=stub,
                            summarize=summ, hooks=RecordedHooks(rec, oracle),
                            **recorded_config(rec))
+    s.steers = RecordedSteers(rec)                   # M15: steers land where they landed
     out = Replayed(model=model, stub=stub, sink=sink, summ=summ)
     script = exchanges(rec)
     oracle.last_exchange = script[-1][0]
@@ -577,6 +610,8 @@ def compare(rec: Recording, r: Replayed, *, crashed: bool = False) -> list[Diver
         # conversation -- the user's decision, not harness behaviour.
         div += compare_exchanges(rec.of("exchange_end"), new_x)
     div += compare_interrupts(rec.of("interrupted"), new_i)
+    div += compare_steers(rec.of("user_steer"),
+                          [e for e in sink.events if e["type"] == "user_steer"])
     div += compare_skills(rec)
     if r.overran:
         div.append(Divergence(r.overran.n + 1, "extra_turn",

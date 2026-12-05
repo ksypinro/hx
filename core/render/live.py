@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import time
+from typing import Protocol
 
 from . import diff as D
 from . import markdown
@@ -71,15 +72,24 @@ class Tail:
         self.out.flush()
 
 
+class Screen(Protocol):
+    """M15: where a LiveRenderer's output goes. M14's Tail writes three escape
+    codes to a stream; core/tui/screen.AppScreen hands lines to prompt_toolkit.
+    The renderer does not know which one it has (walkthrough section 08)."""
+    def draw(self, lines: list[str]) -> None: ...     # replace the live tail
+    def commit(self, lines: list[str]) -> None: ...   # final lines, above the tail
+    def erase(self) -> None: ...
+
+
 class LiveRenderer:
     def __init__(self, out, s: Style | None = None, *, text_of=text_of, clock=time.monotonic,
-                 spinner: bool = False):
+                 spinner: bool = False, screen: Screen | None = None):
         self.out = out
         self.s = s or Style.detect(out)
         self.text_of = text_of
         self.clock = clock
         self.spinner_on = spinner and self.s.live
-        self.tail = Tail(out, self.s)
+        self.tail = screen or Tail(out, self.s)          # M14's when none is given
         self.md = markdown.MdState()
         self.partial = ""             # live: text of the current line, not yet committed
         self.open_line = False        # plain: the last raw text did not end with "\n"

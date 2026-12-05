@@ -109,7 +109,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "0.14.0"
+        v = "0.15.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -131,11 +131,13 @@ def main(argv: list[str], chat=None) -> int:
         from . import config
         config.SANDBOX = args.sandbox
     if not args.print:
-        if chat is None:
-            print("hx: the interactive prompt arrives in M15; use hx -p or hx chat",
-                  file=sys.stderr)
+        # M15 (CLI-1): hx, hx "prompt", hx -c, hx -r -- the interactive session.
+        from .tui import run as interactive
+        try:
+            return interactive(args)
+        except UsageError as exc:
+            print(f"hx: {exc}", file=sys.stderr)
             return EXIT_USAGE
-        return chat(args)                  # M11's scaffold, until M15
     try:
         plan = prepare(args)
     except UsageError as exc:
@@ -331,7 +333,19 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None) -> None:
                                      "line": f"no permission request {msg.get('id')!r} is waiting"})
                     return
             elif kind == "user" and isinstance(msg.get("text"), str):
-                await inbox.put(msg)
+                if msg.get("steer") and s.busy:
+                    # M15 (SES-4): at once, like an interrupt -- the message joins
+                    # the RUNNING exchange at its next batch boundary.
+                    s.steer(msg["text"])
+                else:
+                    await inbox.put(msg)
+            elif kind == "permission_mode" and isinstance(msg.get("mode"), str):
+                # M15: the engine's mode setter, recorded (H1).
+                try:
+                    s.permissions.set_mode(msg["mode"], s.trace, why="input")
+                except (ValueError, PermissionError) as exc:
+                    await inbox.put({"type": "bad_input", "line": str(exc)})
+                    return
             elif kind == "close":
                 break
             else:
@@ -350,6 +364,30 @@ async def _next(inbox: asyncio.Queue, wake: asyncio.Event):
     for p in pending:
         p.cancel()
     return get.result() if get in done else None
+
+
+def stdin_is_stream() -> bool:
+    try:
+        mode = os.fstat(0).st_mode
+    except OSError:
+        return False
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
+async def send_all(s, text: str, out=None) -> list:
+    """M15: one exchange, then any messages still queued when it ended -- a
+    steer that arrived during the final reply -- as the next exchange, joined.
+    An interrupted exchange has given its queue back (H4): nothing follows."""
+    results = []
+    while True:
+        r = await s.send(text)
+        results.append(r)
+        if out is not None:
+            out.exchange(r.reply)
+        left = s.take_queued() if r.stop_reason != "interrupted" else []
+        if not left:
+            return results
+        text = "\n\n".join(left)
 
 
 # ---------- the stdio approver (M13, walkthrough section 16) -------------------
@@ -420,7 +458,8 @@ async def _open(args, plan, bus):
     if not ws.is_dir():
         raise UsageError(f"no such workspace: {ws}")
     try:
-        model = build(plan["provider"], args.model or plan["perms"].eff.scalars.get("model"))
+        model = build(plan["provider"], args.model or plan["perms"].eff.scalars.get("model"),
+                      deferred=plan.get("deferred", False))
     except SystemExit as exc:               # a missing key, an unknown provider
         raise UsageError(str(exc).removeprefix("hx: "))
     if args.continue_ or args.resume:
@@ -434,7 +473,8 @@ async def _open(args, plan, bus):
             s = await Session.resume(path, model, workspace=ws, bus=bus,
                                      permissions=plan["perms"], approve=plan.get("approve"),
                                      stream=plan.get("stream", False),
-                                     add_dirs=tuple(plan["perms"].eff.dirs))
+                                     add_dirs=tuple(plan["perms"].eff.dirs),
+                                     approve_network=plan.get("approve_network"))
         except (CannotResume, store.Locked) as exc:
             raise UsageError(str(exc))
         return s, True
@@ -447,6 +487,7 @@ async def _open(args, plan, bus):
                   model=model.name)
     s = await Session.open(ws, model, trace, bus=bus, approve=plan.get("approve"),
                            stream=plan.get("stream", False),
+                           approve_network=plan.get("approve_network"),
                            **session_kwargs(profile, ws, trace, model, perms=plan["perms"]))
     return s, False
 
@@ -484,14 +525,18 @@ async def run_print(args, plan) -> int:
     loop.add_signal_handler(signal.SIGINT, stopping.request, s, "sigint", EXIT_SIGINT)
 
     results, stop = [], None
+    reading = None
+    inbox: asyncio.Queue = asyncio.Queue()
     try:
-        if args.prompt or args.input_format == "text":
-            r = await s.send(first_message(args.prompt, plan["piped"], s))
-            results.append(r)
-            out.exchange(r.reply)
-        if args.input_format == "stream-json" and stopping.reason is None:
-            inbox: asyncio.Queue = asyncio.Queue()
+        if args.input_format == "stream-json" and stdin_is_stream():
+            # M15: read BEFORE the first exchange, so a steer sent during a -p
+            # prompt's exchange reaches it instead of waiting in the pipe.
             reading = asyncio.create_task(read_stream(s, inbox, approver))
+        if args.prompt or args.input_format == "text":
+            results += await send_all(s, first_message(args.prompt, plan["piped"], s), out)
+        if args.input_format == "stream-json" and stopping.reason is None:
+            if reading is None:
+                reading = asyncio.create_task(read_stream(s, inbox, approver))
             while stopping.reason is None:
                 item = await _next(inbox, stopping.wake)
                 if item is None or item["type"] == "close":
@@ -500,11 +545,10 @@ async def run_print(args, plan) -> int:
                     stop = "bad_input"
                     print(f"hx: bad input line: {item['line']}", file=sys.stderr)
                     break
-                r = await s.send(item["text"])
-                results.append(r)
-                out.exchange(r.reply)
-            reading.cancel()
+                results += await send_all(s, item["text"], out)
     finally:
+        if reading is not None:
+            reading.cancel()
         stop = stopping.reason or stop or (results[-1].stop_reason if results else "closed")
         await s.close(stop_reason=stop)     # session_end, SessionEnd hooks, the lock
         await pumping                       # the bus closed: every event is out

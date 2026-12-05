@@ -166,9 +166,42 @@ class Retrying:
         raise AssertionError("unreachable")
 
 
+class Deferred:
+    """M15 (NFR-1). A ModelClient whose provider SDK is imported in a thread
+    started at the first chance, off the critical path to the prompt: the
+    openai/anthropic imports are 527/481 ms (walkthrough section 05,
+    measurement 8). name and max_tokens come from configuration, so the
+    session, the banner and the trace need nothing from the SDK; the first
+    complete() waits for the real client. The key was checked already, so a
+    missing key still fails at start, before anything opens."""
+
+    def __init__(self, name: str, max_tokens: int, factory):
+        self.name, self.max_tokens = name, max_tokens
+        self._factory, self._client, self._future = factory, None, None
+
+    def start(self) -> None:
+        if self._future is None:
+            self._future = asyncio.get_running_loop().run_in_executor(None, self._factory)
+
+    async def client(self):
+        if self._client is None:
+            self.start()
+            self._client = await self._future
+        return self._client
+
+    async def complete(self, system, history, tools, **kw) -> Turn:
+        return await (await self.client()).complete(system, history, tools, **kw)
+
+
 def build(provider: str | None = None, model: str | None = None,
-          max_tokens: int | None = None) -> ModelClient:
+          max_tokens: int | None = None, *, deferred: bool = False) -> ModelClient:
     provider = (provider or config.PROVIDER).strip().lower()
+    if deferred and provider != "script":
+        name, mt = model or config.MODEL, max_tokens or config.MAX_TOKENS
+        config.require_key(provider)                 # fail at start, not on the first message
+        if provider not in ("openrouter", "openai", "anthropic"):
+            raise SystemExit(f"Unknown HX_PROVIDER={provider!r}")
+        return Deferred(name, mt, lambda: build(provider, name, mt))
     if provider == "script":
         # M12: the test bed's provider -- before the key check and before any
         # SDK import (core/scripted.py). `model` is the script's path.

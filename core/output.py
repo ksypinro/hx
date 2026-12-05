@@ -156,6 +156,9 @@ class JsonWriter(Writer):
         self.out.flush()
 
 
+STEER_KINDS = ("steer_queued", "steer_returned")
+
+
 class StreamWriter(Writer):
     """One json.dumps and one flush per line: a consumer reading line by line
     never sees half an object."""
@@ -168,7 +171,9 @@ class StreamWriter(Writer):
         if ev.get("display"):
             # M14: previews only when asked for (--include-partial-messages),
             # with the session id the trace's envelope would have carried.
-            if self.partials:
+            # M15: the steering acknowledgements always -- they answer the
+            # client's own input and are not drafts of model output (S7 holds).
+            if self.partials or ev.get("type") in STEER_KINDS:
                 self._line({**ev, "session": self.session})
             return
         self._line(ev)

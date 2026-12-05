@@ -178,7 +178,16 @@ class AnthropicMessagesClient:
                 else:
                     out.append({"role": "user", "content": [block]})
             elif isinstance(step, UserStep):
-                out.append({"role": "user", "content": step.text})
+                if (out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list)
+                        and out[-1]["content"]
+                        and out[-1]["content"][-1].get("type") == "tool_result"):
+                    # M15: a message right after tool results (a steer, M7's
+                    # wrap_up) is a trailing text block of THAT message -- where
+                    # this dialect wants text after results -- so the request
+                    # only grows and never relies on a server-side merge.
+                    out[-1]["content"].append({"type": "text", "text": step.text})
+                else:
+                    out.append({"role": "user", "content": step.text})
             elif isinstance(step, AssistantStep):
                 blocks: list[dict] = []
                 if step.turn.text:

@@ -178,5 +178,26 @@
   "turn",
   "attempt",
   "kind"
+ ],
+ "user_steer": [
+  "exchange",
+  "turn",
+  "text"
+ ],
+ "mode_changed": [
+  "old",
+  "new",
+  "why"
+ ],
+ "egress_learned": [
+  "host",
+  "port"
+ ],
+ "steer_queued": [
+  "n",
+  "text"
+ ],
+ "steer_returned": [
+  "texts"
  ]
 }

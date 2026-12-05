@@ -88,6 +88,13 @@ KINDS: dict[str, Kind] = {
     "assistant_delta": Kind(False, ("turn", "text"), "M14"),
     "tool_progress": Kind(False, ("turn", "index", "id", "name", "chars"), "M14"),
     "model_retrying": Kind(False, ("turn", "attempt", "kind"), "M14"),
+    # M15: the interactive prompt (walkthrough section 20)
+    "user_steer": Kind(True, ("exchange", "turn", "text"), "M15"),
+    "mode_changed": Kind(True, ("old", "new", "why"), "M15"),
+    "egress_learned": Kind(True, ("host", "port"), "M15"),
+    # display-only (M15): the queue's state, acknowledging the person's input
+    "steer_queued": Kind(False, ("n", "text"), "M15"),
+    "steer_returned": Kind(False, ("texts",), "M15"),
 }
 
 
