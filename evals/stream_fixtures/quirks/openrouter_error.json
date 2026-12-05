@@ -1,0 +1,35 @@
+{
+ "dialect": "openai",
+ "source": "hand-built from OpenRouter's streaming error documentation: an error chunk after HTTP 200",
+ "chunks": [
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": "Half a sen"
+     }
+    }
+   ]
+  },
+  {
+   "error": {
+    "code": 502,
+    "message": "Provider returned error"
+   },
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": ""
+     },
+     "finish_reason": "error"
+    }
+   ]
+  }
+ ],
+ "raises": {
+  "status": 502,
+  "kind": "overloaded"
+ }
+}

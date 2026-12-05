@@ -40,3 +40,11 @@ class ToolResult:
     """Did this call mutate the workspace? Curriculum 1.5 lists this under
     industry practice, and M6's no-progress detector is its consumer: a run of
     turns with changed=False everywhere is an agent spinning."""
+
+    diff: str | None = None
+    """M14: a unified diff of what edit_file / write_file did, for the screen
+    and `hx trace show` (spec TUI-4). Recorded on tool_call_end; NEVER shown to
+    the model -- `output` is unchanged, so the history and replay are too."""
+
+    diff_stat: tuple | None = None
+    """M14: (added, removed) lines of that diff."""

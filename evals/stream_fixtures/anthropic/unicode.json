@@ -1,0 +1,73 @@
+{
+ "dialect": "anthropic",
+ "source": "hand-built from the Anthropic Messages streaming reference -- the model's literal non-ASCII becomes json.dumps' \\u escapes",
+ "chunks": [
+  {
+   "type": "message_start",
+   "message": {
+    "model": "c",
+    "usage": {
+     "input_tokens": 3,
+     "output_tokens": 1
+    }
+   }
+  },
+  {
+   "type": "content_block_start",
+   "index": 0,
+   "content_block": {
+    "type": "tool_use",
+    "id": "t1",
+    "name": "bash",
+    "input": {}
+   }
+  },
+  {
+   "type": "content_block_delta",
+   "index": 0,
+   "delta": {
+    "type": "input_json_delta",
+    "partial_json": "{\"cmd\":\"echo —"
+   }
+  },
+  {
+   "type": "content_block_delta",
+   "index": 0,
+   "delta": {
+    "type": "input_json_delta",
+    "partial_json": " «x»\"}"
+   }
+  },
+  {
+   "type": "message_delta",
+   "delta": {
+    "stop_reason": "tool_use"
+   },
+   "usage": {
+    "output_tokens": 5
+   }
+  }
+ ],
+ "expect": {
+  "text": "",
+  "calls": [
+   {
+    "id": "t1",
+    "name": "bash",
+    "raw_args": "{\"cmd\": \"echo \\u2014 \\u00abx\\u00bb\"}"
+   }
+  ],
+  "finish_reason": "tool_use",
+  "usage": {
+   "input_tokens": 3,
+   "output_tokens": 5,
+   "cached_tokens": 0,
+   "cache_write_tokens": 0,
+   "cost_usd": null
+  },
+  "meta": {
+   "served_by": "anthropic",
+   "resolved_model": "c"
+  }
+ }
+}

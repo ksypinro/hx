@@ -84,9 +84,10 @@ KINDS: dict[str, Kind] = {
     # the eval runner, through append_event()
     "canary": Kind(True, (), "M9"),
     "grade": Kind(True, (), "M1"),
-    # display-only, reserved: emitted from M14
-    "assistant_delta": Kind(False, ("text",), "M14"),
-    "tool_progress": Kind(False, ("id",), "M14"),
+    # display-only (M14): previews, published and never written (rule S1)
+    "assistant_delta": Kind(False, ("turn", "text"), "M14"),
+    "tool_progress": Kind(False, ("turn", "index", "id", "name", "chars"), "M14"),
+    "model_retrying": Kind(False, ("turn", "attempt", "kind"), "M14"),
 }
 
 

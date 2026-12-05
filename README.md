@@ -3,13 +3,12 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M13 — settings, trust and permissions.** The pilot (M0–M10)
-is complete; the CLI track (M11–M22) grows hx into a coding agent you use
-every day. M11 made sessions; M12 made `hx -p`, the scriptable front door;
-M13 gives the gate a memory -- layered settings, permission modes and
-allow/ask/deny rules -- and a boundary: a repository's own settings stay
-inert until you trust the folder, at its content, and can never raise their
-own privilege. The plan is in the course repository's `hx-cli/`.
+**Currently at: M14 — streaming and the renderer.** The pilot (M0–M10) is
+complete; the CLI track (M11–M22) grows hx into a coding agent you use every
+day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
+the gate a memory and a boundary; M14 streams replies as they are generated
+and renders the session -- Markdown, one line per tool call with its output
+folded, diffs for edits -- without changing a byte of what is recorded. The plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -31,7 +30,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M10`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m10-evolution-seed.html) ·
 [`M11`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m11-sessions-not-runs.html) ·
 [`M12`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html) ·
-[`M13`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html)
+[`M13`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html) ·
+[`M14`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html)
 
 ---
 
@@ -56,7 +56,7 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 0.13.0 (<harness sha>)
+hx --version                     # hx 0.14.0 (<harness sha>)
 ```
 
 Print mode: one run, the result on stdout, an exit code a script can trust
@@ -97,6 +97,14 @@ repository on purpose) · `<repo>/.hx/settings.json` (only once trusted, and
 capped: no permissive mode, extra directories, egress or whole-tool allows) ·
 `~/.hx/settings.json`. `--bare` reads no settings files. `hx -p` never
 auto-trusts a folder; `--trust-workspace` trusts it for one run.
+
+Streaming (M14). A session streams when someone is watching it: `hx chat`,
+`--verbose` (the live view on stderr; stdout is unchanged) and
+`--include-partial-messages` (stream-json gains `assistant_delta`,
+`tool_progress` and `model_retrying` lines). The Gym and a plain `hx -p` do
+not. `NO_COLOR` turns colour off; a pipe gets plain lines with no escape
+codes; `HX_STREAM=0` never streams. `hx trace show <id>` draws a recorded
+session through the same renderer (`--transcript` for M1's raw transcript).
 
 `--provider script --model file.json` replays canned replies through the real
 harness: no key, no network (`core/scripted.py`; `evals/test_cli.py` uses it).
@@ -145,6 +153,10 @@ python evals/test_rules.py                 # M13: the rule grammar, 49 cases
 python evals/test_permissions.py           # M13: the 35-cell decision table, the order, readers, redirects, suggestions, learning
 python evals/test_settings.py              # M13: layers, merge, strict files, the cap, the five trust states
 python evals/redecide.py --fixture         # M13: no recorded decision gets stricter than M12's
+python evals/test_stream.py                # M14: the folds -- fixtures, one fold two feeds, every recorded reply re-chunked
+python evals/stream_replay.py --fixtures   # M14: replay with every reply passing through a stream
+python evals/test_render.py                # M14: the renderer -- convergence, wrap, plain mode, folding, diffs
+python evals/test_tty.py                   # M14: hx chat on a real pseudo-terminal
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -244,6 +256,9 @@ core/
   settings.py    M13: settings layers, strict JSON, merge rules, the project cap
   trust.py       M13: ~/.hx/trust.json, folder trust pinned to the config's hash
   rules.py       M13: Tool(spec) rules -- parse, match words and resolved paths, wrappers
+  stream.py      M14: one fold per wire dialect (OpenAI, Anthropic); deltas; mid-stream errors
+  render/        M14: the renderer -- style, markdown, tools, diff, live (replaces render.py,
+                 kept as render_m11.py)
   permissions.py M13: categories, the mode table, the evaluation order, suggestions, learning
   schema.py      M12's JSON Schema subset (moved from evals/ at M13); schemas/settings.1.json
   output.py      M12: the result and the three writers (text, json, stream-json)
@@ -305,6 +320,11 @@ evals/
   schemas/       M12: hx.result.1.json, hx.stream.1.json, kinds.1.json, a 40-line validator
   m12_gate.py    M13: M12's gate rules, frozen -- the reference redecide.py compares against
   redecide.py    M13: re-decide every recorded call with M12's gate and M13's
+  streams.py     M14: encoders, a Turn as a stream in each dialect (the property tests)
+  stream_fixtures/  M14: hand-built streams per dialect and the quirks; captured/ for live
+  stream_replay.py  M14: replay with every reply passing through a stream
+  vt.py          M14: a 40-line terminal emulator, for comparing screens
+  capture_stream.py M14: LIVE, costs money -- record real streams as fixtures
   metrics.py     derived metrics, extracted from traces and nothing else
   fixtures/      committed recordings — this is what makes replay keyless
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
@@ -312,6 +332,101 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M14
+
+No model calls: every check runs on fixtures, the scripted provider, or the
+recorded corpus, and the free suite stays free. Measured on macOS. Tutorial:
+[`m14-streaming-renderer.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html).
+
+- [x] **One fold per dialect** (MOD-2, S3): `core/stream.py`'s `OpenAIFold`
+      and `AnthropicFold` are the only code that builds a Turn. Both
+      adapters' non-streaming branches feed them one synthetic chunk
+      (`as_chunk`, `as_events`); a fake transport checks both branches of
+      both adapters give the same Turn, that `include_usage` is sent, and
+      that the stream is closed after use and on cancel
+- [x] **Streamed equals non-streamed**: 14 hand-built fixtures (both dialects
+      and four defensive quirks) fold to their expected Turns; every recorded
+      response in the committed fixtures, re-chunked under three seeds,
+      round-trips in both dialects; **all 3,164 local recordings replay with
+      the same verdict when every reply (20,370) passes through a stream**
+      (`stream_replay.py`, 53 s); and the SDKs' **own accumulators** -- code hx
+      did not write -- agree with hx's fold on 211 of 213 streams. The 2 that
+      differ are the cut-off tool calls (below)
+- [x] **Usage survives streaming**: `stream_options.include_usage` is sent;
+      OpenRouter's `cost` and `provider` survive `model_dump()` (checked on
+      SDK objects built from documented responses); a stream with no usage
+      chunk gives zero usage, which M5 and M12 handle as unreported
+- [x] **Previews never reach the record** (S1, S6): no display kind in any
+      trace; every preview of a round precedes its `model_response`; the
+      concatenated `assistant_delta` texts equal the recorded text; coalescing
+      publishes the first delta at once, then one event per 50 ms with a
+      deadline timer
+- [x] **Time to first visible token** (TUI-2): with a scripted first token
+      at 300 ms, the first `assistant_delta` reaches the pipe after **301 ms**
+      (worst of 3), and `ttft_ms` records 300-ish. On a real pseudo-terminal
+      the first reply characters appear **353 ms after Enter** (that also
+      includes the session's own work before the call)
+- [x] **Retries and resets** (MOD-4): a scripted mid-stream disconnect shows
+      `model_retrying` at once with `discarded_chars`, records `model_retry`
+      with the same number, and the reply after the reset is the record
+- [x] **Interrupts mid-stream**: the HTTP stream is closed on cancel;
+      `interrupted.shown_chars` records what a person saw; the screen says
+      the model will not see the partial reply (the history keeps M11's
+      placeholder)
+- [x] **The renderer** (TUI-3, TUI-4): for every scripted streaming session
+      at widths 80 and 37, the live screen equals the trace-show screen with
+      **0 redraws**; `bash` folds to its last three lines, other tools to their
+      first three; edit diffs are recorded on `tool_call_end` (never shown to
+      the model) and rendered whole up to 40 lines, new files to 8
+- [x] **Streaming Markdown**: lines commit styled at their newline; fences
+      are tracked; the wrap tests at 80, 81, 160 and 161 columns never lose a
+      line of history
+- [x] **NO_COLOR and pipes** (TUI-10): zero escape bytes on a pipe and with
+      `TERM=dumb`; `NO_COLOR` removes SGR but keeps the live tail;
+      `evals/vt.py` raises on any cursor code beyond the three
+- [x] **Nothing else moved**: stdout in `text` mode is byte-identical with
+      and without `--verbose` (C1); the six fixtures replay identically; the
+      **corpus replay of all 2,593 recordings is identical to M13's**, verdict
+      for verdict; the Gym does not stream; the free suite -- 34 entries now --
+      passes in about **155 s**
+- [ ] **Live captures**: `evals/capture_stream.py` (OpenRouter, about $0.002
+      a capture) is written and not run -- it costs money. Until it runs, the
+      OpenAI dialect is verified against the documentation and the SDK's
+      accumulator, never a real stream; the Anthropic dialect the same, and
+      its adapter remains UNVERIFIED LIVE
+
+Found during the build, beyond the walkthrough:
+
+- **The SDKs' accumulators run offline.** The walkthrough's level 3 needed
+  live captures to bring in an independent fold. Both SDKs' accumulators
+  (`openai.lib.streaming.chat.ChatCompletionStreamState`, `anthropic`'s
+  `accumulate_event`) take parsed events with no network, so they now check
+  hx's fold on every fixture and every re-chunked recorded reply, for free.
+- **The cut-off tool call, measured.** On a reply cut by `max_tokens` inside a
+  call's arguments, the Anthropic SDK's partial-JSON parser returns
+  `{"path": "a.py"}` -- a call that looks complete and has silently lost its
+  content -- and the OpenAI SDK raises `LengthFinishReasonError`. hx keeps
+  the raw text with `args=None`, and M0's repair prompt asks again. The three
+  disagree; hx's is the one that cannot run a half-written call.
+- **The scripted model sits behind `Retrying` now**, so a scripted
+  mid-stream fault exercises the same reset path as a live one.
+- **The encoders had to speak each dialect's stop words.** A recorded Turn
+  says `tool_calls`; an Anthropic stream says `tool_use`. The Anthropic SDK
+  rejected the first version, which is exactly what an independent
+  implementation is for.
+- **The render golden changed shape, not only content.** The walkthrough
+  said it would only gain folded output and diff lines; the tool-line format
+  changed too (a status mark and the key argument). Re-recorded and reviewed.
+- **`hx chat`'s line-mode ask pauses the renderer**, so the prompt and the
+  live tail never fight over the same rows.
+
+Known gaps, each with its milestone: no syntax highlighting, tables raw
+(exercise); display width ignores grapheme clusters (exercise); no full-output
+toggle (M15); reasoning text not shown (by design); subagents do not stream
+(M20); a gateway keeping a dead stream alive with keep-alives can hang until
+the retry budget (M22); the cost of a discarded partial stream is unknown
+(M16); no live capture yet.
 
 ## Definition of done for M13
 

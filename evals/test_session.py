@@ -140,7 +140,7 @@ def test_move_is_event_identical():
     from evals import m11_scenarios as m
     gold = json.loads(m.GOLDEN.read_text())
     for name, scenario in m.SCENARIOS.items():
-        new = [e for e in m.m13_normalize(scenario()) if e["type"] not in m.NEW_KINDS]
+        new = [e for e in m.normalize(scenario()) if e["type"] not in m.NEW_KINDS]
         if name == "model_error":
             new = [e for e in new if e["type"] != "session_end"]
         old = gold[name]

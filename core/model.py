@@ -49,9 +49,23 @@ class ContextExceeded(ModelError):
     """The prompt no longer fits. M5's compaction is the handler."""
 
 
+def _body_status(exc: Exception) -> int | None:
+    """M14: an error raised from INSIDE a stream has no HTTP status (the
+    response was a 200); its code is in the error body the provider sent."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        code = body.get("code") or (body.get("error") or {}).get("code") \
+            if isinstance(body.get("error"), dict) else body.get("code")
+        try:
+            return int(code)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def classify(exc: Exception) -> str:
     name = type(exc).__name__
-    status = getattr(exc, "status_code", None)
+    status = getattr(exc, "status_code", None) or _body_status(exc)
     msg = str(exc).lower()
     if name in ("APITimeoutError", "APIConnectionError", "ReadTimeout",
                 "ConnectTimeout", "RemoteProtocolError"):
@@ -108,24 +122,43 @@ class Retrying:
         return min(30.0, 2.0 ** attempt) * (0.5 + 0.5 * self._rng())
 
     async def complete(self, system, history, tools, *,
-                       cache: CachePlan | None = None) -> Turn:
+                       cache: CachePlan | None = None, on_delta=None, on_retry=None) -> Turn:
+        """M14: on_delta is passed through (only when given: a client that
+        streams nothing never sees it). A retry after part of a reply was
+        previewed calls on_retry at once, with how much the screen must throw
+        away; the record still gets every attempt on Turn.meta, as before."""
         start = time.monotonic()
         attempts: list[dict] = []
         for attempt in range(1, self.max_attempts + 1):
+            shown = 0
+
+            def counted(d):
+                nonlocal shown
+                shown += len(getattr(d, "text", ""))
+                on_delta(d)
+
+            kw = {"cache": cache}
+            if on_delta is not None:
+                kw["on_delta"] = counted
             try:
-                turn = await self.inner.complete(system, history, tools,
-                                                 cache=cache)
+                turn = await self.inner.complete(system, history, tools, **kw)
             except Exception as exc:          # noqa: BLE001 -- classified below
                 kind = classify(exc)
                 spent = time.monotonic() - start
-                attempts.append({"attempt": attempt, "kind": kind,
-                                 "error": str(exc)[:300],
-                                 "spent_s": round(spent, 1)})
+                a = {"attempt": attempt, "kind": kind, "error": str(exc)[:300],
+                     "spent_s": round(spent, 1)}
+                if shown:
+                    a["discarded_chars"] = shown       # M14: what the screen lost
+                attempts.append(a)
                 if (kind not in RETRYABLE or attempt == self.max_attempts
                         or spent > self.budget_s):
                     cls = ContextExceeded if kind == CONTEXT_LENGTH else ModelError
                     raise cls(kind, exc, attempts) from exc
-                await self._sleep(self.delay(exc, attempt))
+                wait = self.delay(exc, attempt)
+                if on_retry is not None:              # live: the preview is void NOW
+                    on_retry({"attempt": attempt + 1, "kind": kind,
+                              "delay_s": round(wait, 1), "discarded_chars": shown})
+                await self._sleep(wait)
                 continue
             if attempts:
                 turn.meta["retries"] = attempts
@@ -142,7 +175,9 @@ def build(provider: str | None = None, model: str | None = None,
         from .scripted import ScriptModel
         if not model:
             raise SystemExit("hx: --provider script needs --model <script.json>")
-        return ScriptModel(model)
+        # M14: behind the one retry policy too, so a scripted mid-stream
+        # fault exercises the same reset path a live one does.
+        return Retrying(ScriptModel(model))
     max_tokens = max_tokens or config.MAX_TOKENS
     model = model or config.MODEL
     key = config.require_key(provider)

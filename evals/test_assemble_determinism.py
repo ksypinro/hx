@@ -265,6 +265,12 @@ def test_native_anthropic_usage_is_normalised():
     class Resp:
         content, stop_reason, usage, model = [], "end_turn", U(), "claude-x"
 
+        def model_dump(self):          # M14: the adapter feeds the dump to the fold
+            return {"content": [], "stop_reason": "end_turn", "model": "claude-x",
+                    "usage": {k: getattr(U, k) for k in (
+                        "input_tokens", "output_tokens", "cache_read_input_tokens",
+                        "cache_creation_input_tokens")}}
+
     class Msgs:
         async def create(self, **kw):
             self.kw = kw

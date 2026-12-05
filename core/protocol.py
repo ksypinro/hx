@@ -171,6 +171,12 @@ class ModelClient(Protocol):
 
     `name` identifies the model in traces. `complete` takes the system prompt,
     the neutral history, and the tool specs; it returns exactly one Turn.
+
+    M14: a client MAY also accept `on_delta`, a callback that receives
+    core.stream deltas (previews) while the reply is generated. The session
+    passes it only to clients whose complete() declares it, so a client that
+    never streams -- a recording, a fake -- is still correct (rule S2). The
+    returned Turn is the same either way (rule S3).
     """
 
     name: str

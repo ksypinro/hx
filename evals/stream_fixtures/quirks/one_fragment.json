@@ -1,0 +1,50 @@
+{
+ "dialect": "openai",
+ "source": "hand-built: a defensive case from gateway reports, not observed in hx's corpus (walkthrough section 07): the whole call in one fragment",
+ "chunks": [
+  {
+   "choices": [
+    {
+     "index": 0,
+     "delta": {
+      "content": null,
+      "tool_calls": [
+       {
+        "index": 0,
+        "id": "c1",
+        "type": "function",
+        "function": {
+         "name": "grep",
+         "arguments": "{\"pattern\": \"TODO\"}"
+        }
+       }
+      ]
+     },
+     "finish_reason": "tool_calls"
+    }
+   ]
+  }
+ ],
+ "expect": {
+  "text": "",
+  "calls": [
+   {
+    "id": "c1",
+    "name": "grep",
+    "raw_args": "{\"pattern\": \"TODO\"}"
+   }
+  ],
+  "finish_reason": "tool_calls",
+  "usage": {
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "cached_tokens": 0,
+   "cache_write_tokens": 0,
+   "cost_usd": null
+  },
+  "meta": {
+   "served_by": null,
+   "resolved_model": null
+  }
+ }
+}

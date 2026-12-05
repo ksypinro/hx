@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import inspect
+import re
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -41,6 +43,7 @@ from .extension import Extension, system_for
 from .model import ContextExceeded, ModelError
 from .protocol import (AssistantStep, ToolStep, UserStep, call_json, step_json,
                        turn_index)
+from .stream import ArgsDelta, CallStart, TextDelta
 from .tools import ToolResult
 from .trace import digest
 
@@ -61,6 +64,96 @@ INTERRUPTED_CALL = ("[interrupted: the user stopped this call before it finished
                     "Anything it changed may be half-done; check before relying on it.]")
 NOT_RUN = "[not run: the user interrupted before this call started.]"
 INTERRUPTED_REPLY = "[The user interrupted this request before you replied.]"
+
+
+# ---------- M14: previews (walkthrough section 11) -------------------------------
+
+KEY = re.compile(r'"(path|cmd|pattern|name|question)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+WINDOW_S = 0.05            # walkthrough section 05, measurement 7: 14% of per-token events
+
+
+class Previews:
+    """Deltas -> display-only bus events (rule S6). The first goes out at once
+    -- that is time-to-first-visible-token -- and the rest are merged into one
+    event per window. A timer flushes a window a pause would otherwise strand:
+    coalescing needs a DEADLINE, not just a counter. Display events may be
+    coalesced here, by their producer; the bus never drops anything, and
+    recorded events are never touched -- M11's open question, answered."""
+
+    def __init__(self, bus, turn: int):
+        self.bus, self.turn = bus, turn
+        self.text: list[str] = []
+        self.args: dict[int, list[str]] = {}
+        self.calls: dict[int, CallStart] = {}
+        self.dirty: set[int] = set()
+        self.first_at = self.last_at = None
+        self.shown = 0                       # characters of text published
+        self._timer = None
+
+    def __call__(self, d) -> None:            # the model's on_delta
+        now = time.monotonic()
+        self.first_at = self.first_at or now
+        if isinstance(d, TextDelta):
+            self.text.append(d.text)
+        elif isinstance(d, CallStart):
+            self.flush()                     # a new tool line: never merged into text
+            self.calls[d.index] = d
+            self.args[d.index] = []
+            self.bus.display("tool_progress", turn=self.turn, index=d.index,
+                             id=d.id, name=d.name, chars=0, key=None)
+            self.last_at = time.monotonic()
+            return
+        elif isinstance(d, ArgsDelta):
+            self.args.setdefault(d.index, []).append(d.text)
+            self.dirty.add(d.index)
+        if self.last_at is None or now - self.last_at >= WINDOW_S:
+            self.flush()
+        elif self._timer is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self.flush()
+                return
+            self._timer = loop.call_later(max(0.0, WINDOW_S - (now - self.last_at)), self.flush)
+
+    def flush(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if self.text:
+            chunk = "".join(self.text)
+            self.text, self.shown = [], self.shown + len(chunk)
+            self.bus.display("assistant_delta", turn=self.turn, text=chunk)
+        for i in sorted(self.dirty):
+            if i in self.calls:
+                raw = "".join(self.args.get(i, ()))
+                m = KEY.search(raw)          # display only: never parsed as JSON
+                self.bus.display("tool_progress", turn=self.turn, index=i,
+                                 id=self.calls[i].id, name=self.calls[i].name,
+                                 chars=len(raw), key=m.group(2) if m else None)
+        self.dirty.clear()
+        self.last_at = time.monotonic()
+
+    def reset(self, info: dict) -> None:      # Retrying's on_retry
+        self.flush()
+        self.bus.display("model_retrying", turn=self.turn, **info)
+        self.args, self.calls, self.dirty = {}, {}, set()
+
+
+_ACCEPTS: dict = {}
+
+
+def _accepts(fn, name: str) -> bool:
+    """Rule S2: pass on_delta / on_retry only to a client that declares them."""
+    key = (getattr(fn, "__func__", fn), name)
+    if key not in _ACCEPTS:
+        try:
+            params = inspect.signature(fn).parameters
+            _ACCEPTS[key] = name in params or any(
+                p.kind is p.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            _ACCEPTS[key] = False
+    return _ACCEPTS[key]
 
 
 class SessionBusy(RuntimeError):
@@ -88,6 +181,7 @@ class _Phase:
     at: str = "between"                # model | tools | compaction | stop | between
     call_id: str | None = None
     t0: float = field(default_factory=time.perf_counter)
+    previews: object = None            # M14: the model call's Previews, when streaming
 
     def elapsed_ms(self) -> int:
         return round((time.perf_counter() - self.t0) * 1000)
@@ -152,8 +246,13 @@ class Session:
                    tool_shapes: int | None = None,
                    system_append: str = "", max_cost_usd: float | None = None,
                    profile: str | None = None, bus=None,
-                   permissions=None, approve=None, add_dirs: tuple = ()) -> "Session":
+                   permissions=None, approve=None, add_dirs: tuple = (),
+                   stream: bool = False) -> "Session":
         s = cls()
+        # M14: preview replies as they are generated. A front end with someone
+        # watching sets it (hx chat, --verbose, --include-partial-messages);
+        # the Gym does not, so its numbers stay comparable.
+        s.stream = stream
         # M13. None means Permissions.builtin(): acceptEdits, no files read --
         # the Gym's configuration and every library caller's: explicit,
         # recorded, the same on every machine. Front ends pass what
@@ -412,6 +511,16 @@ class Session:
                         low=b.low_water if b.tokens else None, **ev)
         return ev
 
+    async def _complete(self, system, history, plan, previews):
+        kw = {"cache": plan}
+        if previews is not None:
+            fn = self.model.complete
+            if _accepts(fn, "on_delta"):
+                kw["on_delta"] = previews
+            if _accepts(fn, "on_retry"):
+                kw["on_retry"] = previews.reset
+        return await self.model.complete(system, history, self.session_specs, **kw)
+
     def _context_assembled(self, assembled) -> None:
         system, history = assembled.system, list(assembled.history)
         self.trace.emit(
@@ -514,11 +623,11 @@ class Session:
                 self._context_assembled(assembled)
 
                 # One call, one normalised Turn.
-                t0 = time.perf_counter()
-                self._phase = _Phase("model")
+                t0, t0_mono = time.perf_counter(), time.monotonic()
+                previews = Previews(self.bus, turn) if self.stream else None
+                self._phase = _Phase("model", previews=previews)
                 try:
-                    reply = await self.model.complete(system, history, self.session_specs,
-                                                      cache=assembled.plan)
+                    reply = await self._complete(system, history, assembled.plan, previews)
                 except ContextExceeded as exc:
                     # The provider's real window disagreed with our estimate. One
                     # emergency compaction -- eviction only -- then ONE retry.
@@ -537,9 +646,10 @@ class Session:
                     assembled = _loop.assemble({"history": self.history}, env, cfg)
                     system, history = assembled.system, list(assembled.history)
                     self._context_assembled(assembled)
-                    self._phase = _Phase("model")
-                    reply = await self.model.complete(system, history, self.session_specs,
-                                                      cache=assembled.plan)
+                    self._phase = _Phase("model", previews=previews)
+                    reply = await self._complete(system, history, assembled.plan, previews)
+                if previews is not None:
+                    previews.flush()             # every preview BEFORE the record (S6)
                 self._phase = _Phase()
                 latency_ms = round((time.perf_counter() - t0) * 1000)
                 for a in reply.meta.get("retries", []):
@@ -566,6 +676,10 @@ class Session:
                     resolved_model=reply.meta.get("resolved_model"),
                     wire_prefix_sha=reply.meta.get("wire_prefix_sha"),
                     latency_ms=latency_ms,
+                    # M14: the first delta's arrival, when streamed. A fact about the
+                    # call like latency_ms: recorded, never compared by replay.
+                    ttft_ms=(round((previews.first_at - t0_mono) * 1000)
+                             if previews is not None and previews.first_at else None),
                     since_compaction=self.since,
                     text=reply.text,
                     # A call that is never executed -- M3 denies it -- still happened.
@@ -693,6 +807,9 @@ class Session:
                        exit_code=result.exit_code,
                        truncated=result.truncated or seen is not None,
                        changed=result.changed,
+                       # M14: recorded for the screen, never seen by the model
+                       **({"diff": result.diff, "diff_stat": list(result.diff_stat)}
+                          if result.diff else {}),
                        output_sha=digest(result.output),
                        ms=round((time.perf_counter() - t1) * 1000))
             seen = result.output if seen is None else seen
@@ -740,9 +857,16 @@ class Session:
         elif p.at in ("model", "compaction"):
             self.history.append(UserStep(INTERRUPTED_REPLY))
             self.appended.append(INTERRUPTED_REPLY)
+        shown = None
+        if p.previews is not None:
+            p.previews.flush()
+            shown = p.previews.shown or None
         self.trace.emit("interrupted", exchange=x.n, turn=self.turn, at=p.at,
                         in_flight=p.call_id if p.at == "tools" else None,
-                        repaired=repaired, why=why)
+                        repaired=repaired, why=why,
+                        # M14: how much of the dropped reply a person SAW. A number,
+                        # never the text: the history keeps M11's placeholder.
+                        **({"shown_chars": shown} if shown else {}))
         x.stop_reason = "interrupted"
         return self._end_exchange(x)
 
@@ -826,7 +950,7 @@ class Session:
 
     @classmethod
     async def resume(cls, path, model, *, workspace, bus=None, permissions=None,
-                     approve=None, add_dirs: tuple = ()) -> "Session":
+                     approve=None, add_dirs: tuple = (), stream: bool = False) -> "Session":
         """Replay the trace into a fresh Session, repair an unfinished exchange,
         then go live on the same file. Refuses what it cannot replay."""
         from .replay import compare, rebuild, unfinished_exchange
@@ -859,6 +983,7 @@ class Session:
         s.permissions = permissions or Permissions.builtin()
         s.permissions.workspace = Path(workspace).resolve()
         s.approve, s.add_dirs = approve, tuple(add_dirs)
+        s.stream = stream
         await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
         return s
 
