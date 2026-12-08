@@ -35,7 +35,8 @@ COST_REPORTING = {"openrouter", "script"}   # providers whose responses carry co
 
 # Flags a later milestone adds. Accepting and ignoring one would hand a script
 # a run that silently did not do what it asked; refusing names the milestone.
-LATER = {"--fork-session": "M17", "--name": "M17"}
+# M17 built the last two (--fork-session, --name).
+LATER: dict[str, str] = {}
 MODES = ("default", "acceptEdits", "plan", "dontAsk", "bypass", "bypassPermissions")
 
 
@@ -70,7 +71,11 @@ def parser() -> argparse.ArgumentParser:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("-c", "--continue", dest="continue_", action="store_true",
                    help="resume this project's most recent session")
-    g.add_argument("-r", "--resume", metavar="ID", help="resume a session by id or path")
+    g.add_argument("-r", "--resume", metavar="ID", help="resume a session by id, name or path")
+    # M17 (SES-7, SES-8)
+    ap.add_argument("--fork-session", dest="fork_session", action="store_true",
+                    help="with -c or -r: continue a copy; the original is left untouched")
+    ap.add_argument("--name", help="name the session (hx -r NAME resumes it)")
     ap.add_argument("--model")
     ap.add_argument("--provider")
     ap.add_argument("--workspace", help="default: the current directory")
@@ -109,7 +114,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "0.16.0"
+        v = "1.0.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -181,6 +186,7 @@ def prepare(args) -> dict:
                      or args.append_system_prompt or args.append_system_prompt_file):
         raise UsageError("a resumed session keeps the configuration it was started "
                          "with (its limits, profile and prompt are recorded)")
+    check_session_flags(args)
     append = args.append_system_prompt or ""
     if args.append_system_prompt_file:
         try:
@@ -210,6 +216,18 @@ def prepare(args) -> dict:
     stream = bool(args.verbose or args.partials) and os.getenv("HX_STREAM", "1") != "0"
     return {"append": append, "piped": piped, "provider": provider, "perms": perms,
             "profile": profile, "stream": stream}
+
+
+def check_session_flags(args) -> None:
+    """M17: --fork-session needs a session to fork; --name must be a name."""
+    if getattr(args, "fork_session", False) and not (args.continue_ or args.resume):
+        raise UsageError("--fork-session needs -c or -r ID: there is nothing to fork")
+    if getattr(args, "name", None) is not None:
+        from .store import BadName, check_name
+        try:
+            args.name = check_name(args.name)
+        except BadName as exc:
+            raise UsageError(f"--name: {exc}")
 
 
 def _rules(flag: str, texts) -> tuple:
@@ -509,6 +527,13 @@ async def _open(args, plan, bus):
             raise UsageError(str(exc))
         if path is None:
             raise UsageError("no session to continue in this project")
+        if getattr(args, "fork_session", False):
+            # M17 (SES-7): continue a COPY. The original is read once and never
+            # written, so its hash stays what it was (R8).
+            try:
+                path = store.fork(path, ws, name=getattr(args, "name", None))
+            except (OSError, ValueError) as exc:
+                raise UsageError(f"cannot fork {path}: {exc}")
     # M16 (MOD-1): /model, then --model, then HX_MODEL / settings. A resumed
     # session continues with the model it last switched to.
     name = args.model or (last_model(path) if path else None) \
@@ -531,6 +556,8 @@ async def _open(args, plan, bus):
         except (CannotResume, store.Locked) as exc:
             raise UsageError(str(exc))
         s.provider = plan["provider"]
+        if getattr(args, "name", None) and not getattr(args, "fork_session", False):
+            s.rename(args.name)                 # M17: -r ID --name NAME renames it
         return s, True
     from . import config
     from dataclasses import replace as _replace
@@ -542,6 +569,7 @@ async def _open(args, plan, bus):
     s = await Session.open(ws, model, trace, bus=bus, approve=plan.get("approve"),
                            stream=plan.get("stream", False),
                            approve_network=plan.get("approve_network"),
+                           name=getattr(args, "name", None),
                            **session_kwargs(profile, ws, trace, model, perms=plan["perms"]))
     s.provider = plan["provider"]
     return s, False
@@ -634,4 +662,7 @@ async def run_print(args, plan) -> int:
                  duration_ms=round((time.perf_counter() - t0) * 1000),
                  trace_path=s.trace.path)
     out.finish(res)                         # always last (rule C2)
+    # M17 (CKP-5): collect old checkpoints after the result, where it delays nothing.
+    from .store import gc_quietly
+    gc_quietly(s.workspace, plan["perms"].eff.scalars.get("cleanupPeriodDays"))
     return stopping.code or (EXIT_FAILED if res["is_error"] else EXIT_OK)

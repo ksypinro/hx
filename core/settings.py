@@ -27,8 +27,8 @@ from .schema import check
 
 SCHEMA = json.loads((Path(__file__).parent / "schemas" / "settings.1.json").read_text())
 KNOWN = {"$schema", "permissions", "sandbox", "model", "provider", "maxToolRounds",
-         "contextBudget"}
-LATER = {"hooks": "M19", "autoCompact": "M16", "cleanupPeriodDays": "M17", "env": "M22",
+         "contextBudget", "cleanupPeriodDays"}
+LATER = {"hooks": "M19", "autoCompact": "M16", "env": "M22",
          "attribution": "a later milestone", "statusLine": "a later milestone"}
 PROJECT_MODES = {"default", "plan", "dontAsk"}
 ENV_KEYS = {"HX_MODEL": "model", "HX_PROVIDER": "provider", "HX_MAX_ROUNDS": "maxToolRounds",
@@ -223,7 +223,11 @@ def resolve(layers: list[Layer], workspace: Path) -> Effective:
         if sb.get("backend") and (e.backend is None or sb["backend"] == "docker"):
             e.backend = sb["backend"]                                # docker anywhere wins
         e.egress_allow += [h for h in sb.get("egressAllow", ()) if h not in e.egress_allow]
-        for k in ("model", "provider", "maxToolRounds", "contextBudget"):
+        if "cleanupPeriodDays" in data and data["cleanupPeriodDays"] < 1:
+            # M17 (CKP-5): how long checkpoints are kept. 0 would collect a
+            # session's undo while it is still being used.
+            raise SettingsError(L.path or L.scope, "cleanupPeriodDays", "must be 1 or more (days)")
+        for k in ("model", "provider", "maxToolRounds", "contextBudget", "cleanupPeriodDays"):
             if k in data:
                 e.scalars.setdefault(k, data[k])                     # first = highest
         for k in data:

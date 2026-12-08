@@ -89,6 +89,13 @@ class ToolLayer:
         # be paid by path handling at all, because bash hands a string to a
         # shell; that is the policy gate's job, and the container's.
         self.sandbox = sandbox or Sandbox(self.root)
+        # M17 (CKP-1, walkthrough section 07): set by a session that keeps
+        # checkpoints. before_write(path) snapshots the file the first time a
+        # checkpoint sees it change, and raises CheckpointError if it cannot;
+        # after_write(path) records what hx left there (CKP-4). A layer built
+        # by a test, the Gym or replay has neither, and behaves as before.
+        self.before_write = None
+        self.after_write = None
 
     # ---------- dispatch --------------------------------------------------
 
@@ -338,7 +345,11 @@ class ToolLayer:
             return self._ambiguous(p, old_text, text, n)
 
         updated = text.replace(old_text, new_text, -1 if replace_all else 1)
+        if (bad := self._checkpoint(p)) is not None:
+            return bad                          # M17: no snapshot, no edit
         p.write_text(updated, encoding="utf-8")
+        if self.after_write is not None:
+            self.after_write(p)
         # The edit counts as a fresh read. Without this a second edit to the
         # same file is rejected as stale by the agent's own previous edit --
         # a precondition that correct behaviour can trip is a trap, not a rule.
@@ -358,8 +369,12 @@ class ToolLayer:
             return bad
         existed = p.exists()
         before = p.read_text(encoding="utf-8", errors="replace") if existed else None
+        if (bad := self._checkpoint(p)) is not None:   # M17: before mkdir, so it sees new dirs
+            return bad
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+        if self.after_write is not None:
+            self.after_write(p)
         self.read_at[p] = _sha(content)
         n = len(content.splitlines())
         diff, added, removed = unified(self._rel(p), before, content)
@@ -367,6 +382,21 @@ class ToolLayer:
             output=f"{'Overwrote' if existed else 'Created'} {self._rel(p)} "
                    f"({n} lines).",
             changed=True, diff=diff, diff_stat=(added, removed))
+
+    def _checkpoint(self, p: Path) -> ToolResult | None:
+        """M17 (R1). Fail closed: an undo that silently did not save is worse
+        than none, because the person is relying on it."""
+        if self.before_write is None:
+            return None
+        from ..checkpoints import CheckpointError
+        try:
+            self.before_write(p)
+            return None
+        except CheckpointError as exc:
+            return self._fail(
+                "checkpoint", "Error: could not checkpoint.",
+                f"Error: {exc}. The file was not changed. This is a problem with hx's "
+                "checkpoint store, not with your edit; tell the user.")
 
     async def grep(self, pattern: str, path: str = ".", glob: str = "*",
                    ignore_case: bool = False) -> ToolResult:

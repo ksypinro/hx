@@ -90,15 +90,21 @@ def session_metrics(s: Session) -> dict:
     # after the opening was rewritten (measured: a full miss even with the
     # opening byte-identical). Without its own class it reads as
     # prefix_change, which sounds like a bug.
-    compacted_at = {e["turn"] for e in s.of("compaction")}
+    # M17 (OBS-1): turns repeat after a rewind, so positions carry a branch.
+    br = branch_of(s)
+    compacted_at = {(br.get(e.get("seq"), 0), e["turn"]) for e in s.of("compaction")}
+    rewound_at = {(e.get("branch"), (e.get("turn_after") or 0) + 1)
+                  for e in s.of("rewind") if e.get("branch")}
     for e in resp if has_cache else []:
         if (e.get("cached_tokens") or 0) > 0:
             prev = e
             continue
         if prev is None and e.get("turn") == 1:
             why = "cold_start"
-        elif e.get("turn") in compacted_at:
+        elif (br.get(e.get("seq"), 0), e.get("turn")) in compacted_at:
             why = "compaction"
+        elif (br.get(e.get("seq"), 0), e.get("turn")) in rewound_at:
+            why = "rewind"
         elif prev is not None and e.get("served_by") != prev.get("served_by"):
             why = "provider_switch"
         elif prev is not None and e.get("wire_prefix_sha") != prev.get("wire_prefix_sha"):
@@ -147,7 +153,10 @@ def session_metrics(s: Session) -> dict:
     kinds = Counter(e["error_kind"] for e in calls if e.get("error_kind"))
     n = max(len(calls), 1)
 
+    rewinds = s.of("rewind")
+    extra = {"rewinds": len(rewinds), "abandoned_turns": abandoned_turns(s)} if rewinds else {}
     return {
+        **extra,
         "turns": len(resp),
         "tool_calls": len(calls),
         "tokens": sum(e.get("input_tokens", 0) + e.get("output_tokens", 0)
@@ -222,6 +231,28 @@ def session_metrics(s: Session) -> dict:
         "egress_requests": len(s.of("egress")),
         "sessions": 1,
     }
+
+
+def branch_of(s: Session) -> dict[int, int]:
+    """M17: each event's branch, by seq -- core/replay.branched_events, the
+    one place hx counts rewinds."""
+    from core.replay import branched_events
+    return {e.get("seq"): b for b, e in branched_events(s.events)}
+
+
+def abandoned_turns(s: Session) -> int:
+    """Responses a conversation rewind later took out of the conversation:
+    work done, paid for, and then rewound away."""
+    live: list[int] = []
+    gone = 0
+    for e in s.events:
+        if e["type"] == "model_response":
+            live.append(e["turn"])
+        elif e["type"] == "rewind" and e.get("branch"):
+            keep = [t for t in live if t <= (e.get("turn_after") or 0)]
+            gone += len(live) - len(keep)
+            live = keep
+    return gone
 
 
 # ---------- M8: a run is many sessions ----------------------------------------
@@ -358,15 +389,20 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
         f"task     {s.text(start.get('task','')).splitlines()[0][:76]}",
     ]
 
-    ends = {e["id"]: e for e in s.of("tool_call_end")}
+    br = branch_of(s)                       # M17: (branch, turn), (branch, id)
+    ends = {(br.get(e.get("seq"), 0), e["id"]): e for e in s.of("tool_call_end")}
     ws = start.get("workspace", "")
-    comps = {e["turn"]: e for e in s.of("compaction")}
-    rejections = {e["turn"]: e for e in s.of("stop_rejection", "stop_rejected")}
+    comps = {(br.get(e.get("seq"), 0), e["turn"]): e for e in s.of("compaction")}
+    rejections = {(br.get(e.get("seq"), 0), e["turn"]): e for e in s.of("stop_rejection", "stop_rejected")}
+    if isinstance(turn, str):
+        b_, _, t_ = turn.rpartition(":")
+        turn = (int(b_), int(t_)) if b_ else int(t_)
     # M7: a search call's child, by call id -- the link to follow.
     kids = {e["call_id"]: e for e in s.of("subagent_return")}
     # M11: what happened between model responses -- a new user message, an
     # interrupt, a resume -- shown where it happened.
-    marks = s.of("exchange_start", "interrupted", "session_resumed")
+    marks = s.of("exchange_start", "interrupted", "session_resumed", "rewind",
+                 "session_renamed", "session_forked")
 
     def between(lo: int, hi: float) -> list[str]:
         lines = []
@@ -382,17 +418,36 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
             elif e["type"] == "session_resumed":
                 lines += ["", f"~ resumed: exchange {e.get('exchange')}, turn {e.get('turn')}, "
                               f"{e.get('model')} · replayed in {e.get('replay_ms')} ms"]
+            elif e["type"] == "rewind":
+                # M17 (OBS-1): a rule across the transcript, where it happened.
+                what = {"both": "code + conversation", "conversation": "conversation",
+                        "code": "code"}.get(e.get("mode"), e.get("mode"))
+                bits = [f"rewind to #{e.get('to_exchange')}", what]
+                if e.get("restored") is not None:
+                    bits.append(f"{len(e.get('restored') or [])} restored")
+                if e.get("outside"):
+                    bits.append(f"{len(e['outside'])} outside")
+                if e.get("branch"):
+                    bits.append(f"branch {e['branch']} from turn {e.get('turn_after', 0) + 1}")
+                lines += ["", ("── " + " · ".join(bits) + " ").ljust(58, "─")]
+            elif e["type"] == "session_renamed":
+                lines.append(f"~ named {e.get('name')}")
+            elif e["type"] == "session_forked":
+                lines += ["", f"~ forked from {e.get('session')} after {e.get('events')} events"
+                              + (f" as {e['name']}" if e.get("name") else "")]
         return lines
 
     last_seq = 0
+    branched = any(b for b in br.values())
     for resp in s.of("model_response"):
         t = resp["turn"]
+        b = br.get(resp.get("seq"), 0)
         if turn is None:
             out += between(last_seq, resp["seq"])
         last_seq = resp["seq"]
-        if turn is not None and t != turn:
+        if turn is not None and (t != turn if isinstance(turn, int) else (b, t) != turn):
             continue
-        c = comps.get(t)
+        c = comps.get((b, t))
         if c:
             # M5: where the model's view was rewritten, and how.
             out.append("")
@@ -406,7 +461,8 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
             for line in _preview(s, c.get("summary", ""), 200 if full else 4):
                 out.append(f"  | {line}")
         out.append("")
-        out.append(f"- turn {t} ".ljust(58, "-") +
+        label = f"- turn {t} " + (f"(branch {b}) " if branched else "")
+        out.append(label.ljust(58, "-") +
                    f" {resp.get('latency_ms',0)}ms · "
                    f"{resp.get('input_tokens',0)}->{resp.get('output_tokens',0)} tok")
         text = s.text(resp.get("text", "")).strip()
@@ -417,7 +473,7 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
             args = canonical(c["name"], c["args"], ws).split(" ", 1)[1]
             out.append(f"  -> {c['name']}  "
                        f"{args if full else args[:100]}")
-            e = ends.get(c["id"])
+            e = ends.get((b, c["id"]))
             if not e:
                 continue
             flags = [f"exit={e.get('exit_code')}", f"{e.get('output_chars',0)} chars",
@@ -432,7 +488,7 @@ def show(s: Session, turn: int | None = None, full: bool = False) -> str:
                            + (f" · {k['problem']}" if k.get("problem") else ""))
             for line in _preview(s, e.get("output", ""), 200 if full else 5):
                 out.append(f"     {line}")
-        r = rejections.get(t)
+        r = rejections.get((b, t))
         if r:
             # M6: the agent tried to stop and a Stop hook said no.
             what = ("STOP REJECTED -- cap reached, session ends"
@@ -456,9 +512,11 @@ def diff(a: Session, b: Session) -> str:
     The tool you reach for when the Gym goes 4/5: line up the canonical tool
     calls and walk forward until they stop matching.
     """
-    def calls(s: Session) -> list[tuple[int, str]]:
+    def calls(s: Session) -> list[tuple[str, str]]:
         ws = (s.of("session_start") or [{}])[0].get("workspace", "")
-        return [(e["turn"], canonical(e["tool"], e.get("args"), ws))
+        br = branch_of(s)                     # M17: aligned by (branch, turn)
+        return [(f"{br[e['seq']]}:{e['turn']}" if br.get(e.get("seq"), 0) else e["turn"],
+                 canonical(e["tool"], e.get("args"), ws))
                 for e in s.of("tool_call_start")]
 
     ca, cb = calls(a), calls(b)

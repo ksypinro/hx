@@ -296,6 +296,18 @@ class LiveRenderer:
         self.waiting_since = None
         self._dim(f"! model error: {ev.get('kind')}")
 
+    def _on_rewind(self, ev):
+        # M17: what moved and what could not, where it happened (OBS-1).
+        from ..checkpoints import describe_rewind
+        self._finish_text()
+        self._commit([self.s.paint(x, "dim") for x in describe_rewind(ev).splitlines()])
+
+    def _on_session_renamed(self, ev):
+        self._dim(f"~ named {ev.get('name')}")
+
+    def _on_session_forked(self, ev):
+        self._dim(f"~ forked from {ev.get('session')}" + (f" as {ev['name']}" if ev.get("name") else ""))
+
     def _on_session_resumed(self, ev):
         self._dim(f"[resumed at exchange {ev.get('exchange')} · replayed in {ev.get('replay_ms')} ms]")
 

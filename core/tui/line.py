@@ -73,6 +73,25 @@ async def main(args, plan, ws) -> int:
     async def run_exchange(text):
         await cli.send_all(s, text)
 
+    async def run_command(text) -> bool:
+        """M17: commands in line mode (TUI-10) -- the engine's registry, no menu:
+        /rewind lists, /rewind N MODE acts. Session commands need the TUI.
+        Returns False when the command ends the session."""
+        from ..commands import UnknownCommand, dispatch
+        try:
+            r = await dispatch(s, text, front="line")
+        except UnknownCommand as exc:
+            print(f"unknown command {exc} (/help lists them)", flush=True)
+            return True
+        if r.then in ("clear", "resume", "fork"):
+            print(f"{text.split()[0]} needs the interactive screen; in line mode, start "
+                  "hx again (hx -r ID, hx -r ID --fork-session)", flush=True)
+            return True
+        print(r.text, flush=True)
+        if r.then == "send":
+            await run_exchange(r.message)
+        return r.then != "exit"
+
     try:
         first = args.prompt
         while True:
@@ -85,6 +104,13 @@ async def main(args, plan, ws) -> int:
                     asking[0].set_result(text)
                 continue
             if not text.strip():
+                continue
+            from ..commands import is_command
+            if is_command(text) and not text.startswith("/ "):
+                if exchange is not None:
+                    await exchange                     # a command waits for the exchange (K3)
+                if not await run_command(text):
+                    break
                 continue
             if s.busy:
                 s.steer(text)                          # H2: at the next batch boundary

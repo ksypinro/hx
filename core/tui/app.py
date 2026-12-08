@@ -74,6 +74,7 @@ class Tui:
         self.deferred: list[str] = []                  # / and ! typed while working
         self.pending: list = []                        # ! output waiting for the next message
         self.last_ctrl_c = 0.0
+        self.last_esc = 0.0                             # M17: Esc Esc opens rewind (TUI-6)
         self.why_exit, self.exit_code = "closed", 0
         self._paths: list[str] = []
         from ..commands import REGISTRY
@@ -289,6 +290,9 @@ class Tui:
         if cmd.name == "/memory" and args.startswith("edit"):
             await self._edit_memory(args)
             return
+        if cmd.name == "/rewind" and not args:
+            await self.open_rewind()                   # M17: the menu, as Esc Esc opens it
+            return
         try:
             r = await dispatch(self.s, text, front="tui")
         except MustWait:
@@ -299,6 +303,8 @@ class Tui:
             await run_in_terminal(lambda: pydoc.pager(r.text))
             return
         body = r.text if cmd.name != "/help" else KEYS + "\n" + r.text
+        if cmd.name == "/rewind" and r.ok and args:
+            body = ""                                  # M17: the renderer draws the rewind event
         self.commit([self.style.paint("› ", "dim") + text] +
                     [self.style.paint(x, "dim") if not r.ok else x for x in body.splitlines()])
         if r.then == "send":
@@ -308,6 +314,10 @@ class Tui:
         elif r.then in ("clear", "resume"):
             await self.replace_session(r.message if r.then == "resume" else None,
                                        "clear" if r.then == "clear" else "resume")
+        elif r.then == "fork":
+            await self.replace_session(None, "forked", fork_name=r.message or "")
+        if cmd.name == "/rewind" and r.ok and r.data.get("mode") in ("both", "conversation"):
+            self._give_back(r.data.get("prompt") or "")
 
     async def confirm(self, title: str, detail: str) -> bool:
         from .dialog import Ask
@@ -351,8 +361,11 @@ class Tui:
         await run_in_terminal(lambda: subprocess.call([editor, path]))
         self.say("saved: it takes effect in the next session (/clear)")
 
-    async def replace_session(self, resume: str | None, why: str) -> None:
-        """/clear and /resume: close this session, open the next, keep the screen."""
+    async def replace_session(self, resume: str | None, why: str,
+                              fork_name: str | None = None) -> None:
+        """/clear, /resume and (M17) /branch: close this session, open the
+        next, keep the screen. A fork is made from the CLOSED file, so the
+        parent hash it records is the parent's final one (SES-7)."""
         if self.opener is None:
             self.say("this front end cannot replace its session")
             return
@@ -360,6 +373,13 @@ class Tui:
         await old.close(stop_reason=why)
         if self.follow_task is not None:
             await self.follow_task
+        if fork_name is not None:
+            from ..store import fork
+            try:
+                resume = fork(old.trace.path, self.workspace, name=fork_name or None).stem
+            except (OSError, ValueError) as exc:
+                self.commit([self.style.paint(f"! fork failed: {exc}", "fail")])
+                resume = old.trace.session_id
         try:
             new = await self.opener(resume)
         except Exception as exc:                       # noqa: BLE001
@@ -372,6 +392,79 @@ class Tui:
         self.commit([self.style.paint(f"· session {new.trace.session_id}"
                                       + (f" (resumed: {new.exchange} exchange(s))" if resume else ""),
                                       "dim")])
+
+    # ---- M17: the rewind menu (CKP-2..4, TUI-6; walkthrough section 17) ----
+
+    def _give_back(self, prompt: str) -> None:
+        """After a conversation rewind the message goes back in the prompt,
+        unsent: "ask that again, differently" is one edit and Enter."""
+        if prompt and not self.buffer.text:
+            self.buffer.text = prompt
+            self.buffer.cursor_position = len(prompt)
+        self.invalidate()
+
+    async def open_rewind(self) -> None:
+        from .dialog import Ask
+        s = self.s
+        if s is None or s.busy or not s.started:
+            self.say("nothing to rewind yet: a checkpoint opens with each message")
+            return
+        rows = await asyncio.to_thread(s.checkpoint_list)
+        if not rows:
+            self.say("no checkpoints in this conversation")
+            return
+
+        def label(r):
+            if r["undo"]:
+                head = f"↶ undo the last code restore (after #{r['exchange']})"
+            else:
+                head = f"#{r['exchange']:<3} {(r['prompt'] or '').splitlines()[0][:48] if r['prompt'] else ''}"
+            files = f"{len(r['files'])} file(s)" if r["files"] else "no files"
+            out = f" · {len(r['outside'])} outside" if r["outside"] else ""
+            return f"{head:<56} {files}{out}"
+        pick = await self.dialogs.ask(Ask("choice", "rewind", "checkpoints, newest first",
+                                          "one opens with each message; files hx's tools changed "
+                                          "after it can be restored", [label(r) for r in rows]))
+        if not isinstance(pick, int):
+            return
+        r = rows[pick - 1]
+        from ..checkpoints import group
+        code = (f"code: {r['summary']}" if r.get("summary") else "code: no checkpoint kept")
+        outside = ("not restorable, changed outside hx's edit tools: " + ", ".join(group(r["outside"]))
+                   if r["outside"] else ("changes outside hx's edit tools: none" if r["outside_known"]
+                                         else "changes outside hx's edit tools: not known"))
+        if r["undo"]:
+            acts, modes = ["Undo the restore (code)", "Cancel"], ["code", None]
+        else:
+            acts, modes = ["Restore code and conversation", "Restore conversation",
+                           "Restore code", "Cancel"], ["both", "conversation", "code", None]
+            if not r.get("code"):
+                acts, modes = ["Restore conversation", "Cancel"], ["conversation", None]
+        title = (f"#{r['exchange']} · {(r['prompt'] or '').splitlines()[0][:60]}"
+                 if not r["undo"] else "undo the last code restore")
+        act = await self.dialogs.ask(Ask("choice", title, code, outside, acts))
+        if not isinstance(act, int) or modes[act - 1] is None:
+            return
+        mode = modes[act - 1]
+        overwrite = ()
+        if mode != "conversation" and r["external"]:
+            q = await self.dialogs.ask(Ask(
+                "choice", "overwrite changes hx did not make", ", ".join(r["external"]),
+                "these changed after hx last wrote them: another program, or you",
+                ["Overwrite them, restore everything", "Skip these, restore the rest",
+                 "Cancel the rewind"]))
+            if q == 1:
+                overwrite = tuple(r["external"])
+            elif q != 2:
+                return
+        try:
+            ev = await s.rewind(r["exchange"], mode, overwrite=overwrite, undo=r["undo"])
+        except (ValueError, RuntimeError) as exc:
+            self.commit([self.style.paint(f"! {exc}", "fail")])
+            return
+        # The renderer draws the rewind from its event (S5); nothing to add here.
+        if mode != "code":
+            self._give_back(ev.get("prompt") or "")
 
     def interrupt(self) -> None:
         if self.s is not None:

@@ -134,7 +134,7 @@ def test_exit_codes():
 
     for args, says_ in ((["-p", "hi", "--frobnicate"], "unrecognized"),
                         (["-p", "hi", "--allowedTools", "bash(npm test"], "Tool(spec)"),
-                        (["-p", "hi", "--fork-session"], "M17"),
+                        (["-p", "hi", "--fork-session"], "nothing to fork"),   # M17: real now
                         (["-p", "hi", "--include-partial-messages"], "stream-json"),
                         (["-p"], "no prompt")):
         u = Bed().run(*args)

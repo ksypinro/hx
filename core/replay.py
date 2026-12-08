@@ -101,6 +101,35 @@ def canonical(name: str, args, ws: str) -> str:
     return line.replace(ws, WS) if ws else line
 
 
+# ---------- M17: a trace that went backwards (walkthrough section 10) -----------
+
+CONVERSATION_MODES = ("both", "conversation")
+
+
+def starts_branch(e: dict) -> bool:
+    """A rewind that moved the conversation. A code-only rewind leaves the
+    conversation where it was, so the turns after it continue the same path."""
+    return e.get("type") == "rewind" and e.get("mode") in CONVERSATION_MODES
+
+
+def branched_events(events) -> list[tuple[int, dict]]:
+    """Each event with its branch: the number of conversation rewinds before it
+    in the file (R6). The ONLY place hx counts rewinds. A turn is a position in
+    the conversation, and after a rewind positions repeat; (branch, turn) does
+    not. A trace that never rewound is all branch 0, and (0, turn) is exactly
+    the turn-key every milestone before M17 used."""
+    b, out = 0, []
+    for e in events:
+        out.append((b, e))
+        if starts_branch(e):
+            b += 1                                  # what follows is on the new path
+    return out
+
+
+def branched(rec: Recording, *types: str) -> list[tuple[int, dict]]:
+    return [(b, e) for b, e in branched_events(rec.events) if not types or e["type"] in types]
+
+
 class RecordedInterrupts:
     """M11. Where each exchange was interrupted. Keyed by (exchange, turn, at):
     turn alone repeats after a model-phase interrupt, and exchange alone does
@@ -117,6 +146,10 @@ class RecordedInterrupts:
         self.exchange = 1
         self.last_exchange = 1
         self.crash_ok = False
+        # M17: the path the driver is on -- set by the driver after each
+        # control it applies, read by every double. Like .exchange, never
+        # accumulated here, so one instance still replays twice.
+        self.branch = 0
 
     def check(self, turn: int, at: str, call_id: str | None = None) -> None:
         e = self.points.get((self.exchange, turn, at))
@@ -136,18 +169,20 @@ class RecordedSteers:
     entered, through the session's own _deliver_steers -- replay tests THIS
     code, not a copy. queued_ms comes back as recorded, never compared."""
 
-    def __init__(self, session: Recording):
-        self.by_turn: dict[int, list] = {}
-        for e in session.of("user_steer"):
-            self.by_turn.setdefault(e["turn"], []).append(
+    def __init__(self, session: Recording, oracle: "RecordedInterrupts | None" = None):
+        self.by_turn: dict[tuple[int, int], list] = {}
+        for b, e in branched(session, "user_steer"):         # M17: (branch, turn)
+            self.by_turn.setdefault((b, e["turn"]), []).append(
                 (session.text(e["text"]), e.get("queued_ms", 0)))
         self.items: list = []
+        self.oracle = oracle
 
     def put(self, text):
         raise RuntimeError("a replayed session takes no new steers")
 
     def take(self, turn: int):
-        return self.by_turn.pop(turn, [])
+        b = self.oracle.branch if self.oracle is not None else 0
+        return self.by_turn.pop((b, turn), [])
 
     def give_back(self):
         return []
@@ -170,19 +205,27 @@ class RecordedControls:
     session's own code: compact_now() (the recorded summariser answers it) and
     the recorded budget of a switch."""
 
+    CONTROLS = ("model_switch", "rewind")            # M17: a rewind is a control too
+
     def __init__(self, session: Recording):
         self.after: dict[int, list[dict]] = {}
         for e in session.events:
             if (e["type"] == "compaction" and e.get("trigger") == "manual") \
-                    or e["type"] == "model_switch":
+                    or e["type"] in self.CONTROLS:
                 self.after.setdefault(e.get("after_exchange", 0), []).append(e)
 
-    async def apply(self, s, after_exchange: int) -> None:
-        for e in self.after.pop(after_exchange, []):
+    async def apply(self, s, after_exchange: int, oracle: "RecordedInterrupts | None" = None) -> None:
+        for e in self.after.pop(after_exchange, []):          # in recorded order
             if e["type"] == "model_switch":
                 s.apply_recorded_switch(e)
+            elif e["type"] == "rewind":
+                # The session's own rewind(): the conversation half acts, the
+                # code half is taken from the record (nothing executes here).
+                await s.rewind(e["to_exchange"], e["mode"], recorded=e)
             else:
                 await s.compact_now(e.get("focus") or "")
+        if oracle is not None:
+            oracle.branch = s.branch                          # the doubles read it there
 
 
 class RecordedModel:
@@ -198,10 +241,13 @@ class RecordedModel:
 
     def __init__(self, session: Recording, oracle: RecordedInterrupts | None = None):
         self.name = session.header.get("model", "recorded")
-        self.turns = [self._turn(session, e)
-                      for e in session.of("model_response")]
+        # M17: keyed by (branch, turn). Every recorded trace numbers its
+        # responses 1..N (checked over 3,337 files), so (0, turn) finds exactly
+        # what the list index found before.
+        self.turns = {(b, e["turn"]): self._turn(session, e)
+                      for b, e in branched(session, "model_response")}
         self.last_turn = {e["exchange"]: e["turn"] for e in session.of("exchange_end")}
-        self.errors = {e["turn"]: e for e in session.of("model_error")}
+        self.errors = {(b, e["turn"]): e for b, e in branched(session, "model_error")}
         self.oracle = oracle or RecordedInterrupts(session)
 
     @staticmethod
@@ -227,17 +273,18 @@ class RecordedModel:
         # turns away, and counting would rewind the script.
         i = turn_index(history)
         o = self.oracle
+        key = (o.branch, i + 1)            # M17: the position, on the path the driver is on
         o.check(i + 1, "model")
         cap = self.last_turn.get(o.exchange)
-        if i >= len(self.turns) or (cap is not None and i + 1 > cap):
+        if key not in self.turns or (cap is not None and i + 1 > cap):
             if o.in_crashed_exchange():
-                e = self.errors.get(i + 1)
+                e = self.errors.get(key)
                 if e is not None:          # it died on a model error, not mid-call
                     raise ModelError(e.get("kind") or "unknown",
                                      RuntimeError(e.get("error") or ""), [])
                 raise o.crash(i + 1, "model")
             raise OverranRecording(len(self.turns) if cap is None else cap)
-        return self.turns[i]
+        return self.turns[key]
 
 
 class RecordedSummarizer:
@@ -250,7 +297,7 @@ class RecordedSummarizer:
     """
 
     def __init__(self, session: Recording, oracle: RecordedInterrupts | None = None):
-        self.by_turn = {e["turn"]: e for e in session.of("compaction")}
+        self.by_turn = {(b, e["turn"]): e for b, e in branched(session, "compaction")}   # M17
         self.session = session
         self.unexpected: list[int] = []
         self.oracle = oracle or RecordedInterrupts(session)
@@ -260,7 +307,7 @@ class RecordedSummarizer:
     async def __call__(self, system, history, tools, cache, *, keep: int, **_m16) -> Summary:
         turn = turn_index(history) + 1
         self.oracle.check(turn, "compaction")
-        e = self.by_turn.get(turn)
+        e = self.by_turn.get((self.oracle.branch, turn))
         if e is None:
             if self.oracle.in_crashed_exchange() and turn > self.max_response:
                 raise self.oracle.crash(turn, "compaction")
@@ -287,22 +334,101 @@ def compare_compactions(recorded: list[dict], replayed: list[dict]) -> list[Dive
     model's answers, so a change to what the model only SEES never changes a
     tool call, and M1's comparison alone would pass it."""
     out = []
-    rec = {e["turn"]: e for e in recorded}
-    new = {e["turn"]: e for e in replayed}
+    # M17: keyed by (branch, turn) -- a compaction on the abandoned path and
+    # one at the same turn after a rewind are two compactions. Callers pass
+    # every event, so branches can be counted; only compactions are compared.
+    rec = {(b, e["turn"]): e for b, e in branched_events(recorded) if e["type"] == "compaction"}
+    new = {(b, e["turn"]): e for b, e in branched_events(replayed) if e["type"] == "compaction"}
+
+    def show(keys):
+        return [t if b == 0 else f"{b}:{t}" for b, t in sorted(keys)]
     if sorted(rec) != sorted(new):
-        t = min(set(rec) ^ set(new))
+        t = min(set(rec) ^ set(new))[1]
         out.append(Divergence(t, "compaction",
-                              f"compacted at turns {sorted(rec)}",
-                              f"compacted at turns {sorted(new)}"))
+                              f"compacted at turns {show(rec)}",
+                              f"compacted at turns {show(new)}"))
         return out
-    for t in sorted(rec):
+    for key in sorted(rec):
         for k in ("dropped_sha", "block_sha", "strategy"):
-            if rec[t].get(k) != new[t].get(k):
-                out.append(Divergence(t, "compaction",
-                                      f"{k}={rec[t].get(k)}",
-                                      f"{k}={new[t].get(k)}"))
+            if rec[key].get(k) != new[key].get(k):
+                out.append(Divergence(key[1], "compaction",
+                                      f"{k}={rec[key].get(k)}",
+                                      f"{k}={new[key].get(k)}"))
                 break
     return out
+
+
+def compare_contexts(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """M17 (walkthrough sections 05, 10). After a rewind, every request's
+    context_sha -- a hash of the whole history it was built from -- must match
+    the recorded one, by (branch, turn). Turn keys alone would miss a
+    truncation that dropped a user message or kept a tool result: neither
+    changes a position. Only branches >= 1 are compared: 32 recorded sessions
+    differ on this hash after a compaction (measurement 14), and a check that
+    no rewind can reach must not start failing them now."""
+    def shas(events):
+        out: dict[tuple[int, int], list[str]] = {}
+        for b, e in branched_events(events):
+            if b and e["type"] == "context_assembled":
+                out.setdefault((b, e["turn"]), []).append(e.get("context_sha"))
+        return out
+    rec, new = shas(recorded), shas(replayed)
+    for key in sorted(rec):
+        if key not in new:
+            continue                               # an overrun is reported on its own
+        if rec[key] != new[key]:
+            return [Divergence(key[1], "context",
+                               f"branch {key[0]} context_sha {rec[key]}",
+                               f"branch {key[0]} context_sha {new[key]}")]
+    return []
+
+
+def _rel(ws: str, p) -> str | None:
+    import os
+    if not isinstance(p, str) or not p:
+        return None
+    full = os.path.normpath(os.path.join(ws, p))
+    rel = os.path.relpath(full, ws)
+    return None if rel.startswith("..") else Path(rel).as_posix()
+
+
+def compare_rewinds(rec: Recording) -> list[Divergence]:
+    """M17. The code half of a rewind, checked without a workspace: the files a
+    restore considered (restored + skipped + unchanged) must be exactly the
+    files the trace says hx's edit tools changed at or after the target --
+    plus what earlier restores at or after it wrote (their restore points sit
+    in the same timeline). That catches a plan() that walked the manifests in
+    conversation order instead of time order, or took the wrong snapshot set."""
+    start = (rec.of("session_start") or [{}])[0]
+    ws = start.get("workspace") or ""
+    starts: dict[str, dict] = {}                 # the latest start per id: ids may repeat
+    exchange, touched, restored = 1, [], []      # touched: (exchange, rel); restored: (after, rel)
+    out = []
+    for e in rec.events:
+        t = e["type"]
+        if t == "tool_call_start":
+            starts[e["id"]] = e
+        elif t == "exchange_start":
+            exchange = e["exchange"]
+        elif t == "tool_call_end" and e.get("changed") and e.get("ok", True):
+            st = starts.get(e.get("id")) or {}
+            if st.get("tool") in ("edit_file", "write_file"):
+                rel = _rel(ws, (st.get("args") or {}).get("path"))
+                if rel:
+                    touched.append((exchange, rel))
+        elif t == "rewind" and "restored" in e:
+            k = e["to_exchange"]
+            undo = bool(e.get("undo"))            # the target is the restore point after k
+            want = ({r for x, r in touched if (x > k if undo else x >= k)}
+                    | {r for a, r in restored if a >= k})
+            got = ({x["path"] for x in e.get("restored") or []}
+                   | set(e.get("skipped") or []) | set(e.get("unchanged") or []))
+            if want != got:
+                out.append(Divergence(-1, "rewind",
+                                      f"files hx changed since #{k}: {sorted(want)}",
+                                      f"the rewind considered: {sorted(got)}"))
+            restored += [(e["after_exchange"], x["path"]) for x in e.get("restored") or []]
+    return out[:1]
 
 
 class RecordedHooks:
@@ -323,10 +449,12 @@ class RecordedHooks:
         self.specs = [spec_from_json(d) for d in start.get("hooks") or []]
         self.sha = start.get("hooks_sha")
         # The SCRUBBED reason the agent was shown, from the loop's own events.
-        self.blocks = {e["turn"]: e for e in session.of("stop_rejection", "stop_rejected")}
-        self.fired: dict[tuple[str, int], list[dict]] = {}
-        for e in session.of("hook_fired"):
-            self.fired.setdefault((e["event"], e.get("turn")), []).append(e)
+        # M17: keyed by (branch, turn), like every turn-keyed table.
+        self.blocks = {(b, e["turn"]): e
+                       for b, e in branched(session, "stop_rejection", "stop_rejected")}
+        self.fired: dict[tuple[str, int, int], list[dict]] = {}
+        for b, e in branched(session, "hook_fired"):
+            self.fired.setdefault((e["event"], b, e.get("turn")), []).append(e)
         self.oracle = oracle or RecordedInterrupts(session)
 
     def has(self, event: str) -> bool:
@@ -335,9 +463,9 @@ class RecordedHooks:
     async def stop(self, turn, last_message, rejections):
         self.oracle.check(turn, "stop")
         if (self.oracle.in_crashed_exchange() and self.has("Stop")
-                and not self.fired.get(("Stop", turn))):
+                and not self.fired.get(("Stop", self.oracle.branch, turn))):
             raise self.oracle.crash(turn, "stop")   # died while the check ran
-        e = self.blocks.get(turn)
+        e = self.blocks.get((self.oracle.branch, turn))
         text = self.session.text
         return HookResult(e["hook"], BLOCK, text(e.get("reason"))) if e else None
 
@@ -345,7 +473,7 @@ class RecordedHooks:
         text = self.session.text
         return [HookResult(e["hook"], e["decision"], text(e.get("reason")),
                            text(e.get("context")))
-                for e in self.fired.get((event, turn), [])]
+                for e in self.fired.get((event, self.oracle.branch, turn), [])]
 
 
 def compare_stops(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
@@ -405,9 +533,11 @@ class StubTools:
         self.expect = [(e["turn"], e["id"],
                         canonical(e["tool"], e.get("args"), ws))
                        for e in session.of("tool_call_start")]
-        self.output = {e["id"]: session.text(e.get("output", ""))
-                       for e in session.of("tool_call_end")}
-        self.ends = {e["id"]: e for e in session.of("tool_call_end")}
+        # M17: by (branch, id). A provider that numbers its call ids by
+        # position (the scripted one does) repeats them after a rewind.
+        self.output = {(b, e["id"]): session.text(e.get("output", ""))
+                       for b, e in branched(session, "tool_call_end")}
+        self.ends = {(b, e["id"]): e for b, e in branched(session, "tool_call_end")}
         self.i = 0
         self.divergences: list[Divergence] = []
         self.oracle = oracle or RecordedInterrupts(session)
@@ -421,9 +551,10 @@ class StubTools:
         of replay: only the two non-deterministic ends are swapped out, and
         this is one of them.
         """
-        e = self.ends.get(cid, {})
+        key = (self.oracle.branch, cid)
+        e = self.ends.get(key, {})
         return ToolResult(
-            output=self.output.get(cid, "") if output is None else output,
+            output=self.output.get(key, "") if output is None else output,
             ok=e.get("ok", True), error_kind=e.get("error_kind"),
             exit_code=e.get("exit_code"), truncated=e.get("truncated", False),
             changed=e.get("changed", False))
@@ -442,7 +573,7 @@ class StubTools:
         # M11: the call the recording was interrupted in -- raise, never serve
         # its recorded "interrupted" end as if the call had returned.
         self.oracle.check(turn, "tools", cid)
-        if cid not in self.ends and self.oracle.in_crashed_exchange():
+        if (self.oracle.branch, cid) not in self.ends and self.oracle.in_crashed_exchange():
             raise self.oracle.crash(turn, "tools", cid)
         # Return the recorded result even on a mismatch: one divergence should
         # not cascade into a hundred meaningless ones.
@@ -576,7 +707,7 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
     s = await Session.open(Path(ws), model, sink, tool_runner=stub,
                            summarize=summ, hooks=RecordedHooks(rec, oracle),
                            **recorded_config(rec))
-    s.steers = RecordedSteers(rec)                   # M15: steers land where they landed
+    s.steers = RecordedSteers(rec, oracle)           # M15: steers land where they landed
     out = Replayed(model=model, stub=stub, sink=sink, summ=summ)
     script = exchanges(rec)
     oracle.last_exchange = script[-1][0]
@@ -588,7 +719,9 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
         oracle.exchange = n
         mark = len(sink.events)
         try:
-            await controls.apply(s, n - 1)              # M16: /compact, /model, where they acted
+            # M16: /compact, /model, where they acted. M17: /rewind too, and
+            # the branch the doubles read moves with it.
+            await controls.apply(s, n - 1, oracle)
             out.results.append(await s.send(text))
         except OverranRecording as exc:
             out.overran = exc
@@ -602,6 +735,11 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
                               if e["type"] in ("interrupted", "exchange_end", "model_error")
                               or (e["type"] == "tool_call_end"
                                   and e.get("error_kind") == "interrupted")]
+    if out.overran is None and not crashed:
+        # M17: controls after the LAST exchange -- a rewind, then the person
+        # quit. A resumed session must come back rewound, and replay must
+        # check the rewind it would otherwise never reach.
+        await controls.apply(s, script[-1][0], oracle)
     out.ms = round((time.perf_counter() - t0) * 1000)
     return s, out
 
@@ -625,8 +763,9 @@ def compare(rec: Recording, r: Replayed, *, crashed: bool = False) -> list[Diver
     if len(old) > 1:
         div.append(Divergence(1, "prefix_unstable", "one hash for the whole session",
                               f"{len(old)} distinct hashes"))
-    div += compare_compactions(rec.of("compaction"),
-                               [e for e in sink.events if e["type"] == "compaction"])
+    div += compare_compactions(rec.events, sink.events)
+    div += compare_contexts(rec.events, sink.events)               # M17
+    div += compare_rewinds(rec)                                    # M17
     div += compare_stops(rec.of("stop_rejection"),
                          [e for e in sink.events if e["type"] == "stop_rejection"])
     new_x = [e for e in sink.events if e["type"] == "exchange_end"]

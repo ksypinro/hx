@@ -15,6 +15,8 @@ model everywhere, and OpenRouter only to build a client that sends nothing.
     a steer          typed while a tool runs, delivered in the same exchange
     plain output     NO_COLOR: no colour codes; stdout a pipe: line mode, no
                      escape bytes; stdin a pipe: exit 2
+    Esc Esc (M17)    on an idle, empty prompt: the rewind menu, an action by
+                     key bytes, the file back and the message back (TUI-6)
 """
 from __future__ import annotations
 
@@ -180,6 +182,39 @@ def test_no_color_and_pipes():
                        capture_output=True, text=True, env={**os.environ,
                                                             "HX_HOME": str(td / "home")})
     assert r.returncode == 2 and "hx -p" in r.stderr, r
+
+
+def test_esc_esc_rewinds_on_a_real_terminal():
+    """M17 (TUI-6): Esc Esc through real terminal bytes, the menu, an action,
+    the file back on disk and the message back in the prompt."""
+    t = Tty.start(script=[
+        {"calls": [{"name": "write_file", "args": {"path": "a.txt", "content": "one\n"}}]},
+        {"text": "made a"},
+        {"calls": [{"name": "read_file", "args": {"path": "a.txt"}}]},
+        {"calls": [{"name": "edit_file", "args": {"path": "a.txt", "old_text": "one",
+                                                   "new_text": "two"}}]},
+        {"text": "changed a"}], flags=["--permission-mode", "bypass"])
+    try:
+        t.wait_for("hx>", 10)
+        t.type("make a\r")
+        t.wait_for("made a", 10)
+        t.type("change a\r")
+        t.wait_for("changed a", 10)
+        time.sleep(0.3)
+        t.write(ESC)
+        time.sleep(0.15)
+        t.write(ESC)
+        t.wait_for("? rewind", 5)
+        time.sleep(0.6)                                    # the dialog arms
+        t.write(b"1")
+        t.wait_for("Restore code and conversation", 5)
+        time.sleep(0.6)
+        t.write(b"1")
+        t.wait_for("rewound to #2", 5)
+        t.wait_for("hx> change a", 5)                      # the message, back and unsent
+        assert (t.ws / "a.txt").read_text() == "one\n"
+    finally:
+        t.close()
 
 
 if __name__ == "__main__":

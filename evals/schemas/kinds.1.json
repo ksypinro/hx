@@ -205,5 +205,18 @@
   "new",
   "after_exchange",
   "budget"
+ ],
+ "rewind": [
+  "after_exchange",
+  "to_exchange",
+  "mode"
+ ],
+ "session_renamed": [
+  "name"
+ ],
+ "session_forked": [
+  "session",
+  "parent_sha256",
+  "events_sha256"
  ]
 }

@@ -38,6 +38,9 @@ class Footer:
                 self.cost += cost
         elif t == "model_switch":
             self.budget = (ev.get("budget") or {}).get("tokens", self.budget)
+        elif t == "rewind":
+            # M17: the conversation is shorter; the event carries its new size.
+            self.ctx = ev.get("context_tokens") or 0
         elif t == "compaction":
             self.ctx = ev.get("after_tokens") or self.ctx
             sc = ev.get("summary_cost_usd")
