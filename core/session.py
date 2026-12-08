@@ -36,7 +36,9 @@ from . import loop as _loop
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
                       Requests, Summarizer, TurnClamp, clamp, compact, estimate, project,
                       reply_size, turn_room)
-from .context import ContextConfig, Env
+from . import models
+from .context import LAYOUT, ContextConfig, Env
+from .gitsnap import GitSnapshot
 from .egress_proxy import EgressProxy
 from .events import Events
 from .extension import Extension, system_for
@@ -280,8 +282,17 @@ class Session:
                    system_append: str = "", max_cost_usd: float | None = None,
                    profile: str | None = None, bus=None,
                    permissions=None, approve=None, add_dirs: tuple = (),
-                   stream: bool = False, approve_network=None) -> "Session":
+                   stream: bool = False, approve_network=None,
+                   context_layout: int | None = None, git=_AUTO,
+                   user_memory: bool = False, table_pricing: bool = True,
+                   memory_files: tuple = ()) -> "Session":
         s = cls()
+        # M16 (walkthrough section 09): where memory and the git snapshot go.
+        # New sessions are layout 2; replay passes the recorded one (1 if absent).
+        s.layout = context_layout if context_layout is not None else LAYOUT
+        # M16 (K5): price unreported costs from core/models.json. Replay passes
+        # what the session recorded, so a pre-M16 cost limit replays as it ran.
+        s.table_pricing = table_pricing
         # M15 (SBX-2): who answers "may a command reach this host?". None:
         # M9's headless refusal, exactly.
         s.approve_network = approve_network
@@ -360,12 +371,42 @@ class Session:
             env = Env.capture(config.SANDBOX)
         s.env = env
         if project_memory is None:
-            project_memory = memory.load(memory.discover(workspace))
+            # M16 (CTX-1): the CLI profile reads the hierarchy, the user's own
+            # file included; everyone else keeps M4's discovery (K8).
+            paths = (memory.hierarchy(workspace, user=True) if user_memory
+                     else memory.discover(workspace))
+            mem = memory.load_memory(paths)
+            project_memory, memory_files = mem.text, mem.files
+            s.compact_instructions = mem.compact_instructions
+        else:
+            s.compact_instructions = memory.compact_instructions(project_memory or "")
         s.project_memory = project_memory
+        s.memory_files = tuple(memory_files)
+        # M16 (CTX-4): the git snapshot, captured once. _AUTO: the caller did not
+        # ask (the Gym, library callers) -- no snapshot, so their openings stay
+        # byte-identical. True: capture now (the CLI profile). A dict: replay.
+        if git is True:
+            git = GitSnapshot.capture(workspace)
+        elif isinstance(git, dict):
+            git = GitSnapshot.from_json(git)
+        elif git is _AUTO or git is False:
+            git = None
+        s.git = git
+        nonce = security.nonce if security is not None else None
+        s.git_block = git.render(nonce) if git is not None else ""
         # M5. The budget is configuration, like max_turns: recorded, and
         # replay passes the recorded one back. The summariser is the second
         # model call path, injected so replay can serve it from the recording.
-        s.budget = budget if budget is not None else Budget(tokens=config.CONTEXT_BUDGET)
+        s.configured_budget = config.CONTEXT_BUDGET
+        if budget is None:
+            # M16 (CTX-5, MOD-6): never more than the model's real window minus
+            # its output reserve, when the table knows the window.
+            tokens, s.budget_from = models.budget_tokens(
+                config.CONTEXT_BUDGET, models.lookup(model.name), getattr(model, "max_tokens", None))
+            budget = Budget(tokens=tokens)
+        else:
+            s.budget_from = "caller"           # replay's recorded budget, a Gym arm's
+        s.budget = budget
         s.summarize = summarize if summarize is not None else Summarizer(model)
         s.ledger, s.facts = Ledger(), Facts()
         # The projection anchor and the totals: SESSION state (section 09).
@@ -381,6 +422,11 @@ class Session:
         # many responses reported nothing (the cost limit is then a lower bound).
         s.cost_usd = 0.0
         s.unpriced = 0
+        # M16: /context's anchor bookkeeping. After a compaction nothing is
+        # exact until the next response is counted (section 11).
+        s.compacted_since_anchor = False
+        s.after_tokens = 0
+        s.provider = None                  # set by the front end that built the model
         s.spec_json = [asdict(t) for t in s.session_specs]
         return s
 
@@ -462,6 +508,12 @@ class Session:
             model=self.model.name, max_turns=self.max_turns,
             env=self.env.to_json() if self.env else None,
             memory=self.project_memory or None,   # text, so replay can rebuild it
+            # M16: where memory and the snapshot went, what was loaded, and the
+            # snapshot itself -- all recorded, so replay rebuilds the bytes.
+            context_layout=self.layout,
+            memory_files=list(self.memory_files) or None,
+            git=self.git.to_json() if self.git is not None else None,
+            budget_from=self.budget_from, table_pricing=self.table_pricing,
             route_provider=config.ROUTE_PROVIDER or None,
             unsafe_prefix_experiment=config.UNSAFE_PREFIX_EXPERIMENT or None,
             budget=self.budget.to_json(), chars_per_token=CHARS_PER_TOKEN,
@@ -570,8 +622,80 @@ class Session:
         self._interrupt, self._why = True, why
         self._running.cancel()
 
+    def _cfg(self, system_text: str | None = None) -> ContextConfig:
+        """M16: one place builds the context config, layout included."""
+        return ContextConfig(system=system_text if system_text is not None else self.session_system,
+                             memory=self.project_memory, git=self.git_block, layout=self.layout)
+
+    def view_now(self):
+        """The next request as assemble() would build it (for /context)."""
+        # Before the first message, the opening without a task: the head, env,
+        # snapshot and memory the first request will carry.
+        return _loop.assemble({"history": self.history or [UserStep("")]}, self.env, self._cfg())
+
+    def projected_now(self) -> int:
+        if self.compacted_since_anchor or self.last is None:
+            return self.after_tokens or 0
+        return project(self.last, self.appended, reply=self.last_reply)
+
+    def cached_share(self) -> float:
+        u = self.last
+        return (u.cached_tokens / u.input_tokens) if u is not None and u.input_tokens else 0.0
+
+    async def compact_now(self, focus: str = "") -> dict:
+        """M16 (CTX-5): /compact [focus]. Between exchanges only (a control, K3).
+        The same compaction as M5's, trigger "manual"; recorded with the
+        exchange it followed, so replay lands it there."""
+        if self.busy:
+            raise RuntimeError("/compact waits for the exchange to end")
+        if not self.started or self.last is None and not self.history[1:]:
+            raise NothingToCompact("nothing to compact yet")
+        # Recorded at the turn it PRECEDES, as automatic compactions are (the
+        # top of round N): replay's summariser finds it there.
+        self.turn = turn_index(self.history) + 1
+        return await self._compact(self.view_now(), "manual", projected=self.projected_now(),
+                                   focus=focus, after_exchange=self.exchange)
+
+    async def switch_model(self, name: str, model=None, build=None) -> dict:
+        """M16 (MOD-1): /model. Between exchanges only. The prompt and tools do
+        not change; the provider's cache does -- no model reads another's -- so
+        the next request is cold, and its price is computed now from the anchor
+        (K6). The budget follows the new window, and is recorded."""
+        if self.busy:
+            raise RuntimeError("/model waits for the exchange to end")
+        info = models.lookup(name)
+        if info.tools is False:
+            raise ValueError(f"{name} cannot call tools; hx needs a model that can")
+        if model is None:
+            from .model import build as build_model
+            model = (build or build_model)(self.provider or config.PROVIDER, name, deferred=True)
+        T = self.projected_now()
+        old = self.model.name
+        cold = models.table_price(name, T)
+        warm = models.table_price(old, T, cached=round(self.cached_share() * T))
+        tokens, frm = models.budget_tokens(self.configured_budget, info,
+                                           getattr(model, "max_tokens", None))
+        budget = replace(self.budget, tokens=tokens) if tokens else self.budget
+        ev = dict(old=old, new=model.name, after_exchange=self.exchange, cold_tokens=T,
+                  est_cold_usd=cold, est_warm_usd=warm, budget=budget.to_json(),
+                  budget_from=frm, tools_known=info.tools is not None)
+        self.model, self.budget, self.budget_from = model, budget, frm
+        self.summarize = Summarizer(model) if isinstance(self.summarize, Summarizer) else self.summarize
+        if self.started:
+            self.trace.emit("model_switch", **ev)
+        return ev
+
+    def apply_recorded_switch(self, ev: dict) -> None:
+        """Replay (RecordedControls): the recorded budget, at the recorded point.
+        The recorded doubles answer whatever the model is called."""
+        self.budget = Budget.from_json(ev["budget"])
+        self.budget_from = ev.get("budget_from", "setting")
+        self.trace.emit("model_switch", **{k: v for k, v in ev.items()
+                                           if k not in ("seq", "ts", "session", "type")})
+
     async def _compact(self, view, trigger: str, *, projected: int,
-                       force_eviction: bool = False) -> dict:
+                       force_eviction: bool = False, focus: str = "",
+                       after_exchange: int | None = None) -> dict:
         self.n_compactions += 1
         self._phase = _Phase("compaction")
         # M6: PreCompact -- "persist state that must survive". Fails open: the
@@ -588,15 +712,25 @@ class Session:
             ledger=self.ledger, facts=self.facts, summarize=self.summarize,
             tools=self.session_specs, n=self.n_compactions,
             force_eviction=force_eviction, extra=extra,
-            requests=self.requests.render())
+            requests=self.requests.render(),
+            focus=focus, instructions=self.compact_instructions)
         self._phase = _Phase()
-        self.summary_cost += ev["summary_cost_usd"] or 0.0
-        self.cost_usd += ev["summary_cost_usd"] or 0.0
+        sc = ev["summary_cost_usd"]
+        if sc is None and self.table_pricing and ev.get("summary_input_tokens"):
+            # M16 (K5): the same rule as a response -- reported, else the table.
+            sc = models.table_price(self.model.name, ev["summary_input_tokens"] or 0,
+                                    ev.get("summary_cached_tokens") or 0, 0,
+                                    ev.get("summary_tokens") or 0)
+        self.summary_cost += sc or 0.0
+        self.cost_usd += sc or 0.0
         b = self.budget
+        # M16: /context re-anchors on the next counted response.
+        self.compacted_since_anchor, self.after_tokens = True, ev["after_tokens"]
+        manual = {"after_exchange": after_exchange} if after_exchange is not None else {}
         self.trace.emit("compaction", turn=self.turn, projected=projected,
                         budget=b.tokens,
                         high=b.high_water if b.tokens else None,
-                        low=b.low_water if b.tokens else None, **ev)
+                        low=b.low_water if b.tokens else None, **ev, **manual)
         return ev
 
     async def _complete(self, system, history, plan, previews):
@@ -667,7 +801,7 @@ class Session:
                     # of everything, every turn. _loop.assemble() stays pure.
                     system_text = (f"Current time: {datetime.datetime.now().isoformat()}"
                                    f"\n\n{self.session_system}")
-                cfg = ContextConfig(system=system_text, memory=self.project_memory)
+                cfg = self._cfg(system_text)
                 state = {"history": self.history}
 
                 # M5 -- the trigger. Top of the round: every result of the
@@ -752,10 +886,15 @@ class Session:
 
                 self.tok_in += reply.usage.input_tokens
                 self.tok_out += reply.usage.output_tokens
-                if reply.usage.cost_usd is None:
+                # M16 (K5): reported, else the table, else unknown -- never 0.
+                cost, cost_source = models.price(self.model.name, reply.usage,
+                                                 table_ok=self.table_pricing)
+                if cost is None:
                     self.unpriced += 1
                 else:
-                    self.cost_usd += reply.usage.cost_usd
+                    self.cost_usd += cost
+                if reply.usage.input_tokens:
+                    self.compacted_since_anchor = False      # counted again: exact
                 x.tok_in += reply.usage.input_tokens
                 x.tok_out += reply.usage.output_tokens
                 trace.emit(
@@ -766,6 +905,10 @@ class Session:
                     cached_tokens=reply.usage.cached_tokens,
                     cache_write_tokens=reply.usage.cache_write_tokens,
                     cost_usd=reply.usage.cost_usd,
+                    # M16: where the session's cost for this response came from;
+                    # cost_usd keeps its meaning ("as billed, when reported").
+                    cost_source=cost_source,
+                    **({"est_cost_usd": cost} if cost_source == "table" else {}),
                     served_by=reply.meta.get("served_by"),
                     injected=reply.meta.get("injected") or None,
                     resolved_model=reply.meta.get("resolved_model"),

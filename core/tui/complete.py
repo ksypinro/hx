@@ -49,9 +49,9 @@ class HxCompleter(Completer):
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
         if text.startswith("/") and " " not in text:
-            for name, (help_, _) in sorted(self.commands.items()):
+            for name, c in sorted(self.commands.items()):       # core/commands.REGISTRY (M16)
                 if name.startswith(text):
-                    yield Completion(name, start_position=-len(text), display_meta=help_)
+                    yield Completion(name, start_position=-len(text), display_meta=c.help)
             return
         m = AT.search(text)
         if m:

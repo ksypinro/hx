@@ -62,13 +62,18 @@ M13_DECISION_FIELDS = ("category", "matched", "source", "file", "mode", "answere
 # screen, never about what the model saw.
 M14_FIELDS = {"model_response": ("ttft_ms",), "tool_call_end": ("diff", "diff_stat"),
               "interrupted": ("shown_chars",), "model_retry": ("discarded_chars",)}
+# M16: the context layout, the memory files, the snapshot, where the budget
+# came from, table pricing, and each response's cost source -- all additive.
+M16_FIELDS = {"session_start": ("context_layout", "memory_files", "git", "budget_from",
+                                "table_pricing"),
+              "model_response": ("cost_source", "est_cost_usd")}
 
 
 def normalize(events: list[dict]) -> list[dict]:
-    """Remove exactly what M13 and M14 add; any other difference still fails."""
+    """Remove exactly what M13, M14 and M16 add; any other difference still fails."""
     out = []
     for e in m13_normalize(events):
-        drop = M14_FIELDS.get(e["type"])
+        drop = M14_FIELDS.get(e["type"], ()) + M16_FIELDS.get(e["type"], ())
         out.append({k: v for k, v in e.items() if k not in drop} if drop else e)
     return out
 

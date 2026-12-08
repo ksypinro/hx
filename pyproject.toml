@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hx-agent"
-version = "0.15.0"
+version = "0.16.0"
 description = "hx: a coding-agent harness, built one milestone at a time"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
@@ -26,3 +26,7 @@ hx = "hx:entry"
 py-modules = ["hx", "main"]
 packages = ["core", "core.tools", "core.render", "core.tui", "ext", "workflows", "evolve", "evals",
             "evals.security", "evals.schemas"]
+
+[tool.setuptools.package-data]
+# M16: the model table is data the code reads at run time.
+core = ["models.json", "schemas/*.json"]

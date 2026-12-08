@@ -67,6 +67,7 @@ class Tui:
         self.style = Style(color=st.color, live=True, width=cols)
         self.view = LiveRenderer(self.out, self.style, screen=self.screen, spinner=True)
         self.footer = Footer()
+        self.follow_task = None
         self.note, self.note_until = "", 0.0
         self.running: dict | None = None               # the tool call in flight (events)
         self.exchange: asyncio.Task | None = None
@@ -75,12 +76,13 @@ class Tui:
         self.last_ctrl_c = 0.0
         self.why_exit, self.exit_code = "closed", 0
         self._paths: list[str] = []
-        from .commands import COMMANDS
-        self.commands = COMMANDS
+        from ..commands import REGISTRY
+        self.commands = REGISTRY                        # M16: the engine's registry (K1)
+        self.opener = None                              # async (resume_id|None) -> Session
         self.search = SearchToolbar()
         self.buffer = Buffer(multiline=True,
                              history=ProjectHistory(self.workspace) if history else None,
-                             completer=HxCompleter(COMMANDS, lambda: self._paths),
+                             completer=HxCompleter(REGISTRY, lambda: self._paths),
                              complete_while_typing=True)
         self.feedback = Buffer(multiline=False)
         self.feedback_window = Window(BufferControl(self.feedback), height=1,
@@ -188,12 +190,20 @@ class Tui:
     def submit(self, text: str) -> None:
         if not text.strip():
             return
-        if text.startswith("/") or text.startswith("!"):
-            if self.busy:
+        from ..commands import UnknownCommand, parse
+        try:
+            found = parse(text)
+        except UnknownCommand as exc:
+            self.say(f"unknown command {exc} (/help lists them)")
+            self.buffer.text = text                    # a typo is never sent to the model
+            return
+        if found is not None or text.startswith("!"):
+            instrument = found is not None and found[0].kind == "instrument"
+            if self.busy and not instrument:
                 self.deferred.append(text)            # CMD-5: waits for the exchange
                 self.say(f"{text.split()[0]} runs when the exchange ends")
                 return
-            asyncio.ensure_future(self.run_input(text))
+            asyncio.ensure_future(self.run_input(text))   # instruments answer at once (K2)
             return
         if self.busy:
             asyncio.ensure_future(self._steer(text))
@@ -262,13 +272,106 @@ class Tui:
                                             "your next message)", "dim")])
             self.pending.append(a)
             return
-        name, _, rest = text.partition(" ")
-        cmd = self.commands.get(name)
-        if cmd is None:
-            self.say(f"unknown command {name} (try /help)")
-            self.buffer.text = text
+        await self.run_command(text)
+
+    async def run_command(self, text: str) -> None:
+        """M16: the engine runs the command (core/commands.dispatch); the TUI does
+        its part -- a confirmation first for the two that move the prefix (K6),
+        and whatever `then` asks."""
+        from ..commands import MustWait, dispatch, parse
+        from ..policy import Answer  # noqa: F401
+        from .commands import KEYS
+        cmd, args = parse(text)
+        if cmd.name == "/compact" and not await self.confirm(*self._compact_price()):
             return
-        await cmd[1](self, rest.strip())
+        if cmd.name == "/model" and args and not await self.confirm(*self._model_price(args)):
+            return
+        if cmd.name == "/memory" and args.startswith("edit"):
+            await self._edit_memory(args)
+            return
+        try:
+            r = await dispatch(self.s, text, front="tui")
+        except MustWait:
+            self.deferred.append(text)
+            return
+        if cmd.name == "/diff" and r.ok and r.text.count("\n") > 20:
+            import pydoc
+            await run_in_terminal(lambda: pydoc.pager(r.text))
+            return
+        body = r.text if cmd.name != "/help" else KEYS + "\n" + r.text
+        self.commit([self.style.paint("› ", "dim") + text] +
+                    [self.style.paint(x, "dim") if not r.ok else x for x in body.splitlines()])
+        if r.then == "send":
+            self.exchange = asyncio.ensure_future(self.run_exchange(r.message))
+        elif r.then == "exit":
+            self.exit("closed")
+        elif r.then in ("clear", "resume"):
+            await self.replace_session(r.message if r.then == "resume" else None,
+                                       "clear" if r.then == "clear" else "resume")
+
+    async def confirm(self, title: str, detail: str) -> bool:
+        from .dialog import Ask
+        a = await self.dialogs.ask(Ask("confirm", title, detail, "Enter or 1 to go on · Esc cancels",
+                                       ["Yes", "No"]))
+        return bool(getattr(a, "allow", a))
+
+    def _compact_price(self) -> tuple[str, str]:
+        from .. import models
+        s = self.s
+        T = s.projected_now()
+        c = models.table_price(s.model.name, T, cached=round(s.cached_share() * T), output=600)
+        price = f"~${c:.4f}" if c is not None else "a summary call (price unknown)"
+        return ("compact now", f"one summary call ({price}) · the next request will be mostly "
+                               f"uncached (about {T:,} tokens before, much fewer after)")
+
+    def _model_price(self, name: str) -> tuple[str, str]:
+        from .. import models
+        s = self.s
+        T = s.projected_now()
+        cold = models.table_price(name, T)
+        warm = models.table_price(s.model.name, T, cached=round(s.cached_share() * T))
+        fmt = lambda x: f"${x:.5f}" if x is not None else "unknown"          # noqa: E731
+        info = models.lookup(name)
+        win = f"window {info.window:,}" if info.window else "window unknown"
+        return (f"switch model to {name}",
+                f"the next request will be cold: about {T:,} tokens uncached, {fmt(cold)} "
+                f"instead of {fmt(warm)} · {win}")
+
+    async def _edit_memory(self, args: str) -> None:
+        import os
+        import subprocess
+        files = list(self.s.memory_files)
+        try:
+            n = int(args.split()[1])
+            path = os.path.expanduser(files[n - 1]["path"])
+        except (IndexError, ValueError):
+            self.say("usage: /memory edit N (see /memory)")
+            return
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+        await run_in_terminal(lambda: subprocess.call([editor, path]))
+        self.say("saved: it takes effect in the next session (/clear)")
+
+    async def replace_session(self, resume: str | None, why: str) -> None:
+        """/clear and /resume: close this session, open the next, keep the screen."""
+        if self.opener is None:
+            self.say("this front end cannot replace its session")
+            return
+        old = self.s
+        await old.close(stop_reason=why)
+        if self.follow_task is not None:
+            await self.follow_task
+        try:
+            new = await self.opener(resume)
+        except Exception as exc:                       # noqa: BLE001
+            self.commit([self.style.paint(f"! {exc}", "fail")])
+            self.s = await self.opener(None)
+            new = self.s
+        self.s = new
+        self.footer = Footer(mode=new.permissions.mode, budget=getattr(new.budget, "tokens", None))
+        self.follow_task = asyncio.ensure_future(self.follow(new.events()))
+        self.commit([self.style.paint(f"· session {new.trace.session_id}"
+                                      + (f" (resumed: {new.exchange} exchange(s))" if resume else ""),
+                                      "dim")])
 
     def interrupt(self) -> None:
         if self.s is not None:
@@ -364,7 +467,7 @@ class Tui:
             s.model.start()                              # the SDK import, off the critical path
         loop = asyncio.get_running_loop()
         asyncio.ensure_future(self._load_paths())
-        follow = asyncio.ensure_future(self.follow(s.events()))
+        self.follow_task = asyncio.ensure_future(self.follow(s.events()))
         sigs = {signal.SIGTERM: ("terminated", 143), signal.SIGHUP: ("hangup", 129),
                 signal.SIGINT: ("sigint", 130)}
         for sig, (why, code) in sigs.items():
@@ -377,13 +480,14 @@ class Tui:
             for sig in sigs:
                 loop.remove_signal_handler(sig)
             self.screen.live = False
+            s = self.s                                   # /clear or /resume may have replaced it
             if s.busy:
                 s.interrupt(why="exit" if self.why_exit == "closed" else "signal")
             if self.exchange is not None:
                 await asyncio.gather(self.exchange, return_exceptions=True)
             self.dialogs.cancel_all()
             await s.close(stop_reason=self.why_exit)     # session_end, hooks, the lock
-            await follow                                 # the bus closed: every event rendered
+            await self.follow_task                       # the bus closed: every event rendered
             self.view.close()
             self.screen.flush_now()
         return self.exit_code

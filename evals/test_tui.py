@@ -342,6 +342,60 @@ def test_history_is_per_project_and_skips_leading_space():
     assert "remember me" in text and "secret line" not in text
 
 
+def test_an_instrument_answers_while_busy_and_a_control_waits():
+    """M16 (CMD-5): /cost commits its answer above the live region at once;
+    /compact typed at the same moment is deferred to the exchange's end."""
+    async def go():
+        script = [{"calls": [{"name": "bash", "args": {"cmd": "sleep 1"}}]}, {"text": "ok"}]
+        async with Harness(script, mode="bypass") as h:
+            h.type("go\r")
+            await h.until(lambda: bool(h.events("tool_call_start")))
+            h.type("/cost\r")
+            await h.until(lambda: "requests" in "".join(h.ui.screen.printed + h.ui.screen.pending))
+            assert h.s.busy, "the instrument should have answered mid-exchange"
+            h.type("/compact\r")
+            await asyncio.sleep(0.1)
+            assert h.ui.deferred == ["/compact"]
+            await h.until(lambda: h.ui.dialogs.current is not None, timeout=10)
+            assert h.ui.dialogs.current.title == "compact now"
+            h.type("\x1b")                                     # Esc: cancel the compaction
+            await h.idle()
+            assert not h.events("compaction")
+    run(go())
+
+
+def test_clear_replaces_the_session():
+    async def go():
+        async with Harness([{"text": "ok"}, {"text": "fresh"}]) as h:
+            from core.model import build
+            from core.permissions import Permissions
+            from core.session import Session
+            from core.trace import Trace
+
+            async def opener(resume):
+                sp = h.td / "s2.json"
+                sp.write_text(json.dumps({"turns": [{"text": "fresh"}]}))
+                m = build("script", str(sp))
+                return await Session.open(h.ws, m, Trace(root=str(h.td / "traces"), model=m.name),
+                                          env=None, permissions=Permissions.builtin("acceptEdits"),
+                                          approve=h.ui.approve_tool)
+            h.ui.opener = opener
+            first = h.s
+            h.type("hi\r")
+            await h.idle()
+            h.type("/clear\r")
+            await h.until(lambda: h.ui.s is not first)
+            assert first.closed
+            ends = [e for e in read(first.trace.path).events if e["type"] == "session_end"]
+            assert ends and ends[-1]["stop_reason"] == "clear"
+            h.s = h.ui.s
+            h.trace = h.ui.s.trace
+            h.type("again\r")
+            await h.idle()
+            assert h.events("exchange_start")
+    run(go())
+
+
 def test_loop_lag_with_the_tui_attached():
     """NFR-3: the event loop stays responsive while a session streams and runs
     tools with the TUI attached: p99 lag <= 50 ms."""

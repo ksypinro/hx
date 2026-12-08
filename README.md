@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M15 — the interactive prompt.** The pilot (M0–M10) is
+**Currently at: M16 — commands, context and cost.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
@@ -11,7 +11,10 @@ and renders the session without changing a byte of what is recorded; M15
 makes `hx` itself an interactive session -- an input line that works while
 the agent works, messages that steer a running exchange between tool batches,
 Esc that stops it within a quarter of a second, and a permission dialog that
-says exactly what it would remember. The plan is in the course repository's `hx-cli/`.
+says exactly what it would remember; M16 adds the instruments -- slash
+commands in the engine, a `/context` that adds up to what the provider counted,
+prices and `/cost`, `/compact [focus]`, `/model` priced before it switches, and
+the HX.md hierarchy and a git snapshot delivered in the opening message. The plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -35,7 +38,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M12`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m12-print-mode.html) ·
 [`M13`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html) ·
 [`M14`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html) ·
-[`M15`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html)
+[`M15`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html) ·
+[`M16`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html)
 
 ---
 
@@ -60,7 +64,7 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 0.15.0 (<harness sha>)
+hx --version                     # hx 0.16.0 (<harness sha>)
 ```
 
 The interactive session (M15), in the current directory:
@@ -69,6 +73,19 @@ The interactive session (M15), in the current directory:
 hx                               # the prompt; hx "fix the tests" opens it with a first message
 hx -c   ·   hx -r <id>           # continue the latest session here · resume one
 ```
+
+Commands (M16), in the prompt and in print mode alike -- `hx -p "/context"`,
+or a stream-json `user` line whose text starts with `/`. Instruments answer at
+once, even while hx works, and record nothing: `/context` (the next request by
+category; the total is the provider's count, the categories calibrated
+estimates), `/cost` (by model, each response reported / table-priced /
+unknown -- never 0), `/status`, `/help`, `/memory`, `/diff`, `/permissions`.
+Controls wait for the exchange and are recorded where they act: `/compact
+[focus]` and `/model [name]` (both show their price first in the prompt).
+`/clear`, `/resume [id]`, `/exit` replace or end the session (refused in print
+mode: a process is one session). `/init` asks the agent to draft `HX.md`.
+Memory is the hierarchy `~/.hx/HX.md`, every `HX.md` from the repository root
+down, then `HX.local.md`; it and a git snapshot are part of the opening message.
 
 In the prompt: Enter sends, or, while hx works, queues the message -- it
 enters the running exchange after the current tool batch. Esc interrupts (and
@@ -81,7 +98,7 @@ this project's history (a line starting with a space is not saved). Ctrl+G:
 edit in `$EDITOR`. Ctrl+O: the full transcript in `$PAGER`. `!cmd` runs a
 command yourself in the sandbox and `@path` attaches a file through the read
 rules; both reach the model as data with your next message. `/help`,
-`/permissions`, `/exit` (M16 adds the rest). With stdout a pipe or
+`/permissions`, `/exit`. With stdout a pipe or
 `TERM=dumb`, hx runs in plain line mode; with stdin a pipe, use `hx -p`.
 
 Print mode: one run, the result on stdout, an exit code a script can trust
@@ -185,6 +202,10 @@ python evals/test_render.py                # M14: the renderer -- convergence, w
 python evals/test_tty.py                   # M14, M15: hx on a real pseudo-terminal -- time to prompt, Esc to idle, a dialog, a steer, NO_COLOR, line mode
 python evals/test_steer.py                 # M15: steering -- the batch boundary, the prefix, replay, leftovers, print mode, the mode ring
 python evals/test_tui.py                   # M15: the TUI in-process -- dialogs, keys, the scrollback, the footer, ! and @, loop lag
+python evals/test_commands.py              # M16: the registry, every command through stream-json, instruments vs controls, /compact and /model replay
+python evals/test_context.py               # M16: /context adds up -- the calibrated breakdown against the provider's count
+python evals/test_cost.py                  # M16: prices, cost sources, /cost equals the trace, the budget limit on table prices
+python evals/test_memory.py                # M16: the HX.md hierarchy, layout v2, the git snapshot
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -288,6 +309,10 @@ core/
                  screen (the renderer's live region), keys, dialog, footer, banner,
                  history, complete, commands, line (line mode for pipes)
   attach.py      M15: !cmd through the sandbox, @path through the read rules, as data
+  commands.py    M16: the slash-command registry, parse(), dispatch() -- every front end
+  report.py      M16: /context (calibrated categories, anchored total) and /cost (from the trace)
+  models.py      M16: core/models.json -- windows, tool calling, prices with sources; price()
+  gitsnap.py     M16: the git snapshot at session start, capped, recorded, marked as data
   stream.py      M14: one fold per wire dialect (OpenAI, Anthropic); deltas; mid-stream errors
   render/        M14: the renderer -- style, markdown, tools, diff, live (replaces render.py,
                  kept as render_m11.py)
@@ -363,6 +388,69 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M16
+
+No model calls: every check runs on fixtures, the scripted provider, or the
+recorded corpus rebuilt through replay, and the free suite stays free.
+Measured on macOS. Tutorial:
+[`m16-commands-context-cost.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html).
+
+- [x] **Commands are engine messages** (CMD-1, K1): one registry
+      (`core/commands.py`), one parser, one `dispatch()` for the TUI, line
+      mode and print mode. Every command is tested through stream-json;
+      `hx -p "/cost"` answers with no model call; an unknown name is refused
+      and never sent; a path (`/etc/hosts is wrong`) is a message
+- [x] **When a command runs** (CMD-5, K2, K3): instruments answer at once,
+      even mid-exchange (`/cost` arrives before `exchange_end`), and record
+      nothing; controls (`/compact`, `/model`) run after the exchange and are
+      recorded where they act; `/clear` and `/resume` are refused in print
+      mode with the reason
+- [x] **`/context` adds up** (CTX-6, K4): the total is anchored on the
+      provider's last count (M5's projection); the categories are
+      `estimate()` times a factor per category, scaled to that total, with
+      the residual printed. The factors, re-fitted by `evals/fit_context.py`
+      on 12,696 requests rebuilt through replay, put **95.1%** of held-out
+      requests within 5% (1.3% median); on the 79 committed fixture requests,
+      93.7% within 5% and none beyond 10% (the free suite's bar is 90%).
+      Summing the raw estimates instead puts **0.0%** of fixture requests
+      within 5%: M5's estimator is conservative on purpose
+- [x] **`/cost` equals the trace** (MOD-3, K5): a pure function of the
+      events. Each response records `cost_source` (reported, table, or
+      unknown -- never 0) and `est_cost_usd` when table-priced; `cost_usd`
+      keeps its meaning. The committed DeepSeek prices, fitted by
+      `evals/fit_prices.py` ($0.0365 / $0.010 / $0.4997 per M), reproduce
+      **97.9%** of 12,493 reported costs within 1% and the corpus total within
+      0.06%. `--max-budget-usd` works on table prices and is refused for a
+      model with neither a report nor a price. A pre-M16 trace replays
+      unpriced, as it ran
+- [x] **Compaction keyed to the window** (CTX-5, MOD-6): `core/models.json`
+      caps the budget at the window minus the output reserve when the window
+      is known (recorded as `budget_from`); unknown is stated, never guessed;
+      a model listed without tool calling is refused at start
+- [x] **`/compact [focus]`**: trigger `manual`, recorded with its focus,
+      `instructions_sha` and `after_exchange`; the focus and HX.md's
+      `## Compact instructions` reach the summariser; it folds all but the
+      newest turn; it replays (`RecordedControls`). Automatic compactions ask
+      exactly what they asked before
+- [x] **`/model`** (MOD-1, K6): between exchanges only; prices the cold next
+      request; recorded as `model_switch` with the new budget; replay installs
+      the recorded budget; resume continues with the last model
+- [x] **Memory is a message** (CTX-1, K7): `~/.hx/HX.md` (through `HX_HOME`),
+      every `HX.md` from the repository root down, then `HX.local.md`, in the
+      opening message under `context_layout: 2`. A session without memory is
+      byte-identical in both layouts; old traces replay as layout 1
+- [x] **The git snapshot** (CTX-4, GIT-1): in `session_start.git` and in
+      request 1, inside the boundary, capped at 20 status lines plus a count;
+      none outside a repository
+- [x] **The rest of the registry** (CMD-1, CMD-2): `/help`, `/status`,
+      `/clear` (the TUI closes the session, `stop_reason: clear`, and opens a
+      fresh one), `/resume`, `/exit`, `/init` (an ordinary, gated exchange),
+      `/memory`, `/diff`, `/permissions`
+- [x] **Nothing else moved** (K8): every local recording (3,324) replays with
+      M15's verdict, 0 different; every fixture replays identically; the
+      Gym's discovery and openings are M15's; `test_estimator.py` is
+      unchanged. The free suite is **40 entries in 178 s**
 
 ## Definition of done for M15
 

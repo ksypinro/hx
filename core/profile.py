@@ -99,7 +99,11 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None) -> dic
         kw.update(permissions=perms, add_dirs=tuple(perms.eff.dirs),
                   egress_allow=tuple(perms.eff.egress_allow))
     if p.bare:
-        return {**kw, "project_memory": "", "hook_specs": (), "extensions": ()}
+        return {**kw, "project_memory": "", "hook_specs": (), "extensions": (), "git": False}
+    # M16 (CTX-1, CTX-4): the CLI profile reads the memory hierarchy, the
+    # user's own ~/.hx/HX.md included, and takes a git snapshot. The Gym does
+    # not come through here, so its openings stay byte-identical (K8).
+    kw.update(user_memory=True, git=True)
     from ext import skills as ext_skills
     from ext.hooks import load as load_hooks
     # Operator configuration only, never the workspace's (M6, M9): the same

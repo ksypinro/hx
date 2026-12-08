@@ -199,5 +199,11 @@
  ],
  "steer_returned": [
   "texts"
+ ],
+ "model_switch": [
+  "old",
+  "new",
+  "after_exchange",
+  "budget"
  ]
 }

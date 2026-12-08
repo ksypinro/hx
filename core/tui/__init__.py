@@ -66,6 +66,15 @@ async def _tui(args, plan, ws: Path) -> int:
     plan.update(approve=ui.approve_tool, approve_network=ui.approve_network)
     s, resumed = await cli._open(args, plan, Events())
     ui.s = s
+
+    async def opener(resume_id):
+        """/clear (None) and /resume ID: the same flags, a fresh or resumed session."""
+        import copy
+        a = copy.copy(args)
+        a.prompt, a.continue_, a.resume = None, False, resume_id
+        new, _ = await cli._open(a, plan, Events())
+        return new
+    ui.opener = opener
     banner.show(s, Style.detect(sys.stdout), provider=plan["provider"], version=cli.version(),
                 resumed=(f"{s.trace.session_id}: {s.exchange} exchange(s) so far"
                          if resumed else None))

@@ -109,7 +109,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "0.15.0"
+        v = "0.16.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -191,8 +191,13 @@ def prepare(args) -> dict:
     perms, profile = permissions(args)
     provider = (args.provider or perms.eff.scalars.get("provider") or config.PROVIDER).strip().lower()
     if args.max_budget_usd and provider not in COST_REPORTING:
-        raise UsageError(f"--max-budget-usd needs a provider that reports cost; "
-                         f"{provider} reports tokens only (M16 adds a pricing table)")
+        # M16 (K5): a table price is enough; a model with neither is refused,
+        # because a limit over unknown costs would never trip.
+        from . import models
+        mname = args.model or perms.eff.scalars.get("model") or config.MODEL
+        if models.lookup(mname).price is None:
+            raise UsageError(f"--max-budget-usd needs a known cost: {provider} reports none and "
+                             f"{mname} has no price in core/models.json")
     piped = read_piped(need=not args.prompt) if args.input_format == "text" else None
     if args.input_format == "text" and not args.prompt and not (piped or "").strip():
         raise UsageError("no prompt: pass one, or pipe text to stdin")
@@ -294,7 +299,28 @@ def first_message(prompt: str | None, piped: str | None, s) -> str:
 
 # ---------- stdin as a message stream ------------------------------------------
 
-async def read_stream(s, inbox: asyncio.Queue, approver=None) -> None:
+async def run_text(s, text: str, out, results: list) -> str | None:
+    """M16 (K1): one line of input in print mode -- a command if it starts with
+    "/" and names one, else a message. Returns a stop reason, or None."""
+    from .commands import UnknownCommand, dispatch, parse
+    try:
+        found = parse(text)
+    except UnknownCommand as exc:
+        print(f"hx: unknown command {exc} (/help lists them)", file=sys.stderr)
+        return "bad_input"
+    if found is None:
+        results += await send_all(s, text, out)
+        return None
+    r = await dispatch(s, text, front="print")
+    out.command(r)
+    if r.then == "send":
+        results += await send_all(s, r.message, out)
+    elif r.then == "exit":
+        return "closed"
+    return None
+
+
+async def read_stream(s, inbox: asyncio.Queue, approver=None, out=None) -> None:
     """stdin JSON lines -> the inbox, except interrupts, which act at once.
     A pipe is read without a thread (a blocked thread would outlive a SIGTERM);
     anything else -- a file, /dev/null -- is read whole."""
@@ -333,7 +359,11 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None) -> None:
                                      "line": f"no permission request {msg.get('id')!r} is waiting"})
                     return
             elif kind == "user" and isinstance(msg.get("text"), str):
-                if msg.get("steer") and s.busy:
+                if out is not None and s.busy and is_instrument(msg["text"]):
+                    # M16 (CMD-5, K2): an instrument answers at once, mid-exchange.
+                    from .commands import dispatch
+                    asyncio.ensure_future(_answer(s, msg["text"], out))
+                elif msg.get("steer") and s.busy:
                     # M15 (SES-4): at once, like an interrupt -- the message joins
                     # the RUNNING exchange at its next batch boundary.
                     s.steer(msg["text"])
@@ -355,6 +385,20 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None) -> None:
     finally:
         if transport is not None:
             transport.close()
+
+
+def is_instrument(text: str) -> bool:
+    from .commands import UnknownCommand, parse
+    try:
+        found = parse(text)
+    except UnknownCommand:
+        return False
+    return found is not None and found[0].kind == "instrument"
+
+
+async def _answer(s, text: str, out) -> None:
+    from .commands import dispatch
+    out.command(await dispatch(s, text, front="print"))
 
 
 async def _next(inbox: asyncio.Queue, wake: asyncio.Event):
@@ -457,11 +501,7 @@ async def _open(args, plan, bus):
     ws = Path(args.workspace or ".").resolve()
     if not ws.is_dir():
         raise UsageError(f"no such workspace: {ws}")
-    try:
-        model = build(plan["provider"], args.model or plan["perms"].eff.scalars.get("model"),
-                      deferred=plan.get("deferred", False))
-    except SystemExit as exc:               # a missing key, an unknown provider
-        raise UsageError(str(exc).removeprefix("hx: "))
+    path = None
     if args.continue_ or args.resume:
         try:
             path = store.latest(ws) if args.continue_ else store.find(ws, args.resume)
@@ -469,6 +509,19 @@ async def _open(args, plan, bus):
             raise UsageError(str(exc))
         if path is None:
             raise UsageError("no session to continue in this project")
+    # M16 (MOD-1): /model, then --model, then HX_MODEL / settings. A resumed
+    # session continues with the model it last switched to.
+    name = args.model or (last_model(path) if path else None) \
+        or plan["perms"].eff.scalars.get("model")
+    try:
+        model = build(plan["provider"], name, deferred=plan.get("deferred", False))
+    except SystemExit as exc:               # a missing key, an unknown provider
+        raise UsageError(str(exc).removeprefix("hx: "))
+    from . import models
+    if models.lookup(model.name).tools is False:  # M16 (MOD-6): the capability check
+        raise UsageError(f"{model.name} cannot call tools (core/models.json); "
+                         "hx needs a model that can")
+    if path is not None:
         try:
             s = await Session.resume(path, model, workspace=ws, bus=bus,
                                      permissions=plan["perms"], approve=plan.get("approve"),
@@ -477,6 +530,7 @@ async def _open(args, plan, bus):
                                      approve_network=plan.get("approve_network"))
         except (CannotResume, store.Locked) as exc:
             raise UsageError(str(exc))
+        s.provider = plan["provider"]
         return s, True
     from . import config
     from dataclasses import replace as _replace
@@ -489,7 +543,25 @@ async def _open(args, plan, bus):
                            stream=plan.get("stream", False),
                            approve_network=plan.get("approve_network"),
                            **session_kwargs(profile, ws, trace, model, perms=plan["perms"]))
+    s.provider = plan["provider"]
     return s, False
+
+
+def last_model(path) -> str | None:
+    """The model a recorded session last switched to (M16), or None."""
+    import json as _json
+    name = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"model_switch"' in line:
+                    try:
+                        name = _json.loads(line).get("new") or name
+                    except ValueError:
+                        pass
+    except OSError:
+        return None
+    return name
 
 
 async def run_print(args, plan) -> int:
@@ -531,13 +603,16 @@ async def run_print(args, plan) -> int:
         if args.input_format == "stream-json" and stdin_is_stream():
             # M15: read BEFORE the first exchange, so a steer sent during a -p
             # prompt's exchange reaches it instead of waiting in the pipe.
-            reading = asyncio.create_task(read_stream(s, inbox, approver))
+            reading = asyncio.create_task(read_stream(s, inbox, approver, out))
         if args.prompt or args.input_format == "text":
-            results += await send_all(s, first_message(args.prompt, plan["piped"], s), out)
+            if args.prompt and args.prompt.startswith("/") and not plan["piped"]:
+                stop = await run_text(s, args.prompt, out, results)       # M16: a command
+            else:
+                results += await send_all(s, first_message(args.prompt, plan["piped"], s), out)
         if args.input_format == "stream-json" and stopping.reason is None:
             if reading is None:
-                reading = asyncio.create_task(read_stream(s, inbox, approver))
-            while stopping.reason is None:
+                reading = asyncio.create_task(read_stream(s, inbox, approver, out))
+            while stopping.reason is None and stop is None:
                 item = await _next(inbox, stopping.wake)
                 if item is None or item["type"] == "close":
                     break
@@ -545,7 +620,7 @@ async def run_print(args, plan) -> int:
                     stop = "bad_input"
                     print(f"hx: bad input line: {item['line']}", file=sys.stderr)
                     break
-                results += await send_all(s, item["text"], out)
+                stop = await run_text(s, item["text"], out, results)
     finally:
         if reading is not None:
             reading.cancel()
@@ -555,7 +630,7 @@ async def run_print(args, plan) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(sig)
     res = result(session_id=s.trace.session_id, stop_reason=stop,
-                 reply=results[-1].reply if results else "", c=c,
+                 reply=results[-1].reply if results else getattr(out, "command_text", ""), c=c,
                  duration_ms=round((time.perf_counter() - t0) * 1000),
                  trace_path=s.trace.path)
     out.finish(res)                         # always last (rule C2)

@@ -6,9 +6,10 @@ first message there are no events yet (M11 writes session_start and
 permissions_loaded with the first send), so the TUI seeds it with what
 permissions_loaded WILL carry: Permissions.to_json(), the same function.
 
-Two numbers are approximations until M16, and say so: context used is the last
-response's input + output tokens against M5's session budget; cost is the sum
-of reported cost_usd, with responses that report none counted as unpriced.
+M16: cost is reported, else core/models.json's estimate (est_cost_usd), else
+counted as unpriced -- never 0; compaction summaries are included; a
+model_switch moves the budget. Context used is the last response's input +
+output tokens (after a compaction, its after_tokens) against the budget.
 """
 from __future__ import annotations
 
@@ -29,10 +30,19 @@ class Footer:
             self.budget = (ev.get("budget") or {}).get("tokens", self.budget)
         elif t == "model_response":
             self.ctx = (ev.get("input_tokens") or 0) + (ev.get("output_tokens") or 0)
-            if ev.get("cost_usd") is None:
+            # M16 (K5): reported, else the table's estimate, else unknown.
+            cost = ev.get("cost_usd") if ev.get("cost_usd") is not None else ev.get("est_cost_usd")
+            if cost is None:
                 self.unpriced += 1
             else:
-                self.cost += ev["cost_usd"]
+                self.cost += cost
+        elif t == "model_switch":
+            self.budget = (ev.get("budget") or {}).get("tokens", self.budget)
+        elif t == "compaction":
+            self.ctx = ev.get("after_tokens") or self.ctx
+            sc = ev.get("summary_cost_usd")
+            if sc is not None:
+                self.cost += sc
         elif t == "steer_queued":
             self.queued = ev["n"]
         elif t == "user_steer":
@@ -44,7 +54,7 @@ class Footer:
         p = [self.mode]
         if self.budget:
             p.append(f"ctx {100 * self.ctx // self.budget}%")
-        p.append(f"${self.cost:.4f}" + (f" +{self.unpriced} unpriced" if self.unpriced else ""))
+        p.append(f"${self.cost:.4f}" + ("+" if self.unpriced else ""))
         if self.queued:
             p.append(f"⏵ {self.queued} queued")
         if self.tasks:
