@@ -31,6 +31,7 @@
   "model": {"type": "string"},
   "provider": {"type": "string", "enum": ["openrouter", "openai", "anthropic", "script"]},
   "maxToolRounds": {"type": "integer"},
-  "contextBudget": {"type": "integer"}
+  "contextBudget": {"type": "integer"},
+  "cleanupPeriodDays": {"type": "integer", "description": "M17: days a session's checkpoints are kept after its last activity (default 30); traces are never collected"}
  }
 }

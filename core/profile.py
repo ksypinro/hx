@@ -92,7 +92,10 @@ def notes(perms) -> list[str]:
 def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None) -> dict:
     """Session.open keyword arguments for this profile in this workspace."""
     kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd,
-              system_append=p.system_append, profile=p.name)
+              system_append=p.system_append, profile=p.name,
+              # M17 (CKP-1): the CLI keeps checkpoints, --bare included: undo
+              # is a protection, and --bare keeps every protection on.
+              checkpoints=True)
     if perms is not None:
         # M13: permissions, --add-dir, and the egress allowlist from the
         # user's own layers (a project's additions were dropped by the cap).

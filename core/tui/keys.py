@@ -9,12 +9,16 @@ reads as Esc, so the newline keys that work everywhere are Ctrl+J and \\ Enter.
 from __future__ import annotations
 
 import asyncio
+import time
 
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 
 from ..policy import Answer
+
+
+DOUBLE_ESC = 0.5                                       # M17: seconds between the two presses
 
 
 def bindings(ui) -> KeyBindings:
@@ -37,8 +41,23 @@ def bindings(ui) -> KeyBindings:
     def _(e):
         ui.interrupt()
 
+    # ---- M17 (TUI-6): Esc Esc on an empty prompt, at idle, opens rewind ----
+    # Timed by hand, not bound as ("escape", "escape"): a two-key binding makes
+    # every Esc wait for a possible second one. Eager, because Alt+Enter is
+    # (Esc, Enter) and would otherwise hold every Esc as a prefix; the filter
+    # keeps the cost small -- only an EMPTY prompt loses Alt+Enter, where a
+    # newline means nothing. With text in the prompt, Alt+Enter works as before.
+    @kb.add("escape", filter=~busy & ~dialog & empty, eager=True)
+    def _(e):
+        now = time.monotonic()
+        if now - ui.last_esc < DOUBLE_ESC:
+            ui.last_esc = 0.0
+            asyncio.ensure_future(ui.open_rewind())
+        else:
+            ui.last_esc = now
+
     # ---- the dialog, once armed ----
-    for i in (1, 2, 3):
+    for i in range(1, 10):                              # M17: the rewind menu has more rows
         @kb.add(str(i), filter=armed)
         def _(e, i=i):
             _choose(ui, i)

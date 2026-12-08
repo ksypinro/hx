@@ -45,9 +45,10 @@ FAST = {"first_ms": 20, "every_ms": 2, "size": 4}
 class Harness:
     """A Tui with a scripted Session behind it, driven by keystrokes."""
 
-    def __init__(self, script, files=None, mode="acceptEdits", stream=False, learn=False):
+    def __init__(self, script, files=None, mode="acceptEdits", stream=False, learn=False,
+                 checkpoints=False):
         self.script, self.files, self.mode = script, files or {}, mode
-        self.stream, self.learn = stream, learn
+        self.stream, self.learn, self.checkpoints = stream, learn, checkpoints
 
     async def __aenter__(self):
         from core.model import build
@@ -75,7 +76,7 @@ class Harness:
                             learn=LocalFile(self.ws) if self.learn else None)
         self.s = await Session.open(self.ws, model, self.trace, env=None, project_memory="",
                                     permissions=perms, approve=self.ui.approve_tool,
-                                    stream=self.stream)
+                                    stream=self.stream, checkpoints=self.checkpoints)
         self.ui.s = self.s
         self.task = asyncio.ensure_future(self.ui.run())
         await asyncio.sleep(0.15)
@@ -423,6 +424,74 @@ def test_loop_lag_with_the_tui_attached():
     p99, mx = run(go())
     assert p99 <= 50, (p99, mx)
     test_loop_lag_with_the_tui_attached.measured = (round(p99, 1), round(mx, 1))
+
+
+# ---------- M17: Esc Esc and the rewind menu (TUI-6, CKP-2..4) ---------------------
+
+REWIND_SCRIPT = [
+    {"calls": [{"name": "write_file", "args": {"path": "a.txt", "content": "one\n"}}]},
+    {"text": "made a"},
+    {"calls": [{"name": "read_file", "args": {"path": "a.txt"}}]},
+    {"calls": [{"name": "edit_file", "args": {"path": "a.txt", "old_text": "one",
+                                               "new_text": "two"}}]},
+    {"text": "changed a"},
+]
+
+
+async def _next_dialog(h, title_starts: str):
+    await h.until(lambda: h.ui.dialogs.current is not None
+                  and h.ui.dialogs.current.title.startswith(title_starts))
+    await asyncio.sleep(0.45)                                # let it arm
+    return h.ui.dialogs.current
+
+
+def test_esc_esc_opens_rewind_and_gives_the_message_back():
+    async def go():
+        async with Harness(REWIND_SCRIPT, checkpoints=True) as h:
+            h.type("make a\r")
+            await h.idle()
+            h.type("change a\r")
+            await h.idle()
+            assert (h.ws / "a.txt").read_text() == "two\n"
+            h.type(ESC)
+            await asyncio.sleep(0.12)
+            h.type(ESC)                                      # Esc Esc, idle, empty prompt
+            menu = await _next_dialog(h, "rewind")
+            assert menu.kind == "choice" and menu.options[0].startswith("#2")
+            h.type("1")                                      # #2, the newest
+            act = await _next_dialog(h, "#2")
+            assert "a.txt" in act.what and act.options[0] == "Restore code and conversation"
+            h.type("1")
+            await h.until(lambda: bool(h.events("rewind")))
+            await h.until(lambda: h.ui.buffer.text == "change a")    # back, unsent
+            assert (h.ws / "a.txt").read_text() == "one\n"
+            (ev,) = h.events("rewind")
+            assert ev["mode"] == "both" and ev["branch"] == 1
+        assert "rewound to #2" in h.out.getvalue()          # the scrollback, once flushed
+    run(go())
+
+
+def test_esc_esc_with_text_in_the_prompt_does_nothing():
+    async def go():
+        async with Harness(REWIND_SCRIPT, checkpoints=True) as h:
+            h.type("make a\r")
+            await h.idle()
+            h.type("draft")
+            await asyncio.sleep(0.1)
+            h.type(ESC)
+            await asyncio.sleep(0.12)
+            h.type(ESC)
+            await asyncio.sleep(0.6)
+            assert h.ui.dialogs.current is None and h.ui.buffer.text == "draft"
+    run(go())
+
+
+def test_the_footer_folds_a_rewind():
+    from core.tui.footer import Footer
+    f = Footer(budget=10000)
+    f.event({"type": "model_response", "input_tokens": 5000, "output_tokens": 100})
+    f.event({"type": "rewind", "context_tokens": 1200})
+    assert f.ctx == 1200 and "ctx 12%" in f.text()
 
 
 if __name__ == "__main__":

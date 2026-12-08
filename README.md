@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M16 — commands, context and cost.** The pilot (M0–M10) is
+**Currently at: M17 — checkpoints and rewind: daily driver v1.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
@@ -14,7 +14,12 @@ Esc that stops it within a quarter of a second, and a permission dialog that
 says exactly what it would remember; M16 adds the instruments -- slash
 commands in the engine, a `/context` that adds up to what the provider counted,
 prices and `/cost`, `/compact [focus]`, `/model` priced before it switches, and
-the HX.md hierarchy and a git snapshot delivered in the opening message. The plan is in the course repository's `hx-cli/`.
+the HX.md hierarchy and a git snapshot delivered in the opening message; M17
+makes mistakes cheap to reverse -- a checkpoint per message, a snapshot before
+hx's edit tools first change a file, `/rewind` and Esc Esc for code,
+conversation or both, an honest list of what bash changed, fork, names and
+`hx sessions` -- and with it every P0 requirement of the spec is met: version
+1.0.0. The plan is in the course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -39,7 +44,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M13`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m13-settings-trust-permissions.html) ·
 [`M14`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html) ·
 [`M15`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html) ·
-[`M16`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html)
+[`M16`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html) ·
+[`M17`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html)
 
 ---
 
@@ -86,6 +92,29 @@ Controls wait for the exchange and are recorded where they act: `/compact
 mode: a process is one session). `/init` asks the agent to draft `HX.md`.
 Memory is the hierarchy `~/.hx/HX.md`, every `HX.md` from the repository root
 down, then `HX.local.md`; it and a git snapshot are part of the opening message.
+
+Undo (M17). Every message opens a checkpoint; before hx's edit tools first
+change a file inside it, its bytes and mode (or its absence) are saved beside
+the session in `~/.hx/projects/<key>/checkpoints/`. Esc Esc on an empty prompt,
+or `/rewind`, lists the checkpoints and restores **code and conversation**,
+**conversation** only, or **code** only; a restored conversation gives its
+message back to the prompt, unsent. Files changed some other way -- by `bash`,
+by your editor -- are listed as "changed outside hx's edit tools", never
+restored; a file changed after hx last wrote it is overwritten only if you
+say so (headless: skipped, unless `/rewind N code --overwrite`). Every code
+restore can itself be undone. A rewind is one event in the trace, and the
+session replays and resumes with it.
+
+```bash
+hx --name rounding-fix           # name a session; /rename NAME renames it
+hx -r rounding-fix               # resume by name (an ambiguous name is an error)
+hx -r <id> --fork-session        # continue a copy; the original is never written
+hx sessions [--json]             # this project's sessions, from the trace files
+```
+
+`/branch [name]` forks from inside the prompt. Checkpoints are collected
+`cleanupPeriodDays` (default 30) after a session's last activity; traces never
+are.
 
 In the prompt: Enter sends, or, while hx works, queues the message -- it
 enters the running exchange after the current tool batch. Esc interrupts (and
@@ -206,6 +235,10 @@ python evals/test_commands.py              # M16: the registry, every command th
 python evals/test_context.py               # M16: /context adds up -- the calibrated breakdown against the provider's count
 python evals/test_cost.py                  # M16: prices, cost sources, /cost equals the trace, the budget limit on table prices
 python evals/test_memory.py                # M16: the HX.md hierarchy, layout v2, the git snapshot
+python evals/test_checkpoints.py           # M17: the store -- CKP-1's property (and its two mutations), CKP-3, CKP-4, GC
+python evals/test_rewind.py                # M17: every action through stream-json, random rewinds replay, a wrong truncation is caught, resume
+python evals/test_fork.py                  # M17: the parent unchanged by hash, a self-contained fork, code from before the fork
+python evals/test_sessions.py              # M17: the listing equals the files, names, -r NAME, each cost equals /cost
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -313,6 +346,8 @@ core/
   report.py      M16: /context (calibrated categories, anchored total) and /cost (from the trace)
   models.py      M16: core/models.json -- windows, tool calling, prices with sources; price()
   gitsnap.py     M16: the git snapshot at session start, capped, recorded, marked as data
+  checkpoints.py M17: snapshot before write -- blobs, manifests, the fingerprint, plan and
+                 apply a restore, restore points, the rewind note
   stream.py      M14: one fold per wire dialect (OpenAI, Anthropic); deltas; mid-stream errors
   render/        M14: the renderer -- style, markdown, tools, diff, live (replaces render.py,
                  kept as render_m11.py)
@@ -323,7 +358,8 @@ core/
   scripted.py    M12: the scripted provider (--provider script)
   session.py     M11: Session -- many exchanges, interrupt, close, resume; the loop
   events.py      M11: the event bus, and KINDS, the registry of every event type
-  store.py       M11: ~/.hx/projects/<name>-<sha8>/, --continue, the writer lock
+  store.py       M11: ~/.hx/projects/<name>-<sha8>/, --continue, the writer lock;
+                 M17: names, listing(), fork(), gc()
   trace.py       versioned JSONL + content store + redaction at write time;
                  M11: crash-safe appends, torn-tail reads, reopen, atomic blobs
   replay.py      re-run a session with the model and the world stubbed
@@ -388,6 +424,75 @@ evals/
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
+
+## Definition of done for M17
+
+No model calls: every check runs on the scripted provider, temp workspaces,
+or the recorded corpus rebuilt through replay. Measured on macOS. Tutorial:
+[`m17-checkpoints-rewind.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html).
+
+- [x] **A checkpoint per message** (CKP-1): opened in `send()` after
+      `exchange_start` and before the message enters the history; the CLI
+      profile only (`--bare` too: undo is a protection). The Gym and replay
+      write nothing new
+- [x] **Snapshot before write** (R1, R2): blob, manifest, then the edit, each
+      a write-and-rename with an fsync; the file's bytes and mode, or
+      "absent" with the directories the write created; the first write per
+      checkpoint only; an edit whose snapshot fails is refused
+      (`error_kind: checkpoint`) and the file is untouched
+- [x] **The property test** (CKP-1's check): 500 seeded cases of random
+      writes through the real edit tools -- CRLF, Latin-1 and executable files
+      included -- restore every tracked file byte for byte, mode included, and
+      leave no created directory behind (about 10 s). Both deliberate
+      mutations fail it: snapshotting text fails at seed 2 (CRLF), taking the
+      latest snapshot at seed 0
+- [x] **The three actions** (CKP-2): `/rewind`, `/rewind N
+      both|conversation|code`, `/rewind undo`, through stream-json; a
+      conversation restore puts its message back in the prompt; `read_at`
+      moves with the conversation, so M2's precondition holds after all three;
+      the next message carries one line saying what moved
+- [x] **Bash changes reported** (CKP-3, R3): `bash: echo x > f` is in the
+      outside list, through the CLI; stretches nobody watched are said to be
+      unknown; a same-size rewrite within two seconds of a walk is hashed
+- [x] **Changed outside hx** (CKP-4, R4): on disk vs. hx's last write vs. the
+      target -- a deleted scratch file asks nothing, hx's own write restores
+      silently, anything else is one question (the TUI) or skipped and listed
+      (headless) unless `--overwrite`
+- [x] **Rewinds replay** (R5, R6): one `rewind` event; `branched_events()`
+      is the only place that counts rewinds; every recorded double is keyed by
+      (branch, turn), tool results by (branch, id); after a rewind each
+      request's `context_sha` is compared, and the restore set is checked
+      against the trace's own edit calls. 25 random sessions (43 rewinds, 31
+      branches) replay identically; a truncation one step short, and a dropped
+      message that changes no turn number, are both caught
+- [x] **Old traces unmoved**: re-keying the doubles changed no verdict before
+      any rewind existed, and at the end every local recording (3,324) still
+      replays with M16's verdict, 0 different; every fixture replays identically
+- [x] **Checkpoints survive resume** (CKP-5): the conversation half is rebuilt
+      by replay, the file half loaded from disk; the same menu after a
+      restart; a rewind made just before quitting comes back
+- [x] **Fork** (SES-7, R8): `--fork-session` and `/branch`; the fork's file
+      starts with the parent's lines byte for byte (`events_sha256`), names
+      `parent_sha256`, replays with the parent deleted, and can restore code
+      from before the fork; the parent's hash is unchanged
+- [x] **Names and the list** (SES-8): `--name`, `/rename`, `-r NAME` (an
+      ambiguous name exits 2 with the ids); `hx sessions` and `/resume` read
+      one `store.listing()`, computed from the files every time, and each
+      listed cost equals `/cost`
+- [x] **Garbage collection** (CKP-5, R9): `cleanupPeriodDays` (an integer of
+      at least 1, default 30) is a real setting; checkpoints of sessions
+      inactive that long go, blobs nothing names go after a day, a locked
+      session keeps everything, and no trace is ever deleted
+- [x] **Esc Esc and the menu** (TUI-6, OBS-1): an empty, idle prompt only;
+      Esc while busy still only interrupts; `hx trace show/stats/diff` draw
+      rewinds and key turns by branch (`--turn 1:4`)
+- [x] **The suite**: the free suite is **44 entries, 184-232 s** across two
+      runs on this laptop, under NFR-6's five minutes; a real-pseudo-terminal
+      test drives Esc Esc, the menu and an action by key bytes
+- [ ] **Every P0 checked off**: the free suite re-runs every P0 row's check
+      that a laptop can; three need another machine or a person -- the suite
+      on Linux (NFR-4), `pipx install .` into a clean environment (CLI-6), and
+      one session in a real terminal for the keys (TUI-1, TUI-6)
 
 ## Definition of done for M16
 

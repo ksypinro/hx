@@ -23,6 +23,7 @@ Six invariants hold this module up (walkthrough section 06):
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime
 import inspect
 import re
@@ -237,6 +238,27 @@ class _Exchange:
     error: Exception | None = None
 
 
+@dataclass(frozen=True)
+class ConversationState:
+    """M17 (walkthrough section 09): what a conversation rewind to checkpoint
+    #exchange puts back -- the session as it was just BEFORE that message
+    entered the history. Steps are frozen, so the history costs a tuple of
+    pointers; the compaction evidence (ledger, facts, requests) is copied,
+    because it is mutated in place and turn numbers repeat after a rewind."""
+    exchange: int
+    prompt: str
+    history: tuple
+    read_at: dict                   # M2's precondition, as the model knew it then
+    anchor: tuple                   # M5: last, last_reply, appended, compacted_since_anchor,
+                                    #     after_tokens, since
+    ledger: object
+    facts: object
+    requests: object
+
+
+REWIND_MODES = ("both", "conversation", "code")
+
+
 def unanswered(history) -> list:
     """Calls in the newest assistant step that have no ToolStep yet -- the
     exact set I1 says must be empty before the next model call."""
@@ -262,6 +284,19 @@ class Session:
         self._phase = _Phase()
         self._lock = None
         self.steers = Steers(self)            # M15: messages for the running exchange
+        # M17 (walkthrough sections 07-12). The conversation half of every
+        # checkpoint, by exchange; the checkpoints on the current path; the
+        # number of conversation rewinds so far (replay's branch); the file
+        # half, when this session keeps one (the CLI profile).
+        self.states: dict[int, "ConversationState"] = {}
+        self.path: list[int] = []
+        self.branch = 0
+        self.checkpoints = None
+        self.pending_note: str | None = None
+        self.name: str | None = None
+        self._fp_task: asyncio.Task | None = None
+        self.trace_rewinds: list[dict] = []
+        self.unfinished_restore = None        # a restore point no rewind event names
 
     # ---------- open: the setup phase of M10's run_session -------------------
 
@@ -285,8 +320,10 @@ class Session:
                    stream: bool = False, approve_network=None,
                    context_layout: int | None = None, git=_AUTO,
                    user_memory: bool = False, table_pricing: bool = True,
-                   memory_files: tuple = ()) -> "Session":
+                   memory_files: tuple = (), checkpoints: bool = False,
+                   name: str | None = None) -> "Session":
         s = cls()
+        s.name = name                          # M17 (SES-8): --name, recorded in session_start
         # M16 (walkthrough section 09): where memory and the git snapshot go.
         # New sessions are layout 2; replay passes the recorded one (1 if absent).
         s.layout = context_layout if context_layout is not None else LAYOUT
@@ -428,7 +465,18 @@ class Session:
         s.after_tokens = 0
         s.provider = None                  # set by the front end that built the model
         s.spec_json = [asdict(t) for t in s.session_specs]
+        # M17 (CKP-1): the file half of every checkpoint -- the CLI profile's,
+        # beside its trace. Never the Gym's, never replay's (nothing executes
+        # there), so their sessions write nothing new anywhere.
+        if checkpoints and s.layer is not None and getattr(trace, "path", None):
+            from .checkpoints import Checkpoints
+            s.checkpoints = Checkpoints.for_trace(workspace, trace.path, trace.session_id)
+            s._wire_checkpoints()
         return s
+
+    def _wire_checkpoints(self) -> None:
+        self.layer.before_write = self.checkpoints.before_write
+        self.layer.after_write = self.checkpoints.after_write
 
     def _attach(self, trace) -> None:
         self.trace = trace
@@ -536,7 +584,10 @@ class Session:
             tool_shapes=self.tool_shapes,
             # M12: configuration a front end chose; replay hands it back.
             profile=self.profile, max_cost_usd=self.max_cost_usd,
-            system_append=self.system_append or None)
+            system_append=self.system_append or None,
+            # M17: whether this session keeps checkpoints, and its name (SES-8).
+            **({"checkpoints": True} if self.checkpoints is not None else {}),
+            **({"name": self.name} if self.name else {}))
         # A hook config inside the workspace is never loaded -- it would be code
         # execution by cloning a repository -- and never silently ignored either.
         # M13: what decides what may run -- mode, trust, layers and their
@@ -569,16 +620,35 @@ class Session:
         self._begin(text)                                   # session_start, once
         self.exchange += 1
         n = self.exchange
+        # M17 (section 09): a rewind's note rides on the next message. The note
+        # is a function of the recorded rewind, so it is NOT in the recorded
+        # text: replay's own rewind() sets the same note, and adds it the same way.
+        note, self.pending_note = self.pending_note, None
+        if note:
+            attached = [*(attached or []), {"kind": "rewind_note", "chars": len(note)}]
         self.trace.emit("exchange_start", exchange=n,
                         # exchange 1's text is session_start.task already
                         text=text if n > 1 else None,
                         # M15: what !cmd and @path attached; the text has them already
                         **({"attached": attached} if attached else {}))
-        if n == 1:
-            self.history = [UserStep(text)]                 # the opening: protected (M5)
+        # M17 (CKP-1): the checkpoint opens BEFORE the message enters, so a
+        # rewind to #n means "as things were when I was about to send n".
+        self.states[n] = self._state_now(n, text)
+        self.path.append(n)
+        if self.checkpoints is not None:
+            from .checkpoints import fingerprint
+            self._fp_for = self.checkpoints.open(n, text)
+            # Section 08: in a thread, overlapped with the model call; awaited
+            # before the first tool runs, never before the request.
+            self._fp_task = asyncio.ensure_future(asyncio.to_thread(fingerprint, self.workspace))
+        full = f"{note}\n\n{text}" if note else text
+        if not self.history:
+            # The opening: protected (M5). M17: "empty", not "exchange 1" -- a
+            # rewind to #1 empties the history, and the next message opens it.
+            self.history = [UserStep(full)]
         else:
-            self.history.append(UserStep(text, exchange=n))
-            self.appended.append(text)                      # M5's projection counts it
+            self.history.append(UserStep(full, exchange=n))
+            self.appended.append(full)                      # M5's projection counts it
         self.requests.observe(n, text)
         self._interrupt, self._why = False, "user"
         self._running = asyncio.create_task(self._exchange(n))
@@ -587,6 +657,31 @@ class Session:
         finally:
             self._running = None
             self._phase = _Phase()
+            await self._settle_fp()                         # an exchange that ran no tool
+
+    def _state_now(self, n: int, text: str) -> ConversationState:
+        layer = getattr(self, "layer", None)
+        return ConversationState(
+            n, text, tuple(self.history), dict(layer.read_at) if layer is not None else {},
+            (self.last, self.last_reply, tuple(self.appended), self.compacted_since_anchor,
+             self.after_tokens, self.since),
+            copy.deepcopy(self.ledger), copy.deepcopy(self.facts), copy.deepcopy(self.requests))
+
+    async def _settle_fp(self) -> None:
+        """M17 (section 08): hand the checkpoint's fingerprint to the store.
+        Shielded: an interrupt during the wait must not lose the walk."""
+        t = self._fp_task
+        if t is None or self.checkpoints is None:
+            return
+        try:
+            fp = await asyncio.shield(t)
+        except asyncio.CancelledError:
+            raise
+        except Exception:                                   # noqa: BLE001 -- a gap, said so
+            fp = None
+        if self._fp_task is t:
+            self._fp_task = None
+            self.checkpoints.observe(fp, owner=getattr(self, "_fp_for", None))
 
     def steer(self, text: str) -> None:
         """M15. A message for the RUNNING exchange: it enters at the next batch
@@ -693,6 +788,107 @@ class Session:
         self.trace.emit("model_switch", **{k: v for k, v in ev.items()
                                            if k not in ("seq", "ts", "session", "type")})
 
+    # ---------- M17: rewind (CKP-2..4, walkthrough sections 09-12) --------------
+
+    def checkpoint_list(self) -> list[dict]:
+        """The checkpoints of the current conversation, newest first, with
+        what a code restore to each would do. Restore points come first when
+        the newest change was a restore. For the menu and /rewind's listing."""
+        from .checkpoints import fingerprint
+        cps = self.checkpoints
+        fp = fingerprint(self.workspace) if cps is not None else None
+        rows = []
+        if cps is not None:
+            for m in reversed(cps.manifests):
+                if m.kind != "restore":
+                    break
+                plan = cps.plan(m, fp)
+                rows.append({"exchange": m.exchange, "undo": True, "prompt": m.prompt,
+                             "files": [st.rel for st in plan.steps], "outside": plan.outside,
+                             "outside_known": plan.outside_known, "summary": plan.summary(),
+                             "external": [st.rel for st in plan.external]})
+                break
+        for n in reversed(self.path):
+            st = self.states[n]
+            row = {"exchange": n, "undo": False, "prompt": st.prompt, "files": [],
+                   "outside": [], "outside_known": cps is not None, "summary": "",
+                   "external": [], "code": cps is not None and cps.get(n) is not None}
+            if row["code"]:
+                plan = cps.plan(cps.get(n), fp)
+                row.update(files=[x.rel for x in plan.steps], outside=plan.outside,
+                           outside_known=plan.outside_known, summary=plan.summary(),
+                           external=[x.rel for x in plan.external])
+            rows.append(row)
+        return rows
+
+    async def rewind(self, to: int, mode: str, *, overwrite=(), undo: bool = False,
+                     recorded: dict | None = None) -> dict:
+        """CKP-2. A control (M16's K3): between exchanges only, recorded where
+        it acts, and applied again by replay at the same place. `undo`: the
+        target is the restore point after exchange `to` (code only, R7).
+        `recorded`: replay -- the code half is taken from the record, because
+        nothing executes there."""
+        if self.busy:
+            raise RuntimeError("/rewind waits for the exchange to end")
+        if mode not in REWIND_MODES:
+            raise ValueError(f"mode is one of {', '.join(REWIND_MODES)}")
+        if undo and mode != "code":
+            raise ValueError("undoing a restore is code only")
+        if not undo and to not in self.path:
+            raise ValueError(f"#{to} is not a checkpoint of this conversation")
+        ev = {"after_exchange": self.exchange, "to_exchange": to, "mode": mode,
+              **({"undo": True} if undo else {})}
+        cps = self.checkpoints
+        if recorded is not None:
+            keys = ("restored", "skipped", "unchanged", "outside", "outside_known",
+                    "restore_point", "changed_since")
+            ev.update({k: recorded[k] for k in keys if k in recorded})
+        elif cps is not None and (mode != "conversation" or cps.get(to) is not None):
+            from .checkpoints import fingerprint
+            target = cps.get(to, "restore" if undo else "message")
+            if target is None:
+                raise ValueError(f"no code checkpoint {'r' if undo else '#'}{to} "
+                                 "(expired, or the session kept none)")
+            fp_now = await asyncio.to_thread(fingerprint, self.workspace)
+            plan = cps.plan(target, fp_now)
+            if mode == "conversation":
+                ev["changed_since"] = sorted({x.rel for x in plan.steps} | set(plan.outside))
+                cps.observe(fp_now)
+            else:
+                ev.update(cps.apply(plan, self.exchange, overwrite))
+                point = getattr(cps, "last_point", None) if ev.get("restore_point") else None
+                cps.observe(fp_now, owner=point)
+        if mode in ("both", "conversation"):
+            st = self.states[to]
+            self.history = list(st.history)
+            if self.layer is not None:
+                self.layer.read_at = dict(st.read_at)          # section 09's table
+            (self.last, self.last_reply, appended, self.compacted_since_anchor,
+             self.after_tokens, self.since) = st.anchor
+            self.appended = list(appended)
+            self.ledger, self.facts = copy.deepcopy(st.ledger), copy.deepcopy(st.facts)
+            self.requests = copy.deepcopy(st.requests)
+            self.path = [x for x in self.path if x < to]     # #to and later leave the path
+            self.branch += 1
+            self.turn = turn_index(self.history)
+            ev.update(branch=self.branch, turn_after=self.turn, prompt=st.prompt)
+        ev["context_tokens"] = self.projected_now()          # the footer folds this (M15)
+        if self.started:
+            self.trace.emit("rewind", **ev)
+        from .checkpoints import note_for
+        self.pending_note = note_for(mode, ev)
+        return ev
+
+    def rename(self, name: str) -> dict:
+        """SES-8. Recorded, so the trace stays the only source of a name: the
+        current one is the last in the file."""
+        from .store import check_name
+        name, old = check_name(name), self.name
+        self.name = name
+        if self.started:
+            self.trace.emit("session_renamed", name=name, old=old)
+        return {"name": name, "old": old}
+
     async def _compact(self, view, trigger: str, *, projected: int,
                        force_eviction: bool = False, focus: str = "",
                        after_exchange: int | None = None) -> dict:
@@ -766,7 +962,8 @@ class Session:
         try:
             for x.rounds in range(1, self.max_turns + 1):
                 # The round number comes from the history, not a loop counter:
-                # global, monotonic, and M10's `turn` exactly for exchange 1.
+                # M10's `turn` exactly for exchange 1. M17: a POSITION -- after a
+                # rewind it repeats, and replay keys by (branch, turn).
                 self.turn = turn_index(self.history) + 1
                 turn = self.turn
                 if self.max_cost_usd is not None and self.cost_usd >= self.max_cost_usd:
@@ -1019,6 +1216,10 @@ class Session:
                        tool=call.name, args=call.args, raw_args=call.raw_args)
             t1 = time.perf_counter()
             self._phase = _Phase("tools", call.id, t1)
+            if self._fp_task is not None:
+                # M17 (section 08): the checkpoint's fingerprint, before any tool
+                # can change a file. Started with the request, so done by now.
+                await self._settle_fp()
             if call.args is None:
                 # The adapter could not parse the arguments. Hand the failure
                 # back as tool output so the model can retry.
@@ -1145,6 +1346,16 @@ class Session:
         if self.closed:
             return self._summary(stop_reason)
         self.closed = True
+        if self.checkpoints is not None and self.started:
+            # M17 (section 08): close the open stretch and keep the fingerprint,
+            # so a resumed session knows what changed while hx was not running.
+            from .checkpoints import fingerprint
+            await self._settle_fp()
+            try:
+                fp = await asyncio.to_thread(fingerprint, self.workspace)
+            except Exception:                                 # noqa: BLE001
+                fp = None
+            self.checkpoints.close(fp)
         if self.started:
             if self.taint_state is not None:
                 self.taint_state.prov.save(self.workspace)  # M9: survives windows
@@ -1218,6 +1429,10 @@ class Session:
                 f"today's harness does not replay {path.stem} (turn {d.turn}, {d.kind}). "
                 "Resuming would continue from a state it cannot reproduce; "
                 "start a new session.")
+        # M17: the name is the last one in the file (SES-8); the rewinds tell
+        # _go_live which restore points finished.
+        s.name = name_of(rec)
+        s.trace_rewinds = rec.of("rewind")
         if bus is not None:
             s.bus = bus           # M12: the caller subscribed first, to see the repair
         # M13: permissions are the operator's CURRENT policy, never recorded
@@ -1258,6 +1473,14 @@ class Session:
         if self.security is not None and self.security.taint:
             self.taint_state = taint.Taint.for_session(workspace)
             self.taint_state.sources.extend(taint.sources_of(replayed.calls))
+        if start.get("checkpoints"):
+            # M17 (CKP-5): the file half from disk; the conversation half was
+            # just rebuilt by replay, one ConversationState per send().
+            from .checkpoints import Checkpoints
+            self.checkpoints = Checkpoints.for_trace(workspace, trace.path, trace.session_id)
+            self._wire_checkpoints()
+            names = {e.get("restore_point") for e in self.trace_rewinds}
+            self.unfinished_restore = self.checkpoints.interrupted_restore(names)
         self.tool_runner = self._runner_stack()
         self.steers = Steers(self)                 # M15: replay's RecordedSteers, swapped out
         self.closed = False
@@ -1270,6 +1493,15 @@ class Session:
                    torn_tail_bytes=trace.torn_tail_bytes)
         trace.emit("permissions_loaded", **self.permissions.to_json())
         self.turn = turn_index(self.history)
+
+
+def name_of(rec) -> str | None:
+    """M17 (SES-8): a session's current name -- the last one its trace records."""
+    name = (rec.of("session_start") or [{}])[0].get("name")
+    for e in rec.of("session_renamed", "session_forked"):
+        # A fork starts with the name it was given, or none: never its parent's.
+        name = e.get("name") if e["type"] == "session_forked" else (e.get("name") or name)
+    return name
 
 
 def _harness() -> str:

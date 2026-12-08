@@ -62,7 +62,7 @@
   },
   "command_result": {
    "type": "object",
-   "description": "M16: the answer to a user line that starts with / and names a command (core/commands.py). Not a trace event: no seq. Instruments (/context, /cost, /status, /help, /memory, /diff, /permissions) answer at once, even mid-exchange; controls (/compact, /model) after the exchange, and their effect is recorded (compaction trigger manual, model_switch). Session commands (/clear, /resume) are refused here with ok false: in print mode a process is one session.",
+   "description": "M16: the answer to a user line that starts with / and names a command (core/commands.py). Not a trace event: no seq. Instruments (/context, /cost, /status, /help, /memory, /diff, /permissions) answer at once, even mid-exchange; controls (/compact, /model) after the exchange, and their effect is recorded (compaction trigger manual, model_switch). Session commands (/clear, /resume, /branch) are refused here with ok false: in print mode a process is one session. M17: /rewind (no argument: data.checkpoints; with N and a mode: the rewind event's fields) and /rename are controls.",
    "additionalProperties": true,
    "required": ["type", "name", "ok", "text", "data"],
    "properties": {

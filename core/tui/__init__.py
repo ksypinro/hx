@@ -72,9 +72,15 @@ async def _tui(args, plan, ws: Path) -> int:
         import copy
         a = copy.copy(args)
         a.prompt, a.continue_, a.resume = None, False, resume_id
+        a.fork_session, a.name = False, None          # M17: never fork or rename again
         new, _ = await cli._open(a, plan, Events())
         return new
     ui.opener = opener
+    # M17 (CKP-5): old checkpoints, collected in a thread once the prompt is up.
+    from ..store import gc_quietly
+    ui.cleanup_days = plan["perms"].eff.scalars.get("cleanupPeriodDays")
+    asyncio.get_running_loop().call_later(
+        0.5, lambda: asyncio.ensure_future(asyncio.to_thread(gc_quietly, ws, ui.cleanup_days)))
     banner.show(s, Style.detect(sys.stdout), provider=plan["provider"], version=cli.version(),
                 resumed=(f"{s.trace.session_id}: {s.exchange} exchange(s) so far"
                          if resumed else None))

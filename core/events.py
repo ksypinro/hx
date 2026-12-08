@@ -97,6 +97,12 @@ KINDS: dict[str, Kind] = {
     "steer_returned": Kind(False, ("texts",), "M15"),
     # M16: a /model switch, recorded where it acted (walkthrough section 15)
     "model_switch": Kind(True, ("old", "new", "after_exchange", "budget"), "M16"),
+    # M17: a rewind, recorded after the exchange it followed; replay applies it
+    # there, and the turns after a conversation rewind are a new branch
+    # (walkthrough sections 10-13). A name (SES-8). A fork's own first event.
+    "rewind": Kind(True, ("after_exchange", "to_exchange", "mode"), "M17"),
+    "session_renamed": Kind(True, ("name",), "M17"),
+    "session_forked": Kind(True, ("session", "parent_sha256", "events_sha256"), "M17"),
 }
 
 

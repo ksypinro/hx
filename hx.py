@@ -255,7 +255,41 @@ def cmd_permissions(args) -> int:
     return 0
 
 
-SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace", "trust", "permissions"}
+def cmd_sessions(args) -> int:
+    """M17 (SES-8): this project's sessions, computed from the trace files
+    every time -- id, name, age, exchanges, responses, cost, first prompt."""
+    import json as _json
+    from core import store
+    ws = Path(args.workspace or ".").resolve()
+    rows = store.listing(ws)
+    if args.json:
+        print(_json.dumps(rows, indent=1))
+        return 0
+    if not rows:
+        print(f"no sessions in {store.project_dir(ws)}")
+        return 0
+    print(f"{'id':<18} {'name':<16} {'age':>4} {'exch':>5} {'resp':>5} {'cost':>9}  first prompt")
+    for r in rows:
+        cost = f"${r['cost_usd']:.4f}" + ("+" if r["cost_unknown"] else "")
+        fork = f"(fork of {r['fork_of']['session']}) " if r["fork_of"] else ""
+        print(f"{r['id']:<18} {(r['name'] or '')[:16]:<16} {r['age']:>4} {r['exchanges']:>5} "
+              f"{r['responses']:>5} {cost:>9}  {fork}{r['first'][:60]}")
+    print(f"{len(rows)} session(s) · {store.project_dir(ws)} · checkpoints kept "
+          f"{cleanup_days(ws)} days (cleanupPeriodDays)")
+    return 0
+
+
+def cleanup_days(ws) -> int:
+    """cleanupPeriodDays from the settings layers (M13), default 30."""
+    try:
+        from core.profile import Profile, permissions_for
+        perms, _ = permissions_for(Profile(), Path(ws))
+        return int(perms.eff.scalars.get("cleanupPeriodDays") or 30)
+    except Exception:                                   # noqa: BLE001 -- a listing never fails on this
+        return 30
+
+
+SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace", "trust", "permissions", "sessions"}
 
 
 def entry() -> None:
@@ -279,7 +313,7 @@ def main() -> None:
         dest="sub", required=True)
     s = t.add_parser("show", help="a session as a transcript")
     s.add_argument("session", nargs="?")
-    s.add_argument("--turn", type=int)
+    s.add_argument("--turn", help="a turn (every branch), or BRANCH:TURN (M17)")
     s.add_argument("--full", action="store_true", help="do not elide output")
     s.add_argument("--transcript", action="store_true",
                    help="M1's transcript instead of the rendered screen")
@@ -310,6 +344,10 @@ def main() -> None:
     pm.add_argument("--workspace")
     pm.add_argument("--permission-mode")
 
+    ss = sub.add_parser("sessions", help="this project's sessions (M17)")
+    ss.add_argument("--workspace", help="default: the current directory")
+    ss.add_argument("--json", action="store_true")
+
     sub.add_parser("run", help="one session (see main.py --help)",
                    add_help=False)
     sub.add_parser("eval", help="the dashboard (see evals/run.py --help)",
@@ -334,6 +372,8 @@ def main() -> None:
         raise SystemExit(cmd_trust(args))
     if args.cmd == "permissions":
         raise SystemExit(cmd_permissions(args))
+    if args.cmd == "sessions":
+        raise SystemExit(cmd_sessions(args))
     if args.cmd == "trace":
         raise SystemExit({"show": cmd_show, "stats": cmd_stats,
                           "diff": cmd_diff}[args.sub](args))

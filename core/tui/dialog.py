@@ -97,6 +97,10 @@ class Dialogs:
         a = self.current
         if a is None or not (1 <= i <= len(a.options)):
             return
+        if a.kind == "choice":                          # M17: the rewind menu -- an index
+            if not a.future.done():
+                a.future.set_result(i)
+            return
         label = a.options[i - 1]
         if label.startswith("No"):
             self.answer(Answer(False, feedback=feedback))
@@ -145,6 +149,8 @@ def render(a: Ask, armed: bool) -> list[tuple[str, str]]:
         out.append((style, f"  {'❯' if sel else ' '} {i}. {o}\n"))
     hint = ("  1-%d or ↑↓ Enter · Esc = No" % len(a.options)) if armed \
         else "  (waiting for typing to stop)"
+    if a.kind == "choice" and armed:
+        hint = "  ↑↓ Enter (or 1-%d) · Esc closes" % min(len(a.options), 9)
     if a.feedback:
         hint = "  what should hx do instead? Enter sends · Esc = plain No"
     out.append(("class:dim", hint))

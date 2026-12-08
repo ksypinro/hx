@@ -17,6 +17,7 @@ another way in the next (PR-1, K1). Four kinds; the kind decides WHEN it runs:
 """
 from __future__ import annotations
 
+import asyncio
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,7 +41,7 @@ class CommandResult:
     text: str
     data: dict = field(default_factory=dict)
     ok: bool = True
-    then: str | None = None            # "send" | "clear" | "resume" | "exit" -- the front end's part
+    then: str | None = None            # "send" | "clear" | "resume" | "fork" | "exit" -- the front end's
     message: str | None = None         # then="send": the message; then="resume": the session id
 
     def to_json(self) -> dict:
@@ -246,6 +247,68 @@ async def _model(s, args):
     return CommandResult("/model", text, ev)
 
 
+@command("/rewind", "control", "list checkpoints, or restore one", "[N both|conversation|code]")
+async def _rewind(s, args):
+    """CKP-2. No argument: the checkpoints of this conversation, newest first.
+    `N MODE [--overwrite]` acts; `undo` undoes the last code restore. Headless,
+    files changed after hx last wrote them are skipped unless --overwrite says
+    the decision is made (CKP-4, R4)."""
+    words = args.split()
+    if not words:
+        rows = await asyncio.to_thread(s.checkpoint_list)
+        if not rows:
+            return CommandResult("/rewind", "no checkpoints yet: one opens with each message",
+                                 {"checkpoints": []})
+        lines = ["checkpoints, newest first (/rewind N both|conversation|code)"]
+        for r in rows:
+            label = f"undo the restore after #{r['exchange']}" if r["undo"] else f"#{r['exchange']}"
+            files = f"{len(r['files'])} file(s)" if r["files"] else "no files"
+            out = f" · {len(r['outside'])} outside" if r["outside"] else ""
+            unk = "" if r["outside_known"] else " · outside changes not known"
+            lines.append(f"  {label:<26} {r['prompt'].splitlines()[0][:48] if r['prompt'] else '':<48} "
+                         f"{files}{out}{unk}")
+        return CommandResult("/rewind", "\n".join(lines), {"checkpoints": rows})
+    overwrite_all = "--overwrite" in words
+    words = [w for w in words if w != "--overwrite"]
+    undo = words[0] == "undo"
+    try:
+        if undo:
+            point = next((r for r in await asyncio.to_thread(s.checkpoint_list) if r["undo"]), None)
+            if point is None:
+                return CommandResult("/rewind", "no code restore to undo", ok=False)
+            to, mode = point["exchange"], "code"
+        else:
+            to = int(words[0].lstrip("#"))
+            mode = words[1] if len(words) > 1 else "both"
+        overwrite = ()
+        if overwrite_all and s.checkpoints is not None:
+            overwrite = [r for r in s.checkpoints.last_written] + \
+                [rel for m in s.checkpoints.manifests for rel in m.files]
+        ev = await s.rewind(to, mode, overwrite=overwrite, undo=undo)
+    except (ValueError, IndexError) as exc:
+        return CommandResult("/rewind", str(exc) if str(exc) else "usage: /rewind N both|conversation|code",
+                             ok=False)
+    return CommandResult("/rewind", rewind_text(ev), ev)
+
+
+def rewind_text(ev: dict) -> str:
+    from .checkpoints import describe_rewind
+    return describe_rewind(ev)
+
+
+@command("/rename", "control", "name this session (hx -r NAME resumes it)", "NAME")
+async def _rename(s, args):
+    from .store import BadName
+    if not args:
+        return CommandResult("/rename", f"this session is {s.name or 'unnamed'}: /rename NAME",
+                             {"name": s.name})
+    try:
+        r = s.rename(args)
+    except BadName as exc:
+        return CommandResult("/rename", str(exc), ok=False)
+    return CommandResult("/rename", f"named {r['name']}" + (f" (was {r['old']})" if r["old"] else ""), r)
+
+
 # ---------- session ---------------------------------------------------------------
 
 @command("/clear", "session", "close this session and open a fresh one here")
@@ -259,10 +322,26 @@ async def _resume(s, args):
     if args:
         return CommandResult("/resume", f"resuming {args}", then="resume", message=args)
     rows = sessions(s.workspace)
-    lines = [f"  {r['id']}  {r['age']:<8} {r['exchanges']:>3} exch  {r['first'][:60]}"
-             for r in rows[:20]] or ["  no sessions in this project yet"]
+    lines = [f"  {r['id']}  {(r['name'] or '')[:16]:<16} {r['age']:<5} {r['exchanges']:>3} exch  "
+             f"{r['first'][:50]}" for r in rows[:20]] or ["  no sessions in this project yet"]
     return CommandResult("/resume", "\n".join(["sessions here, newest first (/resume ID)"] + lines),
                          {"sessions": rows})
+
+
+@command("/branch", "session", "fork this session into a new one, and switch to it", "[name]")
+async def _branch(s, args):
+    """SES-7. The front end closes this session, forks its file (store.fork)
+    and resumes the fork; the original is never written again by the fork."""
+    from .store import BadName, check_name
+    if args:
+        try:
+            check_name(args)
+        except BadName as exc:
+            return CommandResult("/branch", str(exc), ok=False)
+    if not s.started:
+        return CommandResult("/branch", "nothing to fork yet: send a message first", ok=False)
+    return CommandResult("/branch", "forking this session" + (f" as {args}" if args else ""),
+                         {"name": args or None}, then="fork", message=args or None)
 
 
 @command("/exit", "session", "close the session")
@@ -316,24 +395,7 @@ def local_not_ignored(ws) -> str | None:
 
 
 def sessions(ws) -> list[dict]:
-    """This project's sessions, newest first -- headers and first events only."""
-    import json
-    import time
+    """This project's sessions, newest first: M17's store.listing(), the one
+    list /resume, hx sessions and -r NAME all read (SES-8)."""
     from . import store
-    out = []
-    for p in sorted(store.project_dir(Path(ws)).glob("*.jsonl"), reverse=True):
-        first, exch = "", 0
-        try:
-            with open(p, encoding="utf-8", errors="replace") as fh:
-                for i, line in enumerate(fh):
-                    if '"session_start"' in line and not first:
-                        t = json.loads(line).get("task")
-                        first = t if isinstance(t, str) else (t or {}).get("preview", "")
-                    if '"exchange_start"' in line:
-                        exch += 1
-        except OSError:
-            continue
-        age = time.time() - p.stat().st_mtime
-        out.append({"id": p.stem, "first": first.replace("\n", " "), "exchanges": exch,
-                    "age": f"{int(age // 3600)}h" if age >= 3600 else f"{int(age // 60)}m"})
-    return out
+    return store.listing(Path(ws))

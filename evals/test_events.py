@@ -56,7 +56,9 @@ def test_no_dead_kinds():
     reserved = {k for k, v in KINDS.items() if not v.recorded}      # M14's
     # session_resumed and the crash-repair copies are emitted through
     # trace.emit(ev["type"], ...) in Session._go_live, which a scan cannot read.
-    dynamic = {"session_resumed"}
+    # M17: session_forked is written as bytes by core/store.fork, which copies
+    # the parent's lines verbatim and must not go through a Trace writer.
+    dynamic = {"session_resumed", "session_forked"}
     dead = set(KINDS) - emitted_kinds() - reserved - dynamic
     assert not dead, f"registered but nothing emits them: {sorted(dead)}"
 
