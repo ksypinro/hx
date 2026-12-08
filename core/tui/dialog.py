@@ -23,14 +23,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..policy import Answer
+from ..policy import Answer, Reply
 
 ARM_S = 0.4
 
 
 @dataclass
 class Ask:
-    kind: str                       # "tool" | "network"
+    kind: str                       # "tool" | "network" | "choice" | M18: "plan" | "question"
     title: str
     what: str                       # the exact command, path, or host:port
     why: str
@@ -87,10 +87,31 @@ class Dialogs:
                 loop.call_later(ARM_S + 0.02, self.invalidate)
             self.invalidate()
 
-    def answer(self, ans: Answer) -> None:
+    def answer(self, ans) -> None:
         a = self.current
         if a is not None and not a.future.done():
             a.future.set_result(ans)
+
+    def refuse(self) -> None:
+        """Esc and Ctrl+C: the safe answer for this kind of dialog (H4). No to
+        a tool, keep planning to a plan, dismissed to a question."""
+        a = self.current
+        if a is None:
+            return
+        self.answer(Reply(None, "") if a.kind in ("plan", "question") else Answer(False))
+
+    def with_text(self, text: str) -> None:
+        """The feedback line's Enter: No-and-why to a tool, keep-planning-and-why
+        to a plan, the person's own words to a question."""
+        a = self.current
+        if a is None:
+            return
+        if a.kind == "plan":
+            self.answer(Reply(3, text))
+        elif a.kind == "question":
+            self.answer(Reply(None, text))
+        else:
+            self.answer(Answer(False, feedback=text))
 
     def choose(self, i: int, feedback: str = "") -> None:
         """Option i (1-based) of the current dialog."""
@@ -100,6 +121,9 @@ class Dialogs:
         if a.kind == "choice":                          # M17: the rewind menu -- an index
             if not a.future.done():
                 a.future.set_result(i)
+            return
+        if a.kind in ("plan", "question"):              # M18: the option's number
+            self.answer(Reply(i))
             return
         label = a.options[i - 1]
         if label.startswith("No"):
@@ -139,10 +163,39 @@ def network_ask(host: str, port: int, calling: str | None) -> Ask:
                [key])
 
 
+OWN_ANSWER = "Type your own answer"
+
+
+def plan_ask(payload: dict) -> Ask:
+    """M18 (section 17): the plan itself is in the scrollback already (the
+    renderer drew it from exit_plan's tool_call_start); the dialog only asks."""
+    opts = list(payload.get("options") or ())
+    opts[-1:] = [f"{opts[-1]} (say what to change)"] if opts else []
+    return Ask("plan", "approve this plan", "the plan is above",
+               "approving changes the permission mode for everything that follows", opts)
+
+
+def question_ask(payload: dict) -> Ask:
+    return Ask("question", str(payload.get("question") or ""), "",
+               "the agent is waiting for your answer",
+               [*map(str, payload.get("options") or ()), OWN_ANSWER])
+
+
+def opens_text(a: Ask, i: int) -> bool:
+    """Does option i open the one-line text input instead of answering?"""
+    if a.kind == "tool":
+        return a.options[i - 1].startswith("No")
+    if a.kind == "plan":
+        return i == len(a.options)
+    return a.kind == "question" and i == len(a.options)
+
+
 def render(a: Ask, armed: bool) -> list[tuple[str, str]]:
     """prompt_toolkit formatted text for the dialog window."""
-    out = [("class:ask", f"? {a.title}\n"), ("class:what", f"  {a.what}\n"),
-           ("class:dim", f"  {a.why}\n")]
+    out = [("class:ask", f"? {a.title}\n")]
+    if a.what:
+        out.append(("class:what", f"  {a.what}\n"))
+    out.append(("class:dim", f"  {a.why}\n"))
     for i, o in enumerate(a.options, 1):
         sel = i - 1 == a.selected
         style = ("class:sel" if sel else "") if armed else "class:dim"
@@ -151,7 +204,13 @@ def render(a: Ask, armed: bool) -> list[tuple[str, str]]:
         else "  (waiting for typing to stop)"
     if a.kind == "choice" and armed:
         hint = "  ↑↓ Enter (or 1-%d) · Esc closes" % min(len(a.options), 9)
+    if a.kind == "plan" and armed:
+        hint = "  1-%d or ↑↓ Enter · Esc = keep planning" % len(a.options)
+    if a.kind == "question" and armed:
+        hint = "  1-%d or ↑↓ Enter · Esc dismisses" % len(a.options)
     if a.feedback:
-        hint = "  what should hx do instead? Enter sends · Esc = plain No"
+        hint = {"plan": "  what should change? Enter sends · Esc = keep planning",
+                "question": "  your answer: Enter sends · Esc dismisses"}.get(
+            a.kind, "  what should hx do instead? Enter sends · Esc = plain No")
     out.append(("class:dim", hint))
     return out

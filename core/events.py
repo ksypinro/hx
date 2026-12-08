@@ -103,6 +103,11 @@ KINDS: dict[str, Kind] = {
     "rewind": Kind(True, ("after_exchange", "to_exchange", "mode"), "M17"),
     "session_renamed": Kind(True, ("name",), "M17"),
     "session_forked": Kind(True, ("session", "parent_sha256", "events_sha256"), "M17"),
+    # M18: a person's answer to exit_plan (approved, rejected, or nobody there),
+    # and to ask_user. The plan itself is the call's argument; the answer the
+    # model reads is the tool result (walkthrough sections 09, 13).
+    "plan_decided": Kind(True, ("outcome", "answered", "chars"), "M18"),
+    "question_answered": Kind(True, ("choice", "chars", "answered"), "M18"),
 }
 
 

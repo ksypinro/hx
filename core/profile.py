@@ -89,8 +89,21 @@ def notes(perms) -> list[str]:
     return out + list(perms.eff.warnings)
 
 
-def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None) -> dict:
+def planning_tools(can_ask: bool) -> tuple[str, ...]:
+    """M18 (P6, walkthrough section 11): exit_plan and todo in every CLI
+    session; ask_user only where someone can answer -- the TUI, line mode,
+    print mode with --permission-prompt stdio. Decided once, at open."""
+    return ("exit_plan", "todo", "ask_user") if can_ask else ("exit_plan", "todo")
+
+
+def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
+                   can_ask: bool = False) -> dict:
     """Session.open keyword arguments for this profile in this workspace."""
+    from ext import planning
+    # M18: plan mode's exit, the task list, questions. Not a customisation --
+    # --bare keeps them, as it keeps the gate. The Gym never comes through
+    # here, so its prefix is unchanged (K8).
+    plan_ext = planning.extension(planning_tools(can_ask), live=True)
     kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd,
               system_append=p.system_append, profile=p.name,
               # M17 (CKP-1): the CLI keeps checkpoints, --bare included: undo
@@ -102,7 +115,8 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None) -> dic
         kw.update(permissions=perms, add_dirs=tuple(perms.eff.dirs),
                   egress_allow=tuple(perms.eff.egress_allow))
     if p.bare:
-        return {**kw, "project_memory": "", "hook_specs": (), "extensions": (), "git": False}
+        return {**kw, "project_memory": "", "hook_specs": (), "extensions": (plan_ext,),
+                "git": False}
     # M16 (CTX-1, CTX-4): the CLI profile reads the memory hierarchy, the
     # user's own ~/.hx/HX.md included, and takes a git snapshot. The Gym does
     # not come through here, so its openings stay byte-identical (K8).
@@ -120,4 +134,4 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None) -> dic
     # HX.md: Session.open loads it when project_memory is None (M4). The
     # search subagent stays off: the Gym enables it per task, and M20 replaces
     # it with a general agent tool.
-    return {**kw, "hook_specs": specs, "extensions": exts}
+    return {**kw, "hook_specs": specs, "extensions": (*exts, plan_ext)}

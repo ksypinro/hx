@@ -114,7 +114,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "1.0.0"
+        v = "1.1.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -376,6 +376,13 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None, out=None) -> None:
                     await inbox.put({"type": "bad_input",
                                      "line": f"no permission request {msg.get('id')!r} is waiting"})
                     return
+            elif kind == "question_response" and approver is not None:
+                # M18: the same rule as a permission_response -- the session is
+                # waiting INSIDE a tool call; the inbox would deadlock.
+                if not approver.answer_question(msg):
+                    await inbox.put({"type": "bad_input",
+                                     "line": f"no question {msg.get('id')!r} is waiting"})
+                    return
             elif kind == "user" and isinstance(msg.get("text"), str):
                 if out is not None and s.busy and is_instrument(msg["text"]):
                     # M16 (CMD-5, K2): an instrument answers at once, mid-exchange.
@@ -462,6 +469,7 @@ class StdioApprover:
 
     def __init__(self, out):
         self.out, self.pending, self.n = out, {}, 0
+        self.questions, self.q = {}, 0                 # M18
 
     async def __call__(self, call, d):
         from .policy import Answer
@@ -485,6 +493,31 @@ class StdioApprover:
             return False
         fut.set_result(Answer(bool(msg.get("allow")), bool(msg.get("remember")),
                               str(msg.get("feedback") or "")[:2000]))
+        return True
+
+    # -- M18 (walkthrough section 15): plans and questions, the same way --
+
+    async def ask(self, kind: str, payload: dict):
+        """The session's ask callback: a question_request line out, the
+        question_response routed straight back by read_stream()."""
+        self.q += 1
+        qid = f"q_{self.q}"
+        fut = asyncio.get_running_loop().create_future()
+        self.questions[qid] = fut
+        self.out.line({"type": "question_request", "id": qid, "kind": kind, **payload})
+        try:
+            return await fut
+        finally:
+            self.questions.pop(qid, None)
+
+    def answer_question(self, msg: dict) -> bool:
+        from .policy import Reply
+        fut = self.questions.get(msg.get("id"))
+        if fut is None or fut.done():
+            return False
+        c = msg.get("choice")
+        fut.set_result(Reply(c if isinstance(c, int) and not isinstance(c, bool) else None,
+                             str(msg.get("text") or "")[:2000], "person"))
         return True
 
 
@@ -552,7 +585,8 @@ async def _open(args, plan, bus):
                                      permissions=plan["perms"], approve=plan.get("approve"),
                                      stream=plan.get("stream", False),
                                      add_dirs=tuple(plan["perms"].eff.dirs),
-                                     approve_network=plan.get("approve_network"))
+                                     approve_network=plan.get("approve_network"),
+                                     ask=plan.get("ask"))
         except (CannotResume, store.Locked) as exc:
             raise UsageError(str(exc))
         s.provider = plan["provider"]
@@ -569,8 +603,9 @@ async def _open(args, plan, bus):
     s = await Session.open(ws, model, trace, bus=bus, approve=plan.get("approve"),
                            stream=plan.get("stream", False),
                            approve_network=plan.get("approve_network"),
-                           name=getattr(args, "name", None),
-                           **session_kwargs(profile, ws, trace, model, perms=plan["perms"]))
+                           name=getattr(args, "name", None), ask=plan.get("ask"),
+                           **session_kwargs(profile, ws, trace, model, perms=plan["perms"],
+                                            can_ask=plan.get("ask") is not None))
     s.provider = plan["provider"]
     return s, False
 
@@ -601,6 +636,7 @@ async def run_print(args, plan) -> int:
     out = writer(args.output_format, verbose=args.verbose, partials=args.partials)
     approver = StdioApprover(out) if args.permission_prompt == "stdio" else None
     plan["approve"] = approver
+    plan["ask"] = approver.ask if approver is not None else None   # M18 (P6)
     s, resumed = await _open(args, plan, bus)
     out.start({"session_id": s.trace.session_id, "model": s.model.name,
                "provider": plan["provider"], "workspace": tilde(s.workspace),

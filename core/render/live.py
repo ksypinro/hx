@@ -230,6 +230,16 @@ class LiveRenderer:
         self.pending = {}
         self.running = ev
         self.decision = None
+        if ev.get("tool") == "exit_plan" and isinstance(ev.get("args"), dict):
+            # M18 (section 17): the plan goes into the scrollback, where it
+            # stays, BEFORE any dialog asks about it.
+            plan = str(ev["args"].get("plan") or "").strip()
+            if plan:
+                self._finish_text()
+                md = markdown.MdState()           # its own fences: never the reply's
+                self._commit([self.s.paint("plan", "bold")]
+                             + [markdown.line("  " + x, md, self.s) if self.s.live
+                                else "  " + x for x in plan.splitlines()])
         self._redraw()
 
     def _on_policy_decision(self, ev):
@@ -243,6 +253,15 @@ class LiveRenderer:
         ok, words = status(ev, self.decision)
         diff = self.text_of(ev.get("diff")) if ev.get("diff") else ""
         extra = D.stat(ev.get("diff_stat")) if ev.get("diff_stat") else ""
+        if tool == "exit_plan" and ev.get("error_kind") in (None, "plan_rejected", "unattended"):
+            self.decision = None                  # M18: plan_decided says what happened
+            self._redraw()
+            return
+        if tool == "todo" and ok:
+            out = self.text_of(ev.get("output")).removeprefix("Task list updated: ").rstrip(".")
+            self.decision = None
+            self._commit([f"{self.s.paint('✓', 'ok')} todo  {self.s.paint(out, 'dim')}"])
+            return
         lines = [done_line(tool, args, ok, words if not extra else words, self.s, extra)]
         if diff and ok:
             lines += D.render(diff, self.s)
@@ -285,6 +304,26 @@ class LiveRenderer:
     def _dim(self, text: str):
         self._finish_text()
         self._commit([self.s.paint(text, "dim")])
+
+    def _on_plan_decided(self, ev):
+        # M18: one line for the person's decision; the mode follows from it.
+        o = ev.get("outcome")
+        if o == "approved":
+            self._dim(f"· plan approved · mode: {ev.get('mode')}")
+        elif o == "rejected":
+            self._dim("· not approved: still in plan mode")
+        else:
+            self._dim("· nobody here to approve: the plan is the answer")
+
+    def _on_exchange_start(self, ev):
+        # M18: what the harness told the model at the start of this message.
+        for n in ev.get("notes") or ():
+            if n.get("kind") == "mode":
+                self._dim("· told the agent: " + ("plan mode is on" if n.get("mode") == "plan"
+                                                  else f"plan mode is off ({n.get('mode')})"))
+            elif n.get("kind") == "files_changed":
+                self._dim("· told the agent: " + ", ".join(n.get("paths") or ())
+                          + " changed since your last message")
 
     def _on_compaction(self, ev):
         self._dim(f"~ compacted: {ev.get('folded_turns', 0)} rounds folded ({ev.get('strategy')})")

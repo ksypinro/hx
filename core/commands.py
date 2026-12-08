@@ -296,6 +296,28 @@ def rewind_text(ev: dict) -> str:
     return describe_rewind(ev)
 
 
+PLAN_ON_TEXT = "plan mode: the agent reads and plans; it will ask before changing anything"
+
+
+@command("/plan", "control", "plan mode; with a task, send it to be planned", "[task]")
+async def _plan(s, args):
+    """M18 (CMD-2, walkthrough section 08). The same setter Shift+Tab and
+    stream-json's permission_mode use, so mode_changed is recorded the same
+    way; the next message then carries the plan-mode note."""
+    p = s.permissions
+    was = p.mode
+    if was != "plan":
+        try:
+            p.set_mode("plan", s.trace if s.started else None, why="user")
+        except (ValueError, PermissionError) as exc:
+            return CommandResult("/plan", str(exc), ok=False)
+    text = PLAN_ON_TEXT if was != "plan" else "already in plan mode"
+    if args:
+        return CommandResult("/plan", text, {"mode": "plan", "was": was}, then="send",
+                             message=args)
+    return CommandResult("/plan", text, {"mode": "plan", "was": was})
+
+
 @command("/rename", "control", "name this session (hx -r NAME resumes it)", "NAME")
 async def _rename(s, args):
     from .store import BadName

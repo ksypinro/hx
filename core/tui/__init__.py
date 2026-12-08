@@ -63,7 +63,8 @@ async def _tui(args, plan, ws: Path) -> int:
     from . import banner
     from .app import Tui
     ui = Tui(ws)
-    plan.update(approve=ui.approve_tool, approve_network=ui.approve_network)
+    plan.update(approve=ui.approve_tool, approve_network=ui.approve_network,
+                ask=ui.ask)                            # M18: plans and questions
     s, resumed = await cli._open(args, plan, Events())
     ui.s = s
 

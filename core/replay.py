@@ -188,6 +188,24 @@ class RecordedSteers:
         return []
 
 
+class RecordedNotes:
+    """M18 (P7, walkthrough section 16). The notes a message carried -- the
+    mode crossing plan's boundary, files changed between messages -- taken
+    from exchange_start.notes. They come from the permission state and the
+    disk, neither of which replay has, so the record carries the facts and
+    the session's own note_text() turns them into the same words."""
+
+    def __init__(self, session: Recording):
+        self.by_exchange = {e["exchange"]: list(e.get("notes") or [])
+                            for e in session.of("exchange_start")}
+
+    def settle(self) -> None:
+        pass
+
+    def take(self, n: int) -> list[dict]:
+        return self.by_exchange.get(n, [])
+
+
 def compare_steers(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
     """M15: every steer entered at the round it entered live."""
     a = [(e["turn"], e["exchange"]) for e in recorded]
@@ -708,6 +726,7 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
                            summarize=summ, hooks=RecordedHooks(rec, oracle),
                            **recorded_config(rec))
     s.steers = RecordedSteers(rec, oracle)           # M15: steers land where they landed
+    s.notes = RecordedNotes(rec)                     # M18: what each message was told
     out = Replayed(model=model, stub=stub, sink=sink, summ=summ)
     script = exchanges(rec)
     oracle.last_exchange = script[-1][0]

@@ -88,6 +88,17 @@ class Answer:
     feedback: str = ""              # "No, and tell hx what to do instead" (TUI-5)
 
 
+@dataclass(frozen=True)
+class Reply:
+    """M18: what a person (or the Gym's plan arm) answers to a plan or a
+    question -- the session's `ask(kind, payload)` returns one (walkthrough
+    section 13). `choice` is 1-based, or None; `text` is feedback or the
+    person's own answer; `answered` is who: person | auto | none."""
+    choice: int | None = None
+    text: str = ""
+    answered: str = "person"
+
+
 # ---------- the floor (M3 + M9 + M13's protected files) ----------------------
 #
 # M13 split M12's _bash/_path_tool in two. Every `return Decision(DENY, ...)`

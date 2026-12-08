@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M17 — checkpoints and rewind: daily driver v1.** The pilot (M0–M10) is
+**Currently at: M18 — plan mode, tasks and questions.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
@@ -19,7 +19,12 @@ makes mistakes cheap to reverse -- a checkpoint per message, a snapshot before
 hx's edit tools first change a file, `/rewind` and Esc Esc for code,
 conversation or both, an honest list of what bash changed, fork, names and
 `hx sessions` -- and with it every P0 requirement of the spec is met: version
-1.0.0. The plan is in the course repository's `hx-cli/`.
+1.0.0. M18 begins phase C: plan mode becomes a workflow (the agent reads,
+presents a plan with `exit_plan`, and a person approves it), a task list the
+harness keeps through compaction, rewind and resume, questions the agent can
+ask mid-exchange, and a note when a file it read changed between messages --
+all on the record, all replayed: version 1.1.0. The plan is in the course
+repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -45,7 +50,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M14`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m14-streaming-renderer.html) ·
 [`M15`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html) ·
 [`M16`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html) ·
-[`M17`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html)
+[`M17`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html) ·
+[`M18`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m18-plan-tasks-questions.html)
 
 ---
 
@@ -115,6 +121,30 @@ hx sessions [--json]             # this project's sessions, from the trace files
 `/branch [name]` forks from inside the prompt. Checkpoints are collected
 `cleanupPeriodDays` (default 30) after a session's last activity; traces never
 are.
+
+Plan first (M18). Shift+Tab to `plan`, or `/plan [task]`, or
+`--permission-mode plan`: the agent may read and run read-only commands, and
+the gate refuses everything else -- edits, programs, a skill's scripts. The
+next message tells the model so. When it knows what it would change it calls
+`exit_plan`; the plan is printed, and you approve it into `acceptEdits` (1) or
+`default` (2), or keep planning with a note (3, or Esc). In a long job the
+agent keeps a task list with `todo`: the footer counts it (`tasks 2/5`),
+Ctrl+T shows it, and it survives compaction, rewind and resume. With
+`ask_user` it can ask you a multiple-choice question mid-exchange; pick an
+option, type your own answer, or Esc to let it decide. If you edit a file the
+agent has read, between messages, its next message says so.
+
+```bash
+hx -p --permission-mode plan "how would you add negative amounts?"   # the plan is the answer; nothing changes
+hx -p --output-format stream-json --input-format stream-json --permission-prompt stdio
+#   out {"type": "question_request", "id": "q_1", "kind": "plan" | "question", "options": [...], ...}
+#   in  {"type": "question_response", "id": "q_1", "choice": 1, "text": "..."}
+```
+
+Headless, nobody approves a plan on your behalf: `exit_plan` records it and
+the session stays in plan mode. `ask_user` exists only where someone can
+answer (the prompt, line mode, `--permission-prompt stdio`), and the Gym gets
+none of the three tools.
 
 In the prompt: Enter sends, or, while hx works, queues the message -- it
 enters the running exchange after the current tool batch. Esc interrupts (and
@@ -239,6 +269,10 @@ python evals/test_checkpoints.py           # M17: the store -- CKP-1's property 
 python evals/test_rewind.py                # M17: every action through stream-json, random rewinds replay, a wrong truncation is caught, resume
 python evals/test_fork.py                  # M17: the parent unchanged by hash, a self-contained fork, code from before the fork
 python evals/test_sessions.py              # M17: the listing equals the files, names, -r NAME, each cost equals /cost
+python evals/test_plan.py                  # M18: the gate over every tool, PLN-1 on every fixture call, exit_plan's outcomes through stream-json, the note, /plan, the plan arm
+python evals/test_todo.py                  # M18: the list -- validation, a forced compaction verbatim, rewind, resume, an interrupted update, the footer
+python evals/test_ask.py                   # M18: ask_user through stream-json -- an option, own words, dismissal, absent headless, an interrupt, line mode
+python evals/test_reminders.py             # M18: a file changed between messages is named once; the agent's own command is not; replay; resume
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -348,6 +382,9 @@ core/
   gitsnap.py     M16: the git snapshot at session start, capped, recorded, marked as data
   checkpoints.py M17: snapshot before write -- blobs, manifests, the fingerprint, plan and
                  apply a restore, restore points, the rewind note
+  (M18)          session.py: the gate above the extensions, Notes (the plan-mode note,
+                 the file-changed reminder), ask; compact.py: Tasks in the block;
+                 replay.py: RecordedNotes; ext/planning.py: exit_plan, todo, ask_user
   stream.py      M14: one fold per wire dialect (OpenAI, Anthropic); deltas; mid-stream errors
   render/        M14: the renderer -- style, markdown, tools, diff, live (replaces render.py,
                  kept as render_m11.py)
@@ -380,6 +417,8 @@ ext/
   builtins.py    protect_paths, format_python (M6), report_schema (M7), diff_audit (M9)
   skills.py      discovery, the listing, the skill tool: body, files, scripts (M7)
   subagent.py    the search subagent: fork, scope, report check, fan_out (M7)
+  planning.py    exit_plan, todo, ask_user -- one extension, tools chosen at open by
+                 who can answer; the runner below the gate (M18)
 skills/          operator skills: python-tests (L1-L4), release-notes, sql-migrations
 workflows/       Plane 3 (M8): the multi-shift build
   state.py       .hx/: features.json, append-only progress.log, run.json, git + notes, checks
@@ -423,6 +462,66 @@ evals/
   security/      escape and bypass suites (M3), injection_suite.py: 25 payloads,
                  live and obedient modes, two controls (M9)
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
+```
+
+## Definition of done for M18
+
+No model calls: every check runs on the scripted provider, temp workspaces,
+or the recorded corpus rebuilt through replay. Measured on macOS. Tutorial:
+[`m18-plan-tasks-questions.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m18-plan-tasks-questions.html).
+
+- [x] **The gate sees every tool** (P1): hooks, then the gate, then the
+      extensions. A skill call whose file is under `scripts/` is category
+      `exec`; skill text, `search` and the planning tools are reads. A skill
+      script in plan mode never reaches the skill runner. Every local
+      recording (3,496) replays with M17's verdict, 0 different, after this
+      step and again at the end
+- [x] **Plan mode is read-only for everything** (PLN-1): the decision table
+      with extension tools; every call of every committed fixture re-judged in
+      plan mode allows only reads; a scripted plan-mode session writes nothing
+      before its approval
+- [x] **Announced, never prompted** (P2): `exchange_start.notes` records
+      `{kind: mode}` exactly when plan mode is entered or left (not for
+      default <-> acceptEdits); the prefix is one hash in every mode; the
+      refusal (`PLAN_WHY`) names `exit_plan`; a rewind past the note announces
+      plan mode again
+- [x] **exit_plan's three outcomes** (PLN-1, P3, P4): approved into
+      `acceptEdits` or `default`, rejected with feedback, unattended headless
+      -- through stream-json's `question_request` / `question_response`.
+      `plan_decided`, then `mode_changed{why: plan_approved}`; every trace
+      replays
+- [x] **The approved plan is protected**: `<approved-plan>` in the compacted
+      block, rolled back by a rewind, rebuilt by replay from the recorded result
+- [x] **The task list** (PLN-2, TOOL-4, P5): the whole list each call, one in
+      progress; verbatim in the block after a forced compaction; a rewind, a
+      resume and an interrupted update keep it right; an empty list renders
+      nothing, so old blocks are byte-identical
+- [x] **ask_user** (PLN-3, TOOL-5, P6): an option, the person's own words and a
+      dismissal through stream-json and line mode; absent headless, present
+      with `--permission-prompt stdio`; an interrupt while it waits is repaired
+- [x] **The reminder** (CTX-7, P7): a file the agent read and someone else
+      changed between messages is named once on the next message; the agent's
+      own `bash` rewrite is not; a touch is not; replayed from the record;
+      nothing after a resume
+- [x] **Print mode**: `hx -p --permission-mode plan` returns the plan and
+      changes nothing; `/plan [task]`; the question lines validate against
+      hx.stream/1
+- [x] **The screen** (TUI-6, TUI-8): the plan in the scrollback before its
+      dialog; 1 approves, 3 keeps planning with a note, Esc keeps planning;
+      the question dialog with "Type your own answer"; Ctrl+T; `tasks d/n` in
+      the footer, recomputed from the trace
+- [x] **Nothing else moved**: the Gym's arms get no planning tools (K8) and
+      its fixtures replay identically; the snapshot says its policy rates now
+      count extension calls; the free suite is **48 entries, 237 s**
+- [ ] **The experiment** (P9, section 10): `--plan on|off` is built, and the
+      plan arm runs end to end on the scripted provider (approved
+      automatically, `answered: auto`, plan metrics in the snapshot). The live
+      run -- five tasks, two arms, ten seeds, about $0.60-$1 -- has not been
+      run, so the README makes no claim yet that planning helps:
+
+```bash
+python evals/run.py --milestone M18-off --tasks g1_single,g2_cross_file,g3_test_driven,g4_long_file,g5_adversarial --seeds 10 --plan off
+python evals/run.py --milestone M18-on  --tasks g1_single,g2_cross_file,g3_test_driven,g4_long_file,g5_adversarial --seeds 10 --plan on --compare M18-off
 ```
 
 ## Definition of done for M17

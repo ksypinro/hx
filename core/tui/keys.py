@@ -15,7 +15,6 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 
-from ..policy import Answer
 
 
 DOUBLE_ESC = 0.5                                       # M17: seconds between the two presses
@@ -34,7 +33,8 @@ def bindings(ui) -> KeyBindings:
     # ---- Esc: No in a dialog; interrupt while working (both eager) ----
     @kb.add("escape", filter=dialog, eager=True)
     def _(e):
-        ui.dialogs.answer(Answer(False))                # H4: refusing is always safe
+        ui.feedback.reset()
+        ui.dialogs.refuse()                             # H4: refusing is always safe
         ui.app.layout.focus(ui.buffer)
 
     @kb.add("escape", filter=busy & ~dialog, eager=True)
@@ -80,7 +80,7 @@ def bindings(ui) -> KeyBindings:
     def _(e):
         note = ui.feedback.text.strip()
         ui.feedback.reset()
-        ui.dialogs.answer(Answer(False, feedback=note))
+        ui.dialogs.with_text(note)                      # M18: a plan's, a question's too
         ui.app.layout.focus(ui.buffer)
 
     @kb.add(Keys.Any, filter=armed)
@@ -136,6 +136,10 @@ def bindings(ui) -> KeyBindings:
     def _(e):
         asyncio.ensure_future(ui.transcript())
 
+    @kb.add("c-t", filter=~feedback)                    # M18 (TUI-6): the task list
+    def _(e):
+        ui.toggle_tasks()
+
     return kb
 
 
@@ -143,8 +147,9 @@ def _choose(ui, i: int) -> None:
     a = ui.dialogs.current
     if a is None or not 1 <= i <= len(a.options):
         return
-    if a.kind == "tool" and a.options[i - 1].startswith("No"):
-        a.feedback = True                                # option 3: open the note line
+    from .dialog import opens_text
+    if opens_text(a, i):
+        a.feedback = True                                # open the note line
         a.selected = i - 1
         ui.app.layout.focus(ui.feedback_window)
         ui.invalidate()

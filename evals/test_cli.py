@@ -370,12 +370,17 @@ def test_profile_is_the_gyms():
     exts = Arm().extensions_for(task_dir, bed.ws, None, None, specs)
     assert full["profile"] == "full"
     assert full["hooks"] == [spec_json(h) for h in specs], "not the Gym's hooks"
-    assert full["extensions"] == [e.to_json() for e in exts], "not the Gym's extensions"
+    # M18 (P8): the Gym's extensions, plus the planning tools -- which the
+    # Gym never gets, so its prefix stays comparable (K8). Headless: no ask_user.
+    planning = {"name": "planning", "tools": ["exit_plan", "todo"]}
+    assert full["extensions"] == [e.to_json() for e in exts] + [planning], \
+        "not the Gym's extensions"
     assert full["memory"] and "pytest" in full["memory"]
 
     bare = bed.run("-p", "hi", "--bare", "--output-format", "stream-json").of("session_start")[0]
     assert bare["profile"] == "bare"
-    assert (bare["hooks"], bare["extensions"], bare["memory"]) == (None, None, None)
+    # The planning tools are not a customisation: --bare keeps them, as it keeps the gate.
+    assert (bare["hooks"], bare["extensions"], bare["memory"]) == (None, [planning], None)
     # Customisations off, protections on.
     assert bare["security"] and bare["security"] == {**full["security"],
                                                        "nonce": bare["security"].get("nonce")}

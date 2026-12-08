@@ -622,6 +622,44 @@ class Summarizer:
 
 # ---------- the block -------------------------------------------------------
 
+class Tasks:
+    """M18 (PLN-2, walkthrough section 12). The task list and the approved
+    plan -- read off the session's own calls and their recorded results, like
+    the Ledger and Facts, so replay rebuilds them without running anything.
+    Rendered into the compacted block only when they exist: every pre-M18
+    block, and its block_sha, is unchanged."""
+    MARK = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]"}
+    PLAN_CAP = 4000
+
+    def __init__(self):
+        self.items: list[dict] = []
+        self.plan: str = ""                       # the approved plan, if any
+
+    def observe(self, turn: int, call, result) -> None:
+        if not result.ok:
+            return                                # refused, invalid, interrupted: unchanged
+        if call.name == "todo":
+            self.items = [{"content": str(i["content"]), "status": i["status"]}
+                          for i in (call.args or {}).get("items") or []]
+        elif call.name == "exit_plan":            # ok only when a person approved it
+            self.plan = str((call.args or {}).get("plan") or "")
+
+    def counts(self) -> tuple[int, int]:
+        return sum(i["status"] == "completed" for i in self.items), len(self.items)
+
+    def render(self) -> str:
+        out = []
+        if self.plan:
+            p = self.plan if len(self.plan) <= self.PLAN_CAP else \
+                self.plan[:self.PLAN_CAP] + " [...]"
+            out.append(f"<approved-plan>\n{p}\n</approved-plan>")
+        if self.items:
+            out.append("<task-list>\n" + "\n".join(
+                f"{self.MARK[i['status']]} {i['content']}" for i in self.items)
+                + "\n</task-list>")
+        return "\n".join(out)
+
+
 class Requests:
     """M11. The user's messages, verbatim, in order -- written by the harness
     from what was sent, never by the summariser from what it remembers. Same
@@ -656,7 +694,7 @@ class Requests:
 
 
 def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int,
-                 extra: str = "", requests: str = "") -> str:
+                 extra: str = "", requests: str = "", tasks: str = "") -> str:
     return (f'<compacted-context compaction="{n}" turns="1-{turns}">\n'
             "Earlier turns were removed to stay within the context budget. "
             "The task is in the first message, unchanged. What follows is "
@@ -664,6 +702,7 @@ def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int,
             + (f"<requests>\n{requests}\n</requests>\n" if requests else "")   # M11
             + f"<what-did-not-work>\n{ledger.render()}\n</what-did-not-work>\n"
             f"<harness-facts>\n{facts.render()}\n</harness-facts>\n"
+            + (f"{tasks}\n" if tasks else "")     # M18: the approved plan, the task list
             + (f"{extra}\n" if extra else "")   # M6: PreCompact hook context
             + f"<summary>\n{body}\n</summary>\n"
             "</compacted-context>")
@@ -718,7 +757,7 @@ def plan_cut(history, view, budget: Budget, tools, keep_max: int = 6) -> tuple[i
 async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
                   ledger: Ledger, facts: Facts, summarize, tools, n: int,
                   force_eviction: bool = False, extra: str = "", requests: str = "",
-                  focus: str = "", instructions: str = ""):
+                  focus: str = "", instructions: str = "", tasks: str = ""):
     """One compaction. Returns (new_history, event_fields). Never raises for
     a model-shaped reason: a failed summary falls back to the eviction digest.
 
@@ -748,7 +787,7 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
     body = s.text if s.ok else evicted_digest(dropped)
 
     folded = turn_index(history[:cut])                 # turns now inside the block
-    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra, requests),
+    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra, requests, tasks),
                           turns=folded)
     new = [opening, block, *kept]
 

@@ -38,7 +38,8 @@ OUTPUT_ONLY = {"echo", "printf", "true", "false", "test", ":", "pwd", "dirname",
                "basename", "cd"}
 FILE_MGMT = {"mkdir", "touch"}
 DESTRUCTIVE = policy.DESTRUCTIVE | {"unlink"}
-MAX_JUDGED = 10_000                         # PRM-4: a longer command is a built-in ask
+MAX_JUDGED = 10_000
+PLANNING = ("exit_plan", "todo", "ask_user")          # M18: ext/planning.py                         # PRM-4: a longer command is a built-in ask
 NOT_LITERAL = set("$`*?[{()")
 assert READERS == policy.FILE_READERS       # the floor checks the same words for credentials
 
@@ -92,8 +93,20 @@ def units_of(call, box) -> list[Unit]:
     if call.name in ("read_file", "grep", "list_dir"):
         real, _ = box.resolve(args.get("path") or ".", write=False)
         return [Unit(call.name, "read", "path.ok", path=real)]
-    if call.name in ("skill", "search"):
-        return [Unit(call.name, "read", f"{call.name}.ok")]
+    if call.name == "skill":
+        # M18 (section 07): M7's level 4 RUNS a script (SkillRunner: parent
+        # directory "scripts"); 437 of 837 recorded skill calls did. A program,
+        # judged like one -- which is what lets plan mode deny it.
+        f = str(args.get("file") or "")
+        if f and Path(f).parent.name == "scripts":
+            return [Unit("skill", "exec", "skill.script")]
+        return [Unit("skill", "read", "skill.ok")]
+    if call.name == "search":
+        return [Unit("search", "read", "search.ok")]          # M7's child is read-only
+    if call.name in PLANNING:
+        # M18: they change nothing outside the session -- the mode, a list, a
+        # question. Every mode allows them; plan mode needs exit_plan most.
+        return [Unit(call.name, "read", f"planning.{call.name}")]
     return [Unit(call.name, "unlisted", f"tool.unlisted.{call.name}")]
 
 
@@ -156,8 +169,9 @@ WHY = {
                 "about in every permission mode (GIT-4)."),
 }
 PLAN_WHY = ("plan mode is read-only: this call would change something or run a program. "
-            "Read and research now; the plan is approved before anything changes "
-            "(M18 adds exit_plan; until then a person switches the mode).")
+            "Keep researching; when you know what you would change and how you will check "
+            "it, call exit_plan with your plan, and the user approves it before anything "
+            "changes.")
 DONTASK_WHY = (" The permission mode is dontAsk: anything that would need approval is "
                "refused, and only what a rule or the mode allows runs.")
 

@@ -41,7 +41,7 @@ from ..render import LiveRenderer
 from ..render.style import Style
 from ..render.tools import fold_output
 from .complete import HxCompleter, workspace_paths
-from .dialog import Dialogs, network_ask, tool_ask
+from .dialog import Dialogs, network_ask, plan_ask, question_ask, tool_ask
 from .dialog import render as render_dialog
 from .footer import Footer
 from .history import ProjectHistory
@@ -76,6 +76,7 @@ class Tui:
         self.last_ctrl_c = 0.0
         self.last_esc = 0.0                             # M17: Esc Esc opens rewind (TUI-6)
         self.why_exit, self.exit_code = "closed", 0
+        self.show_tasks = False                         # M18 (TUI-6): Ctrl+T
         self._paths: list[str] = []
         from ..commands import REGISTRY
         self.commands = REGISTRY                        # M16: the engine's registry (K1)
@@ -147,6 +148,9 @@ class Tui:
             ConditionalContainer(Window(FormattedTextControl(self._queue_text),
                                         dont_extend_height=True, wrap_lines=True),
                                  filter=Condition(lambda: bool(self.s and self.s.queued))),
+            ConditionalContainer(Window(FormattedTextControl(self._tasks_text),
+                                        dont_extend_height=True, wrap_lines=True),
+                                 filter=Condition(lambda: self.show_tasks)),
             ConditionalContainer(Window(FormattedTextControl(self._dialog_text),
                                         dont_extend_height=True, wrap_lines=True),
                                  filter=dialog),
@@ -172,6 +176,23 @@ class Tui:
         q = self.s.queued if self.s else []
         return [("class:queue", "".join(f"⏵ queued  {t.splitlines()[0][:200]}\n" for t in q))]
 
+    def _tasks_text(self):
+        """M18: the list as the footer folded it from the events (H7)."""
+        items = self.footer.todo or []
+        if not items:
+            return [("class:dim", "  no task list yet (the agent keeps one with todo)\n")]
+        mark = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]"}
+        out = [("class:dim", "  tasks\n")]
+        for i in items:
+            style = "class:what" if i.get("status") == "in_progress" else (
+                "class:dim" if i.get("status") == "completed" else "")
+            out.append((style, f"  {mark.get(i.get('status'), '[ ]')} {i.get('content')}\n"))
+        return out
+
+    def toggle_tasks(self) -> None:
+        self.show_tasks = not self.show_tasks
+        self.invalidate()
+
     def _dialog_text(self):
         a = self.dialogs.current
         return render_dialog(a, self.dialogs.armed()) if a else []
@@ -185,6 +206,11 @@ class Tui:
         r = self.running or {}
         calling = (r.get("args") or {}).get("cmd") if r.get("tool") == "bash" else r.get("tool")
         return await self.dialogs.ask(network_ask(host, port, calling))
+
+    async def ask(self, kind: str, payload: dict):
+        """M18: the session's ask callback -- a plan to approve, a question."""
+        return await self.dialogs.ask(plan_ask(payload) if kind == "plan"
+                                      else question_ask(payload))
 
     # ---- actions (H1: each is one engine method) ----
 
@@ -388,6 +414,7 @@ class Tui:
             new = self.s
         self.s = new
         self.footer = Footer(mode=new.permissions.mode, budget=getattr(new.budget, "tokens", None))
+        self.footer.todo = [dict(i) for i in new.tasks.items] or None   # M18: a resumed list
         self.follow_task = asyncio.ensure_future(self.follow(new.events()))
         self.commit([self.style.paint(f"· session {new.trace.session_id}"
                                       + (f" (resumed: {new.exchange} exchange(s))" if resume else ""),
@@ -478,12 +505,16 @@ class Tui:
         p.set_mode(new, self.s.trace if self.s.started else None, why="user")
         if not self.s.started:
             self.footer.event({"type": "mode_changed", "new": new})
-        self.say(f"mode: {new}", 2.0)
+        if new == "plan":
+            from ..commands import PLAN_ON_TEXT
+            self.say(PLAN_ON_TEXT, 3.0)                  # M18
+        else:
+            self.say(f"mode: {new}", 2.0)
 
     def ctrl_c(self) -> None:
         if self.dialogs.current is not None:
-            from ..policy import Answer
-            self.dialogs.answer(Answer(False))
+            self.feedback.reset()
+            self.dialogs.refuse()
         elif self.busy:
             self.interrupt()
         elif self.buffer.text:
@@ -556,6 +587,7 @@ class Tui:
     async def run(self, first: str | None = None) -> int:
         s = self.s
         self.footer = Footer(mode=s.permissions.mode, budget=getattr(s.budget, "tokens", None))
+        self.footer.todo = [dict(i) for i in s.tasks.items] or None     # M18: a resumed list
         if hasattr(s.model, "start"):
             s.model.start()                              # the SDK import, off the critical path
         loop = asyncio.get_running_loop()

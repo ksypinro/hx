@@ -35,8 +35,8 @@ from . import boundary, config, egress, memory, policy, sandbox, taint, tools
 from . import components
 from . import loop as _loop
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
-                      Requests, Summarizer, TurnClamp, clamp, compact, estimate, project,
-                      reply_size, turn_room)
+                      Requests, Summarizer, Tasks, TurnClamp, clamp, compact, estimate,
+                      project, reply_size, turn_room)
 from . import models
 from .context import LAYOUT, ContextConfig, Env
 from .gitsnap import GitSnapshot
@@ -98,6 +98,90 @@ class Steers:
         self.items = []
         if out:
             self.session.bus.display("steer_returned", texts=out)
+        return out
+
+
+# ---------- M18: notes at the start of a message (walkthrough sections 08, 14) ----
+
+PLAN_ON = ("[hx: plan mode is on. You can read files and run read-only commands; anything "
+           "that would change something is refused. Research the task, then call exit_plan "
+           "with your plan -- the user approves it before anything changes.]")
+PLAN_ON_NO_TOOL = ("[hx: plan mode is on. You can read files and run read-only commands; "
+                   "anything that would change something is refused. Research the task and "
+                   "give your plan as your reply.]")
+PLAN_OFF = "[hx: plan mode is off; the permission mode is now {mode}.]"
+FILES_CHANGED = ("[hx: since your last message these files were changed by someone else: "
+                 "{paths}. Re-read them before relying on what you saw.]")
+
+
+def note_text(notes, *, exit_plan: bool = True) -> str:
+    """A pure function of what exchange_start.notes records, so replay says
+    the same words from the record (P7). CONSTANT words: no clock, no count."""
+    out = []
+    for n in notes or ():
+        if n.get("kind") == "mode":
+            if n.get("mode") == "plan":
+                out.append(PLAN_ON if exit_plan else PLAN_ON_NO_TOOL)
+            else:
+                out.append(PLAN_OFF.format(mode=n.get("mode")))
+        elif n.get("kind") == "files_changed" and n.get("paths"):
+            out.append(FILES_CHANGED.format(paths=", ".join(n["paths"])))
+    return "\n".join(out)
+
+
+def _snap(p: Path):
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _sha_file(p: Path) -> str | None:
+    import hashlib
+    try:
+        return hashlib.sha256(p.read_text(encoding="utf-8", errors="replace")
+                              .encode("utf-8")).hexdigest()
+    except OSError:
+        return None
+
+
+class Notes:
+    """M18. What the next message must tell the model that it cannot see: the
+    mode crossed the plan boundary (section 08), or a file it read was changed
+    on disk between messages (CTX-7, section 14). Live only: replay answers
+    take() from exchange_start.notes (core/replay.RecordedNotes).
+
+    The reminder's baseline is taken at the END of an exchange (settle), so a
+    file the agent's own command rewrote during the exchange is never named
+    (measurement 9); a stat per file, and a hash only when size or mtime moved
+    (measurement 10)."""
+
+    def __init__(self, session):
+        self.s = session
+        self.seen: dict = {}                      # path -> ((mtime_ns, size), sha)
+
+    def settle(self) -> None:
+        layer = getattr(self.s, "layer", None)
+        if layer is None:
+            self.seen = {}
+            return
+        self.seen = {p: (_snap(p), _sha_file(p)) for p in layer.read_at}
+
+    def take(self, n: int) -> list[dict]:
+        out = []
+        told, now = self.s.mode_told, self.s.permissions.mode
+        if (now == "plan") != (told == "plan"):
+            out.append({"kind": "mode", "mode": now})
+        changed = []
+        for p, (st, h) in self.seen.items():
+            if _snap(p) == st:
+                continue                          # the common case: one stat
+            if _sha_file(p) != h:
+                changed.append(self.s.layer._rel(p))
+        self.seen = {}                            # said once
+        if changed:
+            out.append({"kind": "files_changed", "paths": sorted(changed)})
         return out
 
 
@@ -254,6 +338,8 @@ class ConversationState:
     ledger: object
     facts: object
     requests: object
+    tasks: object = None            # M18: the task list and the approved plan
+    mode_told: str | None = None    # M18: the mode the conversation was last told
 
 
 REWIND_MODES = ("both", "conversation", "code")
@@ -278,6 +364,13 @@ class Session:
         self.closed = False
         self.bus = Events()
         self.requests = Requests()
+        # M18 (sections 08, 12-14): the task list and approved plan, read off
+        # the session's own calls; the mode the conversation was last told
+        # about; who answers plans and questions; the next message's notes.
+        self.tasks = Tasks()
+        self.mode_told: str | None = None
+        self.ask = None
+        self.notes = Notes(self)
         self._running: asyncio.Task | None = None
         self._interrupt = False
         self._why = "user"
@@ -321,8 +414,12 @@ class Session:
                    context_layout: int | None = None, git=_AUTO,
                    user_memory: bool = False, table_pricing: bool = True,
                    memory_files: tuple = (), checkpoints: bool = False,
-                   name: str | None = None) -> "Session":
+                   name: str | None = None, ask=None) -> "Session":
         s = cls()
+        # M18: who answers exit_plan and ask_user -- ask(kind, payload) -> Reply.
+        # None: nobody (the Gym, headless print mode). Not configuration: the
+        # TOOLS are, and the profile decided them from this (P6).
+        s.ask = ask
         s.name = name                          # M17 (SES-8): --name, recorded in session_start
         # M16 (walkthrough section 09): where memory and the git snapshot go.
         # New sessions are layout 2; replay passes the recorded one (1 if absent).
@@ -529,19 +626,25 @@ class Session:
         return hooks
 
     def _runner_stack(self):
-        # The default stack, outermost first: hooks -> [extensions] -> policy
-        # gate -> tool layer -> sandbox. Each is a runner wrapping a runner,
-        # which is why nothing else changed when M3, M6 or M7 landed.
+        # The stack, outermost first: hooks -> policy gate -> [extensions] ->
+        # tool layer -> sandbox. Each is a runner wrapping a runner. M18 (P1,
+        # walkthrough section 07): the gate moved above the extensions. M7 had
+        # it below them, so a skill's script ran without the gate seeing it --
+        # harmless until a mode (plan) had to stop programs from running.
         secrets = egress.Secrets(self.workspace) if self.box.egress != "off" else None
         if self.taint_state is not None:       # M12: taint resolves from bash's directory
             self.taint_state.where = lambda: self.layer.cwd
-        inner = policy.PolicyGate(self.layer.run, self.box, self.trace,
-                                  taint=self.taint_state, secrets=secrets,
-                                  permissions=self.permissions, approve=self.approve)
+        inner = self.layer.run
         for e in reversed(self.extensions):    # the first extension is outermost
             if e.wrap:
-                inner = e.wrap(inner)
-        return HookedRunner(inner, self.hooks, self.layer)
+                # M18: a wrapper that takes the session gets it (the planning
+                # tools act on the mode, the trace and the person).
+                inner = (e.wrap(inner, session=self) if _accepts(e.wrap, "session")
+                         else e.wrap(inner))
+        gate = policy.PolicyGate(inner, self.box, self.trace,
+                                 taint=self.taint_state, secrets=secrets,
+                                 permissions=self.permissions, approve=self.approve)
+        return HookedRunner(gate, self.hooks, self.layer)
 
     # ---------- the first message writes session_start ------------------------
 
@@ -626,11 +729,15 @@ class Session:
         note, self.pending_note = self.pending_note, None
         if note:
             attached = [*(attached or []), {"kind": "rewind_note", "chars": len(note)}]
+        # M18 (P2, P7): the mode crossing the plan boundary, files changed since
+        # the last message. Recorded as FACTS; the words are note_text()'s.
+        notes = self.notes.take(n)
         self.trace.emit("exchange_start", exchange=n,
                         # exchange 1's text is session_start.task already
                         text=text if n > 1 else None,
                         # M15: what !cmd and @path attached; the text has them already
-                        **({"attached": attached} if attached else {}))
+                        **({"attached": attached} if attached else {}),
+                        **({"notes": notes} if notes else {}))
         # M17 (CKP-1): the checkpoint opens BEFORE the message enters, so a
         # rewind to #n means "as things were when I was about to send n".
         self.states[n] = self._state_now(n, text)
@@ -641,7 +748,12 @@ class Session:
             # Section 08: in a thread, overlapped with the model call; awaited
             # before the first tool runs, never before the request.
             self._fp_task = asyncio.ensure_future(asyncio.to_thread(fingerprint, self.workspace))
-        full = f"{note}\n\n{text}" if note else text
+        for x in notes:
+            if x.get("kind") == "mode":
+                self.mode_told = x["mode"]
+        told = note_text(notes, exit_plan=any(sp.name == "exit_plan"
+                                              for sp in self.session_specs))
+        full = "\n\n".join(t for t in (note, told, text) if t) if (note or told) else text
         if not self.history:
             # The opening: protected (M5). M17: "empty", not "exchange 1" -- a
             # rewind to #1 empties the history, and the next message opens it.
@@ -665,7 +777,8 @@ class Session:
             n, text, tuple(self.history), dict(layer.read_at) if layer is not None else {},
             (self.last, self.last_reply, tuple(self.appended), self.compacted_since_anchor,
              self.after_tokens, self.since),
-            copy.deepcopy(self.ledger), copy.deepcopy(self.facts), copy.deepcopy(self.requests))
+            copy.deepcopy(self.ledger), copy.deepcopy(self.facts), copy.deepcopy(self.requests),
+            copy.deepcopy(self.tasks), self.mode_told)
 
     async def _settle_fp(self) -> None:
         """M17 (section 08): hand the checkpoint's fingerprint to the store.
@@ -868,11 +981,19 @@ class Session:
             self.appended = list(appended)
             self.ledger, self.facts = copy.deepcopy(st.ledger), copy.deepcopy(st.facts)
             self.requests = copy.deepcopy(st.requests)
+            # M18: the list and the approval as the conversation knew them; a
+            # rewind past the plan-mode note announces plan mode again.
+            had = bool(self.tasks.items)
+            self.tasks = copy.deepcopy(st.tasks) if st.tasks is not None else Tasks()
+            if had or self.tasks.items:
+                ev["tasks"] = [dict(i) for i in self.tasks.items]   # the footer folds it
+            self.mode_told = st.mode_told
             self.path = [x for x in self.path if x < to]     # #to and later leave the path
             self.branch += 1
             self.turn = turn_index(self.history)
             ev.update(branch=self.branch, turn_after=self.turn, prompt=st.prompt)
         ev["context_tokens"] = self.projected_now()          # the footer folds this (M15)
+        self.notes.settle()           # M18: what the rewind restored is not "someone else"
         if self.started:
             self.trace.emit("rewind", **ev)
         from .checkpoints import note_for
@@ -909,7 +1030,8 @@ class Session:
             tools=self.session_specs, n=self.n_compactions,
             force_eviction=force_eviction, extra=extra,
             requests=self.requests.render(),
-            focus=focus, instructions=self.compact_instructions)
+            focus=focus, instructions=self.compact_instructions,
+            tasks=self.tasks.render())                 # M18: protected, verbatim
         self._phase = _Phase()
         sc = ev["summary_cost_usd"]
         if sc is None and self.table_pricing and ev.get("summary_input_tokens"):
@@ -1239,6 +1361,11 @@ class Session:
             result = replace(result, output=trace.as_recorded(result.output))
             # M5: the protected evidence, kept as it happens.
             self.ledger.observe(turn, call, result)
+            # M18 (P5): the task list and the approved plan, from the call and
+            # its result -- which replay serves back, so it rebuilds them too.
+            self.tasks.observe(turn, call, result)
+            if call.name == "exit_plan" and result.ok:
+                self.mode_told = self.permissions.mode   # the result told it: no note
             seen = clamp(result.output, self.budget)
             if fitter is not None:
                 seen = fitter.fit(call, result.output if seen is None else seen) or seen
@@ -1317,6 +1444,7 @@ class Session:
     # ---------- the end of an exchange, and of a session -----------------------
 
     def _end_exchange(self, x: _Exchange) -> ExchangeResult:
+        self.notes.settle()             # M18 (CTX-7): the baseline for the next message
         # M9: the final reply, as an interface may RENDER it. History keeps
         # what the model said; callers that show the reply use this.
         reply = x.last_text
@@ -1405,7 +1533,7 @@ class Session:
     @classmethod
     async def resume(cls, path, model, *, workspace, bus=None, permissions=None,
                      approve=None, add_dirs: tuple = (), stream: bool = False,
-                     approve_network=None) -> "Session":
+                     approve_network=None, ask=None) -> "Session":
         """Replay the trace into a fresh Session, repair an unfinished exchange,
         then go live on the same file. Refuses what it cannot replay."""
         from .replay import compare, rebuild, unfinished_exchange
@@ -1444,6 +1572,7 @@ class Session:
         s.approve, s.add_dirs = approve, tuple(add_dirs)
         s.stream = stream
         s.approve_network = approve_network
+        s.ask = ask                                # M18: this process's person, if any
         await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
         return s
 
@@ -1483,6 +1612,9 @@ class Session:
             self.unfinished_restore = self.checkpoints.interrupted_restore(names)
         self.tool_runner = self._runner_stack()
         self.steers = Steers(self)                 # M15: replay's RecordedSteers, swapped out
+        # M18: replay's RecordedNotes, swapped out. read_at starts empty (M11),
+        # so there is nothing to remind about until the agent reads again.
+        self.notes = Notes(self)
         self.closed = False
         self.bus.reopen()
         for ev in replayed.unfinished or ():       # section 19: a crash, found late
