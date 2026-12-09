@@ -202,8 +202,35 @@ class RecordedNotes:
     def settle(self) -> None:
         pass
 
-    def take(self, n: int) -> list[dict]:
+    async def take(self, n: int, text: str = "") -> list[dict]:
         return self.by_exchange.get(n, [])
+
+
+class RecordedNested:
+    """M19 (CTX-2). Answers Nested.take() from memory_loaded, keyed by
+    (branch, turn, call_id) like every recorded double since M1: stateless,
+    and blind to the filesystem, which may hold a different pkg/HX.md today
+    or none at all (E8: replay never reads the repository)."""
+
+    def __init__(self, session: "Recording", oracle: "RecordedInterrupts"):
+        self.session, self.oracle = session, oracle
+        self.by_call: dict[tuple, list[dict]] = {}
+        for b, e in branched(session, "memory_loaded"):
+            self.by_call.setdefault((b, e["turn"], e["call_id"]), []).append(e)
+        self.settled: set = set()
+
+    def take(self, turn: int, call) -> list[dict]:
+        text = self.session.text
+        return [{"path": e["path"], "chars": e.get("chars"), "sha": e["sha"],
+                 "why": e.get("why"), "text": text(e.get("text")),
+                 **({"cut": e["cut"]} if e.get("cut") else {})}
+                for e in self.by_call.get((self.oracle.branch, turn, call.id), [])]
+
+    def reset(self) -> None:
+        pass                                   # the record already knows what was delivered
+
+    def restore(self, settled) -> None:
+        pass
 
 
 def compare_steers(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
@@ -463,6 +490,7 @@ class RecordedHooks:
 
     def __init__(self, session: Recording, oracle: RecordedInterrupts | None = None):
         start = session.of("session_start")[0]
+        self.nonce: str | None = None     # M19: set by Session.open, as live (E6)
         self.session = session            # long reasons are stored as blobs
         self.specs = [spec_from_json(d) for d in start.get("hooks") or []]
         self.sha = start.get("hooks_sha")
@@ -485,9 +513,20 @@ class RecordedHooks:
             raise self.oracle.crash(turn, "stop")   # died while the check ran
         e = self.blocks.get((self.oracle.branch, turn))
         text = self.session.text
-        return HookResult(e["hook"], BLOCK, text(e.get("reason"))) if e else None
+        return (HookResult(e["hook"], BLOCK, text(e.get("reason")), source=e.get("source"))
+                if e else None)
 
-    async def run(self, event, payload, *, tool=None, call_id=None, turn=None):
+    def said(self, r, text: str) -> str:
+        from ext.hooks import said
+        return said(r.source, r.hook, text, self.nonce)
+
+    def notify(self, kind: str, message: str) -> None:
+        pass                                   # nothing to reproduce (M19)
+
+    async def drain(self) -> None:
+        pass
+
+    async def run(self, event, payload, *, tool=None, call_id=None, turn=None, exchange=None):
         text = self.session.text
         return [HookResult(e["hook"], e["decision"], text(e.get("reason")),
                            text(e.get("context")))
@@ -707,6 +746,8 @@ def recorded_config(rec: Recording) -> dict:
         memory_files=tuple(start.get("memory_files") or ()),
         max_cost_usd=start.get("max_cost_usd"),
         profile=start.get("profile"),
+        # M19: the opening listing's recorded form, so the same bytes
+        skills_listing=start.get("skills_listing"),
         extensions=extensions, **agent_kw)
 
 
@@ -727,6 +768,8 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
                            **recorded_config(rec))
     s.steers = RecordedSteers(rec, oracle)           # M15: steers land where they landed
     s.notes = RecordedNotes(rec)                     # M18: what each message was told
+    if start.get("nested") or rec.of("memory_loaded"):
+        s.nested = RecordedNested(rec, oracle)       # M19: memory delivered with results
     out = Replayed(model=model, stub=stub, sink=sink, summ=summ)
     script = exchanges(rec)
     oracle.last_exchange = script[-1][0]
@@ -874,15 +917,20 @@ def agent_config(name: str) -> dict:
 def compare_skills(session: Recording) -> list[Divergence]:
     """A loaded skill's body is not in the prefix: editing it changes what
     the agent read and no hash notices. Compare what was loaded with what is
-    on disk today."""
+    on disk today. M19: the operator's skills only -- they are hx's code. A
+    user's or a repository's skill is not, and its body is in the recorded
+    tool output; replay never reads the repository (E8)."""
     from ext.skills import OPERATOR_DIR, discover
     loaded = session.of("skill_loaded")
     if not loaded:
         return []
     now = {s.name: s.sha for s in discover([OPERATOR_DIR])}
+    theirs = {x["name"] for st in session.of("session_start")
+              for ex in st.get("extensions") or () if ex.get("name") == "skills"
+              for x in ex.get("skills") or () if x.get("source") in ("user", "project")}
     out, seen = [], set()
     for e in loaded:
-        if e["name"] in seen:
+        if e["name"] in seen or e["name"] in theirs:
             continue
         seen.add(e["name"])
         if now.get(e["name"]) != e.get("sha"):

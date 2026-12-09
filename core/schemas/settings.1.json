@@ -32,6 +32,24 @@
   "provider": {"type": "string", "enum": ["openrouter", "openai", "anthropic", "script"]},
   "maxToolRounds": {"type": "integer"},
   "contextBudget": {"type": "integer"},
-  "cleanupPeriodDays": {"type": "integer", "description": "M17: days a session's checkpoints are kept after its last activity (default 30); traces are never collected"}
+  "cleanupPeriodDays": {"type": "integer", "description": "M17: days a session's checkpoints are kept after its last activity (default 30); traces are never collected"},
+  "hooks": {
+   "type": "object",
+   "description": "M19 (HK-3): Claude Code's shape, {Event: [{matcher, hooks: [{type: \"command\", command, timeout}]}]}. Every layer's hooks run: user first, project last (the project's only in a trusted folder). Unknown events and handler types are warnings.",
+   "additionalProperties": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "required": ["hooks"],
+     "properties": {
+      "matcher": {"type": "string"},
+      "hooks": {"type": "array", "items": {"type": "object", "required": ["type"],
+                "properties": {"type": {"type": "string"}, "command": {"type": "string"},
+                               "timeout": {"type": "number"}}}}
+     }
+    }
+   }
+  },
+  "agentsMd": {"type": "boolean", "description": "M19 (CTX-3): read AGENTS.md where a directory has no HX.md (default true)"}
  }
 }

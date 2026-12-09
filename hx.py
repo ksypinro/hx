@@ -147,9 +147,19 @@ def trust_summary(ws: Path) -> list[str]:
     sha = trust.config_sha(ws)
     if sha is None:
         return [f"{tilde(ws)} has no workspace configuration: nothing to trust."]
-    out = [f"{tilde(ws)} has workspace configuration: "
-           + ", ".join(f for f in trust.CONFIG_FILES if (ws / f).exists())
+    files = trust.config_files(ws)
+    shown = files if len(files) <= 6 else files[:5] + [f"and {len(files) - 5} more"]
+    out = [f"{tilde(ws)} has workspace configuration: " + ", ".join(shown)
            + f" (sha {sha[:8]}…)"]
+    # M19: what changed since it was trusted, file by file -- "trust again?"
+    # with no detail teaches people to type y.
+    changes = trust.Store().changes(ws) if trust.Store().state(ws) == "changed" else []
+    for rel, how in changes:
+        out.append(f"  {how:<8} {rel}")
+    # M19: every hook, skill and command it would load, before asking.
+    from core import extend
+    out += extend.describe(ws)
+
     try:
         L = settings.read(ws / ".hx" / "settings.json", "project")
         eff = settings.resolve([L] if L else [], ws)

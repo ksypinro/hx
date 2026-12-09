@@ -228,5 +228,23 @@
   "choice",
   "chars",
   "answered"
+ ],
+ "memory_loaded": [
+  "turn",
+  "call_id",
+  "path",
+  "sha"
+ ],
+ "extension_changed": [
+  "kind",
+  "name"
+ ],
+ "hook_message": [
+  "hook",
+  "text"
+ ],
+ "prompt_blocked": [
+  "hook",
+  "reason"
  ]
 }

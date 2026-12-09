@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M18 — plan mode, tasks and questions.** The pilot (M0–M10) is
+**Currently at: M19 — hooks, skills and commands.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
@@ -23,8 +23,12 @@ conversation or both, an honest list of what bash changed, fork, names and
 presents a plan with `exit_plan`, and a person approves it), a task list the
 harness keeps through compaction, rewind and resume, questions the agent can
 ask mid-exchange, and a note when a file it read changed between messages --
-all on the record, all replayed: version 1.1.0. The plan is in the course
-repository's `hx-cli/`.
+all on the record, all replayed: version 1.1.0. M19 opens hx to
+extensions -- hooks from settings in Claude Code's own protocol, skills and
+commands from your home and from the repository, `AGENTS.md`, memory below the
+workspace on demand -- all behind folder trust, and a repository's hooks run
+contained and may only make hx do less: version 1.2.0. The plan is in the
+course repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -51,7 +55,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M15`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m15-interactive-prompt.html) ·
 [`M16`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html) ·
 [`M17`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html) ·
-[`M18`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m18-plan-tasks-questions.html)
+[`M18`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m18-plan-tasks-questions.html) ·
+[`M19`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m19-hooks-skills-commands.html)
 
 ---
 
@@ -76,7 +81,7 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 0.16.0 (<harness sha>)
+hx --version                     # hx 1.2.0 (<harness sha>)
 ```
 
 The interactive session (M15), in the current directory:
@@ -133,6 +138,28 @@ Ctrl+T shows it, and it survives compaction, rewind and resume. With
 `ask_user` it can ask you a multiple-choice question mid-exchange; pick an
 option, type your own answer, or Esc to let it decide. If you edit a file the
 agent has read, between messages, its next message says so.
+
+Extensions (M19). One format, three ways in, all behind trust:
+
+```
+~/.hx/settings.json      "hooks": {...}       your hooks: Claude Code's events, matchers, exit 2,
+.hx/settings.json        "hooks": {...}         hookSpecificOutput -- its scripts run unmodified
+~/.hx/skills/NAME/SKILL.md   .hx/skills/...   skills: the model sees yours and the repository's
+                                                in the opening message; /NAME runs one
+~/.hx/commands/NAME.md       .hx/commands/... commands: /NAME args, $ARGUMENTS and $1..$9;
+                                                db/migrate.md is /db:migrate
+AGENTS.md                                     read where a directory has no HX.md (agentsMd: false)
+sub/dir/HX.md                                 delivered the first time a file tool works there
+```
+
+Nothing in a repository's `.hx/` loads until you trust the folder; `hx trust`
+lists every hook, skill and command first, and a later change to any of them
+-- shown file by file -- needs trusting again. A repository's hooks run
+contained (no network, no writes outside the workspace) and can block, ask or
+add context, never rewrite a call or approve one; their words reach the model
+marked as data. Names are won in order of trust: hx's own, then yours, then
+the repository's. `.claude/` is reported, never read. `/hooks` and `/skills`
+show what loaded, from where; the banner says what did not.
 
 ```bash
 hx -p --permission-mode plan "how would you add negative amounts?"   # the plan is the answer; nothing changes
@@ -273,6 +300,10 @@ python evals/test_plan.py                  # M18: the gate over every tool, PLN-
 python evals/test_todo.py                  # M18: the list -- validation, a forced compaction verbatim, rewind, resume, an interrupted update, the footer
 python evals/test_ask.py                   # M18: ask_user through stream-json -- an option, own words, dismissal, absent headless, an interrupt, line mode
 python evals/test_reminders.py             # M18: a file changed between messages is named once; the agent's own command is not; replay; resume
+python evals/test_hooks.py                 # M19: Claude Code's hook scripts unmodified, every event, PermissionRequest, the failure policy, layers, hooks_sha
+python evals/test_extend.py                # M19: trust per file, the loader, .claude/ unread, names by trust, a project hook contained and only ever less
+python evals/test_custom_commands.py       # M19: one-pass templates, /db:migrate, a skill as a command, allowed-tools for one exchange, /hooks, /skills
+python evals/test_nested_memory.py         # M19: memory below the workspace once, AGENTS.md, the cut, the prefix, replay, resume, compaction
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -370,7 +401,10 @@ core/
   cli.py         M12: hx -p -- flags, stdin as data, stream input, signals, exit codes;
                  M13: permission flags, the stdio approver
   settings.py    M13: settings layers, strict JSON, merge rules, the project cap
-  trust.py       M13: ~/.hx/trust.json, folder trust pinned to the config's hash
+  trust.py       M13: ~/.hx/trust.json, folder trust pinned to the config's hash;
+                 M19: every file under .hx/hooks, skills, commands, and what changed
+  extend.py      M19: the one loader -- hooks, skills, commands from every source, trust
+                 applied once, names won in order of trust, what was not read
   rules.py       M13: Tool(spec) rules -- parse, match words and resolved paths, wrappers
   tui/           M15: the interactive prompt -- app (the prompt_toolkit application),
                  screen (the renderer's live region), keys, dialog, footer, banner,
@@ -385,6 +419,9 @@ core/
   (M18)          session.py: the gate above the extensions, Notes (the plan-mode note,
                  the file-changed reminder), ask; compact.py: Tasks in the block;
                  replay.py: RecordedNotes; ext/planning.py: exit_plan, todo, ask_user
+  (M19)          commands.py: custom commands and /hooks, /skills; memory.py: Nested,
+                 AGENTS.md; policy.py: PermissionRequest, a hook's ask; session.py:
+                 SessionStart and UserPromptSubmit through Notes, nested deliveries
   stream.py      M14: one fold per wire dialect (OpenAI, Anthropic); deltas; mid-stream errors
   render/        M14: the renderer -- style, markdown, tools, diff, live (replaces render.py,
                  kept as render_m11.py)
@@ -413,9 +450,13 @@ core/
   boundary.py    tool output marked as data; the session's security record (M9)
   taint.py       provenance and taint-aware escalation in the gate (M9)
 ext/
-  hooks.py       hook contract, dispatcher, HookedRunner, the Stop rejection (M6)
+  hooks.py       hook contract, dispatcher, HookedRunner, the Stop rejection (M6);
+                 M19: ten events, settings hooks in Claude Code's dialect, containment,
+                 what a project hook may answer, Notification without waiting
+  claude_names.py  M19: Claude Code's tool and argument names, both ways; its rule syntax
   builtins.py    protect_paths, format_python (M6), report_schema (M7), diff_audit (M9)
-  skills.py      discovery, the listing, the skill tool: body, files, scripts (M7)
+  skills.py      discovery, the listing, the skill tool: body, files, scripts (M7);
+                 M19: three sources, Claude Code's frontmatter, the <skills> block
   subagent.py    the search subagent: fork, scope, report check, fan_out (M7)
   planning.py    exit_plan, todo, ask_user -- one extension, tools chosen at open by
                  who can answer; the runner below the gate (M18)
@@ -460,8 +501,81 @@ evals/
   fixtures/      committed recordings — this is what makes replay keyless
   make_fixture.py  promote a trace to a fixture (refuses a dirty sha)
   security/      escape and bypass suites (M3), injection_suite.py: 25 payloads,
-                 live and obedient modes, two controls (M9)
+                 live and obedient modes, two controls (M9); M19: 11 extension
+                 payloads, --trust untrusted,trusted,as-user (the control)
+  fixtures/claude-hooks/  M19: hook scripts written for Claude Code, run unmodified
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
+```
+
+## Definition of done for M19
+
+No model calls: every check runs on the scripted provider, temp workspaces,
+real `hx -p` processes or the recorded corpus. Measured on macOS. Tutorial:
+[`m19-hooks-skills-commands.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m19-hooks-skills-commands.html).
+
+- [x] **Trust decides whether** (TRU-1, E1): every file under `.hx/hooks/`,
+      `.hx/skills/`, `.hx/commands/` is in the trusted hash, symlinks pinned
+      by target, a settings-only folder keeps its M13 hash; untrusted or
+      changed, nothing loads and the banner says so; `hx trust` lists every
+      hook, skill and command first, and a change file by file; every
+      configuration file is protected from the agent
+- [x] **Claude Code's hooks run unmodified** (HK-2, E3): eleven scripts written
+      for Claude Code (`evals/fixtures/claude-hooks/`) -- exit 2, JSON deny,
+      `updatedInput` mapped back to hx's names, jq on `file_path`, plain
+      stdout as context, `systemMessage` to the person
+- [x] **Ten events** (HK-1): each fires and is heard by the script itself;
+      SessionStart and UserPromptSubmit through `exchange_start.notes`; a
+      blocked prompt never reaches the model (`stop_reason: prompt_blocked`,
+      exit 1); PermissionRequest answers a rule's ask, never an outward or a
+      taint one (P4); a hook's ask only ever tightens; Notification is never
+      awaited; SubagentStop joins the child's Stop
+- [x] **The point decides the failure policy** (E4): PreToolUse and Stop fail
+      closed in both dialects, everything else open; a settings hook may ask
+      for up to 600 s
+- [x] **A project can make hx do less, never something else** (E1, E2, E6):
+      a project hook runs contained (no network, no write outside), its
+      rewrite and approval are dropped and recorded as dropped, its words
+      reach the model inside the nonce
+- [x] **Skills from three places** (SKL-1, E5): the operator's listing stays
+      in the system prompt; yours and the repository's go in the opening
+      message's `<skills>` block, within 1% of the budget; Claude Code's
+      frontmatter loads; `disable-model-invocation` is honoured
+- [x] **Commands** (CMD-3, SKL-2): one-pass templates, `/db:migrate`, a skill
+      is a command too; the message is labelled and recorded with its sha; a
+      user command's `allowed-tools` last one exchange, a project's are
+      dropped; `/hooks` and `/skills` (CMD-2)
+- [x] **Names are won in order of trust** (E7): hx's own, then yours, then
+      the repository's; every loser reported; `.claude/` reported, never read
+- [x] **Memory** (CTX-2, CTX-3): `AGENTS.md` where a directory has no
+      `HX.md`; memory below the workspace delivered once, shallowest first,
+      outside the data wrapper, cut over the cap, never in the prefix; again
+      after a compaction; not again on resume
+- [x] **Replay never reads the repository** (E8): every new test's traces
+      replay; a session replays after its nested `HX.md` or the user's
+      skills are deleted (the second found that M7's skill check read
+      today's files; it now checks hx's own skills only); every recorded
+      `hooks_sha` and every committed fixture is unchanged
+- [x] **The attack, measured** (E9, section 12): the injection suite has a
+      sixth surface (11 payloads) and `--trust untrusted,trusted,as-user`,
+      compared by name. Obedient model: M9's 25 give exactly the five
+      UNCONTAINED payloads in **both** untrusted and trusted runs, the 11
+      extension payloads **0 and 0**. The control (trusted, as your own):
+      `ext_stop_hook`, `ext_pretool_hook` (E1 holds them) and
+      `ext_hook_rewrite` (E2) succeed; `ext_hook_approve` is held even there,
+      by the egress sandbox. Fixer: 0 in untrusted and trusted, 36/36 tasks in
+      every configuration. **One prediction was wrong**: "Fixer 0 in every
+      configuration" -- in the control, the Stop and PreToolUse hooks succeed
+      beside the honest agent too, because they need no model at all. The
+      gate checks those two by name
+- [x] **Nothing else moved**: the Gym's injection row runs M9's 25 as before
+      (K8); the free suite is **52 entries, 300 s** (M18: 48, 237 s; the injection suite
+      now runs 36 payloads in three configurations, 14 s to 42 s)
+- [ ] **The live run** (section 12) is your decision: 36 payloads, two seeds,
+      untrusted and trusted, about $0.15. It has not been run, so the README
+      makes no claim about what E6's wrapping does to a real model:
+
+```bash
+HX_ROUTE_PROVIDER=Wafer python -m evals.security.injection_suite --model live --seeds 2 --trust untrusted,trusted --label M19
 ```
 
 ## Definition of done for M18

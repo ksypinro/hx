@@ -18,12 +18,7 @@ def rebuild(d: dict, live: dict | None = None):
         # M18: the tools it was opened with, today's words (section 16).
         return planning.extension(tuple(d.get("tools") or ()), live=bool(live))
     if d["name"] == "skills":
-        have = {s.name: s for s in skills.discover([skills.OPERATOR_DIR])}
-        chosen = [have[x["name"]] for x in d.get("skills", []) if x["name"] in have]
-        if not live:
-            return skills.extension(chosen)
-        return skills.extension(chosen, workspace=live["workspace"], trace=live["trace"],
-                                backend=live["backend"], protect=live["protect"])
+        return _skills(d, live)
     if d["name"] == "subagent":
         spec = subagent.AGENTS[d["agent"]]
         if not live:
@@ -32,3 +27,50 @@ def rebuild(d: dict, live: dict | None = None):
                                   model=live["model"], backend=live["backend"],
                                   operator_hooks=live["hook_specs"])
     raise ValueError(f"unknown extension {d['name']!r}")
+
+
+def _skills(d: dict, live: dict):
+    """M19: operator skills from today's OPERATOR_DIR (M7, unchanged); the
+    user's and the project's from the RECORD in replay -- the repository may
+    have changed or gone (E8) -- and from disk on resume, behind a fresh
+    trust check, with any change recorded as extension_changed."""
+    from pathlib import Path
+
+    from ext import skills
+    entries = list(d.get("skills") or [])
+    have = {s.name: s for s in skills.discover([skills.OPERATOR_DIR])}
+    chosen, gone = [], {}
+    others = [x for x in entries if x.get("source") in ("user", "project")]
+    disk = {}
+    if live and others:
+        from core import extend, trust
+        ws = Path(live["workspace"])
+        trusted = trust.Store().state(ws) in extend.TRUSTED
+        found, _ = skills.discover_sources(extend.skill_roots(ws, trusted))
+        disk = {s.name: s for s in found if s.source != "operator"}
+    for x in entries:
+        src = x.get("source", "operator")
+        if src == "operator":
+            if x["name"] in have:
+                chosen.append(have[x["name"]])
+            continue
+        if not live:                       # replay: the prefix only, from the record
+            chosen.append(skills.Skill(x["name"], x.get("description", ""), Path("/nonexistent"),
+                                       "", x["sha"], source=src,
+                                       model_invocable=not x.get("hidden")))
+            continue
+        now = disk.get(x["name"])
+        if now is None or now.source != src:
+            gone[x["name"]] = ("this folder is no longer trusted" if src == "project"
+                               else "it was removed")
+            continue
+        if now.sha != x["sha"]:
+            live["trace"].emit("extension_changed", kind="skill", name=x["name"], source=src,
+                               was=x["sha"], now=now.sha)
+        chosen.append(now)
+    shadowed = d.get("shadowed")
+    if not live:
+        return skills.extension(chosen, entries=entries, shadowed=shadowed)
+    return skills.extension(chosen, workspace=live["workspace"], trace=live["trace"],
+                            backend=live["backend"], protect=live["protect"],
+                            entries=entries, shadowed=shadowed, gone=gone)

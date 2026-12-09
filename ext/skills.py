@@ -12,9 +12,13 @@ session_start (names and hashes, never paths), identical on every turn. A
 loaded body arrives as a tool result at the end of the history, so loading a
 skill never moves the cached prefix.
 
-Skills come from the operator's directory only. A skill is prompt text the
-model reads AS INSTRUCTIONS, and its scripts are code; one inside the
-workspace would be both, installed by cloning a repository (section 19).
+M19 (SKL-1): skills come from three places, most trusted first -- the
+operator's directory, the user's ~/.hx/skills, and a TRUSTED project's
+.hx/skills (core/extend.py checks trust; nothing here reads a workspace on
+its own). Names are claimed in that order; a loser is reported, never loaded.
+The operator listing stays in the system prompt, byte for byte; the user's
+and the project's are listed in the opening message (E5), so a project's
+skills never move another project's cached prefix.
 """
 from __future__ import annotations
 
@@ -37,6 +41,8 @@ FRONTMATTER = re.compile(r"---\n(.*?)\n---\n", re.S)
 RUNNERS = {".py": "python3", ".sh": "bash"}
 MOUNT = "/skills"                       # where the docker backend sees them
 WORKSPACE_SKILL_DIRS = (".hx/skills", ".claude/skills")
+SOURCE_ORDER = {"operator": 0, "user": 1, "project": 2}
+USER_MOUNT = "/skills-user"             # M19: the user's root, beside the operator's
 # The operator's skills: the only place skills are loaded from.
 OPERATOR_DIR = Path(__file__).resolve().parent.parent / "skills"
 
@@ -52,6 +58,33 @@ class Skill:
     root: Path            # the folder; never shown to the model or the trace
     body: str
     sha: str              # every file in the folder, so replay can tell
+    source: str = "operator"                   # M19: operator | user | project
+    allowed_tools: tuple[str, ...] = ()        # M19: recorded; acted on by SKL-3 (P2)
+    model_invocable: bool = True               # M19: disable-model-invocation: true -> False
+    argument_hint: str = ""
+
+
+def frontmatter(block: str) -> dict:
+    """`key: value` lines, plus `  - item` lines that extend the key above them
+    into a list. The YAML people actually write in SKILL.md; nothing more.
+    Unknown keys are kept and ignored: a file copied from Claude Code loads."""
+    meta, last = {}, None
+    for line in block.splitlines():
+        if line.lstrip().startswith("- ") and last is not None:
+            prev = meta[last] if isinstance(meta[last], list) else ([meta[last]] if meta[last] else [])
+            meta[last] = prev + [line.lstrip()[2:].strip()]
+            continue
+        key, sep, value = line.partition(":")       # first colon only: the
+        if sep and not line.startswith((" ", "\t")):  # description contains more
+            last = key.strip()
+            meta[last] = value.strip()
+    return meta
+
+
+def tools_list(v) -> tuple[str, ...]:
+    if isinstance(v, list):
+        return tuple(str(t).strip() for t in v if str(t).strip())
+    return tuple(t.strip() for t in str(v or "").split(",") if t.strip())
 
 
 def folder_sha(root: Path) -> str:
@@ -68,12 +101,8 @@ def parse(root: Path) -> Skill:
     m = FRONTMATTER.match(text)
     if not m:
         raise SkillError(f"{root.name}: SKILL.md must start with a --- frontmatter block")
-    meta = {}
-    for line in m.group(1).splitlines():
-        key, sep, value = line.partition(":")       # first colon only: the
-        if sep:                                      # description contains more
-            meta[key.strip()] = value.strip()
-    name, desc = meta.get("name", ""), meta.get("description", "")
+    meta = frontmatter(m.group(1))
+    name, desc = str(meta.get("name", "")), str(meta.get("description", ""))
     if not NAME.fullmatch(name) or len(name) > MAX_NAME or name != root.name:
         raise SkillError(f"{root.name}: name must be [a-z0-9-], <= {MAX_NAME} chars, "
                          f"and equal the folder name (got {name!r})")
@@ -83,7 +112,10 @@ def parse(root: Path) -> Skill:
     if len(body.splitlines()) > MAX_BODY_LINES:
         raise SkillError(f"{name}: body is over {MAX_BODY_LINES} lines; move detail "
                          f"into reference files the body points to")
-    return Skill(name, desc, root.resolve(), body, folder_sha(root))
+    return Skill(name, desc, root.resolve(), body, folder_sha(root),
+                 allowed_tools=tools_list(meta.get("allowed-tools", "")),
+                 model_invocable=str(meta.get("disable-model-invocation", "")).lower() != "true",
+                 argument_hint=str(meta.get("argument-hint", "")))
 
 
 def discover(roots) -> list[Skill]:
@@ -97,6 +129,26 @@ def discover(roots) -> list[Skill]:
     return [found[k] for k in sorted(found)]          # sorted: a stable prefix
 
 
+def discover_sources(roots) -> tuple[list[Skill], list[dict]]:
+    """M19: [(source, dir), ...], most trusted first. Within a root a duplicate
+    is still M7's error (a person wrote two of the same thing); across roots
+    the first claim wins and the loser is reported (E7). A missing directory
+    is simply empty: ~/.hx/skills need not exist."""
+    from dataclasses import replace
+    found: dict[str, Skill] = {}
+    shadowed: list[dict] = []
+    for source, base in roots:
+        here = discover([base]) if Path(base).is_dir() else []
+        for s in here:
+            if s.name in found:
+                shadowed.append({"kind": "skill", "name": s.name, "source": source,
+                                 "sha": s.sha, "by": found[s.name].source})
+                continue
+            found[s.name] = replace(s, source=source)
+    return (sorted(found.values(), key=lambda s: (SOURCE_ORDER[s.source], s.name)),
+            shadowed)
+
+
 LISTING_HEAD = (
     "Skills: task-specific instructions, shown here only by name and "
     "description. Before your FIRST other tool call, load every skill whose "
@@ -105,6 +157,48 @@ LISTING_HEAD = (
 
 def listing(skills: list[Skill]) -> str:
     return LISTING_HEAD + "\n" + "\n".join(f"- {s.name}: {s.description}" for s in skills)
+
+
+MORE_HEAD = ("More skills, from your own skills directory and this repository. Load "
+             "them with the skill tool, exactly like the skills in the system prompt.")
+FORMS = ("full", "first_sentence", "names")
+
+
+def more_listing(entries: list[dict], budget_tokens: int, form: str | None = None
+                 ) -> tuple[str, str]:
+    """(text, form) for the opening message (E5): the user's and the project's
+    skills, from the recorded config entries. `form` is given by replay, from
+    the record; live, the first form that fits the budget is chosen."""
+    from core.compact import estimate
+    shown = [e for e in entries if e.get("source") in ("user", "project") and not e.get("hidden")]
+    if not shown:
+        return "", "none"
+
+    def render(f: str) -> str:
+        def desc(e):
+            d = e.get("description") or ""
+            return {"full": d, "names": "",
+                    "first_sentence": (d.split(". ")[0].rstrip(".") + ".") if d else ""}[f]
+        lines = [f"- {e['name']} ({e['source']})" + (f": {desc(e)}" if desc(e) else "")
+                 for e in shown]
+        return "<skills>\n" + MORE_HEAD + "\n" + "\n".join(lines) + "\n</skills>"
+
+    for f in ([form] if form else FORMS):
+        text = render(f)
+        if form or estimate(text) <= budget_tokens or f == "names":
+            return text, f
+    return render("names"), "names"
+
+
+def entry(s: Skill) -> dict:
+    """What session_start records for one skill. Operator skills keep M7's
+    {name, sha}, so every old trace rebuilds as before; the user's and the
+    project's carry their source and description, so replay rebuilds the
+    opening listing after the repository has changed or gone (E8)."""
+    if s.source == "operator":
+        return {"name": s.name, "sha": s.sha}
+    return {"name": s.name, "sha": s.sha, "source": s.source, "description": s.description,
+            **({"hidden": True} if not s.model_invocable else {})}
 
 
 SKILL_TOOL = ToolSpec(
@@ -125,9 +219,11 @@ SKILL_TOOL = ToolSpec(
 class SkillRunner:
     """Serves Levels 2-4. Every other call passes to the runner below."""
 
-    def __init__(self, inner, skills: list[Skill], sandbox: Sandbox, trace):
+    def __init__(self, inner, skills: list[Skill], sandbox: Sandbox, trace,
+                 gone: dict | None = None):
         self.inner, self.sandbox, self.trace = inner, sandbox, trace
         self.by_name = {s.name: s for s in skills}
+        self.gone = dict(gone or {})         # M19 (resume): name -> why it is not served
 
     async def __call__(self, call, cwd):
         if call.name != "skill":
@@ -135,10 +231,18 @@ class SkillRunner:
         args = call.args or {}
         s = self.by_name.get(str(args.get("name", "")))
         if s is None:
+            why = self.gone.get(str(args.get("name", "")))
+            if why:
+                return ToolResult(output=f"Error: the skill {args.get('name')!r} is not "
+                                         f"available: {why}.", ok=False, error_kind="not_found")
             return ToolResult(output=f"Error: no skill named {args.get('name')!r}. "
-                                     f"Skills: {', '.join(self.by_name) or 'none'}.",
+                                     f"Skills: {', '.join(n for n, x in self.by_name.items() if x.model_invocable) or 'none'}.",
                               ok=False, error_kind="not_found")
         rel = args.get("file")
+        if not rel and not s.model_invocable:                          # M19
+            return ToolResult(output=f"Error: the skill {s.name!r} is invoked by the person, "
+                                     f"as /{s.name}; it is not loaded with the skill tool.",
+                              ok=False, error_kind="denied")
         if not rel:                                                    # Level 2
             return self._text(s, 2, None, s.body)
         # Resolve FIRST, then contain: `../../.env` and a symlink that points
@@ -164,8 +268,13 @@ class SkillRunner:
         if interp is None:
             return ToolResult(output=f"Error: {rel!r} is not a script this harness "
                                      f"runs (.py or .sh).", ok=False, error_kind="denied")
-        where = (f"{MOUNT}/{path.relative_to(s.root.parent).as_posix()}"
-                 if self.sandbox.backend == "docker" else str(path))
+        if self.sandbox.backend != "docker":
+            where = str(path)
+        elif s.source == "project":          # M19: inside the workspace already
+            where = path.relative_to(Path(self.sandbox.workspace).resolve()).as_posix()
+        else:
+            where = (f"{USER_MOUNT if s.source == 'user' else MOUNT}/"
+                     f"{path.relative_to(s.root.parent).as_posix()}")
         # The model passes NO arguments: a script is operator code with a
         # hook's trust, and free text on its command line would make every
         # skill script a bash tool that skips the policy gate.
@@ -186,18 +295,27 @@ SYSTEM_NOTE = "You also have the skill tool."
 
 def extension(skills: list[Skill], *, workspace: Path | None = None, trace=None,
               backend: str = "host", skills_root: Path | None = None,
-              protect: tuple[str, ...] = ()) -> Extension:
+              protect: tuple[str, ...] = (), shadowed: list | None = None,
+              entries: list | None = None, gone: dict | None = None) -> Extension:
     """The skills extension for one session. `workspace` and `trace` are only
-    needed to RUN it; replay rebuilds the prefix without them (wrap=None)."""
+    needed to RUN it; replay rebuilds the prefix without them (wrap=None).
+    M19: only the operator's skills are listed in the system prompt (E5);
+    `entries` lets replay record exactly what it was given."""
     wrap = None
     if workspace is not None:
-        roots = sorted({s.root.parent for s in skills})
-        mounts = tuple((r, MOUNT) for r in roots[:1])     # one operator root
+        ws = Path(workspace).resolve()
+        outside = [s for s in skills if not s.root.is_relative_to(ws)]
+        roots = sorted({s.root.parent for s in outside})
+        mounts = tuple((s.root.parent, USER_MOUNT if s.source == "user" else MOUNT)
+                       for s in {x.source: x for x in outside}.values())   # one per root
         box = Sandbox(workspace, backend=backend, read_extra=tuple(roots),
                       ro_mounts=mounts, protect=protect)   # M9: a script runs the tests
-        wrap = lambda inner: SkillRunner(inner, skills, box, trace)   # noqa: E731
+        wrap = lambda inner: SkillRunner(inner, skills, box, trace, gone)   # noqa: E731
+    operator = [s for s in skills if s.source == "operator"]
+    cfg = {"skills": entries if entries is not None else [entry(s) for s in skills]}
+    if shadowed:
+        cfg["shadowed"] = [{k: v for k, v in x.items() if k != "sha"} for x in shadowed]
     return Extension(
         name="skills", specs=(SKILL_TOOL,),
-        system=listing(skills) + "\n" + SYSTEM_NOTE,
-        wrap=wrap,
-        config={"skills": [{"name": s.name, "sha": s.sha} for s in skills]})
+        system=listing(operator) + "\n" + SYSTEM_NOTE,
+        wrap=wrap, config=cfg)

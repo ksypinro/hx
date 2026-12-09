@@ -27,8 +27,8 @@ from .schema import check
 
 SCHEMA = json.loads((Path(__file__).parent / "schemas" / "settings.1.json").read_text())
 KNOWN = {"$schema", "permissions", "sandbox", "model", "provider", "maxToolRounds",
-         "contextBudget", "cleanupPeriodDays"}
-LATER = {"hooks": "M19", "autoCompact": "M16", "env": "M22",
+         "contextBudget", "cleanupPeriodDays", "hooks", "agentsMd"}      # M19: hooks, agentsMd
+LATER = {"autoCompact": "M16", "env": "M22",
          "attribution": "a later milestone", "statusLine": "a later milestone"}
 PROJECT_MODES = {"default", "plan", "dontAsk"}
 ENV_KEYS = {"HX_MODEL": "model", "HX_PROVIDER": "provider", "HX_MAX_ROUNDS": "maxToolRounds",
@@ -68,6 +68,41 @@ class Effective:
     ignored: list = field(default_factory=list)       # [{path, key, why}]   -- recorded
     warnings: list = field(default_factory=list)
     trust: str = "none"
+    # M19 (HK-3): hook groups from every layer that was READ, pooled in the
+    # order they run -- (source, event, index, group). Not a scalar: all run.
+    hooks: list = field(default_factory=list)
+    agents_md: bool = True                            # M19 (CTX-3): AGENTS.md as a fallback
+
+
+# M19: whose hooks a layer's hooks are. --settings and flags are the person's own.
+SOURCE_OF = {"user": "user", "local": "local", "project": "project",
+             "argv": "user", "env": "user"}
+HOOK_ORDER = {"user": 0, "argv": 0, "env": 0, "local": 1, "project": 2}
+
+
+def hooks_of(L: Layer, e: "Effective") -> list[tuple]:
+    """(source, event, index, group) for each hook group in one layer. An event
+    hx does not wire, or a handler type it does not run, is skipped with a
+    warning, never fatal: a block copied from Claude Code may name any of its
+    events, and hx wires ten (PR-9: compatible where it is cheap)."""
+    from ext.hooks import EVENTS
+    from .output import tilde
+    where = tilde(L.path) if L.path else L.scope
+    out = []
+    for event, groups in (L.data.get("hooks") or {}).items():
+        if event not in EVENTS:
+            e.warnings.append(f"{where}: hook event {event} is not one hx runs; skipped")
+            continue
+        for i, g in enumerate(groups):
+            hs = g.get("hooks") or []
+            other = sorted({str(h.get("type")) for h in hs} - {"command"})
+            if other:
+                e.warnings.append(f"{where}: {event}: only type=command hooks run in hx; "
+                                  f"{other} skipped")
+            g = {**g, "hooks": [h for h in hs if h.get("type") == "command" and h.get("command")]}
+            if g["hooks"]:
+                out.append((SOURCE_OF.get(L.scope, L.scope), event, i, g))
+    return out
 
 
 def _no_duplicates(pairs):
@@ -237,6 +272,13 @@ def resolve(layers: list[Layer], workspace: Path) -> Effective:
                 e.warnings.append(f"{tilde(L.path) or L.scope}: unknown key {k!r}; ignored")
         if L.path:
             e.layers.append({"scope": L.scope, "path": tilde(L.path), "sha": L.sha})
+    # M19 (HK-3): hooks run user first, project last; layers arrived highest
+    # first. A stable sort keeps argv before env within the person's own.
+    e.hooks = [h for L in sorted(layers, key=lambda L: HOOK_ORDER.get(L.scope, 0))
+               for h in hooks_of(L, e)]
+    for L in layers:                                 # a security-ish switch: off anywhere is off
+        if L.data.get("agentsMd") is False:
+            e.agents_md = False
     from .permissions import mode_name
     e.mode = mode_name(e.mode)
     if e.mode == "bypass" and e.disable_bypass:

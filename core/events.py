@@ -108,6 +108,13 @@ KINDS: dict[str, Kind] = {
     # model reads is the tool result (walkthrough sections 09, 13).
     "plan_decided": Kind(True, ("outcome", "answered", "chars"), "M18"),
     "question_answered": Kind(True, ("choice", "chars", "answered"), "M18"),
+    # M19: memory below the workspace, delivered with a tool result (CTX-2);
+    # a resumed session's project skill that changed since it was recorded;
+    # a hook's systemMessage and a blocked prompt, shown to the person only.
+    "memory_loaded": Kind(True, ("turn", "call_id", "path", "sha"), "M19"),
+    "extension_changed": Kind(True, ("kind", "name"), "M19"),
+    "hook_message": Kind(False, ("hook", "text"), "M19"),
+    "prompt_blocked": Kind(False, ("hook", "reason"), "M19"),
 }
 
 

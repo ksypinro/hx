@@ -114,7 +114,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "1.1.0"
+        v = "1.2.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -322,7 +322,7 @@ async def run_text(s, text: str, out, results: list) -> str | None:
     "/" and names one, else a message. Returns a stop reason, or None."""
     from .commands import UnknownCommand, dispatch, parse
     try:
-        found = parse(text)
+        found = parse(text, s.commands)
     except UnknownCommand as exc:
         print(f"hx: unknown command {exc} (/help lists them)", file=sys.stderr)
         return "bad_input"
@@ -384,7 +384,7 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None, out=None) -> None:
                                      "line": f"no question {msg.get('id')!r} is waiting"})
                     return
             elif kind == "user" and isinstance(msg.get("text"), str):
-                if out is not None and s.busy and is_instrument(msg["text"]):
+                if out is not None and s.busy and is_instrument(msg["text"], s.commands):
                     # M16 (CMD-5, K2): an instrument answers at once, mid-exchange.
                     from .commands import dispatch
                     asyncio.ensure_future(_answer(s, msg["text"], out))
@@ -412,10 +412,10 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None, out=None) -> None:
             transport.close()
 
 
-def is_instrument(text: str) -> bool:
+def is_instrument(text: str, custom: dict | None = None) -> bool:
     from .commands import UnknownCommand, parse
     try:
-        found = parse(text)
+        found = parse(text, custom)
     except UnknownCommand:
         return False
     return found is not None and found[0].kind == "instrument"
@@ -451,6 +451,10 @@ async def send_all(s, text: str, out=None) -> list:
     while True:
         r = await s.send(text)
         results.append(r)
+        if r.stop_reason == "prompt_blocked":           # M19: the reason is the person's
+            why = (getattr(s, "last_blocked", None) or {}).get("reason")
+            print(f"hx: not sent: a UserPromptSubmit hook blocked this message"
+                  + (f": {why}" if why else ""), file=sys.stderr)
         if out is not None:
             out.exchange(r.reply)
         left = s.take_queued() if r.stop_reason != "interrupted" else []
