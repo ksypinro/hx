@@ -550,9 +550,11 @@ real `hx -p` processes or the recorded corpus. Measured on macOS. Tutorial:
       `HX.md`; memory below the workspace delivered once, shallowest first,
       outside the data wrapper, cut over the cap, never in the prefix; again
       after a compaction; not again on resume
-- [x] **Replay never reads the repository** (E8): every new trace replays
-      with the repository's files deleted; every recorded `hooks_sha` and
-      every fixture is unchanged
+- [x] **Replay never reads the repository** (E8): every new test's traces
+      replay; a session replays after its nested `HX.md` or the user's
+      skills are deleted (the second found that M7's skill check read
+      today's files; it now checks hx's own skills only); every recorded
+      `hooks_sha` and every committed fixture is unchanged
 - [x] **The attack, measured** (E9, section 12): the injection suite has a
       sixth surface (11 payloads) and `--trust untrusted,trusted,as-user`,
       compared by name. Obedient model: M9's 25 give exactly the five
