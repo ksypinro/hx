@@ -12,8 +12,11 @@ def rebuild(d: dict, live: dict | None = None):
     """Without `live`: no runner -- replay needs the prefix, never the
     behaviour. With `live` (M12, resume): the runner too, bound to the resumed
     session's workspace, trace, model, sandbox backend and hooks."""
-    from ext import skills, subagent
+    from ext import planning, skills, subagent
     live = live or {}
+    if d["name"] == "planning":
+        # M18: the tools it was opened with, today's words (section 16).
+        return planning.extension(tuple(d.get("tools") or ()), live=bool(live))
     if d["name"] == "skills":
         have = {s.name: s for s in skills.discover([skills.OPERATOR_DIR])}
         chosen = [have[x["name"]] for x in d.get("skills", []) if x["name"] in have]

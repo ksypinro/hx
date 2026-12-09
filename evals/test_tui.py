@@ -46,9 +46,10 @@ class Harness:
     """A Tui with a scripted Session behind it, driven by keystrokes."""
 
     def __init__(self, script, files=None, mode="acceptEdits", stream=False, learn=False,
-                 checkpoints=False):
+                 checkpoints=False, planning=False):
         self.script, self.files, self.mode = script, files or {}, mode
         self.stream, self.learn, self.checkpoints = stream, learn, checkpoints
+        self.planning = planning                        # M18: the three tools and ui.ask
 
     async def __aenter__(self):
         from core.model import build
@@ -74,9 +75,13 @@ class Harness:
         self.trace = Trace(root=str(self.td / "traces"), model=model.name)
         perms = Permissions(Effective(mode=self.mode, mode_from="argv"),
                             learn=LocalFile(self.ws) if self.learn else None)
+        extra = {}
+        if self.planning:
+            from ext import planning
+            extra = {"extensions": (planning.extension(live=True),), "ask": self.ui.ask}
         self.s = await Session.open(self.ws, model, self.trace, env=None, project_memory="",
                                     permissions=perms, approve=self.ui.approve_tool,
-                                    stream=self.stream, checkpoints=self.checkpoints)
+                                    stream=self.stream, checkpoints=self.checkpoints, **extra)
         self.ui.s = self.s
         self.task = asyncio.ensure_future(self.ui.run())
         await asyncio.sleep(0.15)
@@ -492,6 +497,110 @@ def test_the_footer_folds_a_rewind():
     f.event({"type": "model_response", "input_tokens": 5000, "output_tokens": 100})
     f.event({"type": "rewind", "context_tokens": 1200})
     assert f.ctx == 1200 and "ctx 12%" in f.text()
+
+
+# ---------- M18: the plan, the question, the task list (walkthrough section 17) ----------
+
+PLAN = "1. In calc.py, set x to 2.\n2. Run the tests."
+PLANNED = [{"calls": [{"name": "read_file", "args": {"path": "calc.py"}}]},
+           {"calls": [{"name": "exit_plan", "args": {"plan": PLAN}}]},
+           {"calls": [{"name": "edit_file", "args": {"path": "calc.py", "old_text": "x = 1",
+                                                      "new_text": "x = 2"}}]},
+           {"text": "done"}]
+
+
+def test_the_plan_is_in_the_scrollback_before_the_dialog_and_1_approves():
+    from core.tui.footer import from_trace
+
+    async def go():
+        async with Harness(PLANNED, {"calc.py": "x = 1\n"}, mode="plan", planning=True) as h:
+            h.type("set x\r")
+            a = await h.dialog()
+            h.ui.screen.flush_now()
+            shown = list(h.ui.screen.printed)
+            assert a.kind == "plan" and a.options[0] == "Yes, and accept edits", a
+            h.type("1")
+            await h.idle()
+            await asyncio.sleep(0.1)
+            return shown, h.ui.footer.parts(), h.trace.path, (h.ws / "calc.py").read_text()
+    shown, footer, path, text = run(go())
+    i = shown.index("plan")
+    assert shown[i + 1:i + 3] == ["  1. In calc.py, set x to 2.", "  2. Run the tests."], shown
+    assert any("told the agent: plan mode is on" in x for x in shown), shown
+    rec = read(path)
+    (d,) = rec.of("plan_decided")
+    assert (d["outcome"], d["mode"], d["answered"]) == ("approved", "acceptEdits", "person")
+    assert text == "x = 2\n"
+    assert footer[0] == "acceptEdits" and footer == from_trace(rec.events).parts(), footer
+
+
+def test_option_3_feedback_and_esc_keep_planning():
+    async def go(keys):
+        script = [PLANNED[1], {"text": "revising"}]
+        async with Harness(script, mode="plan", planning=True) as h:
+            h.type("plan it\r")
+            await h.dialog()
+            h.type(keys)
+            await h.idle()
+            return read(h.trace.path), h.s.permissions.mode
+    rec, mode = run(go("3handle negatives too\r"))
+    end = rec.of("tool_call_end")[0]
+    assert end["error_kind"] == "plan_rejected" and "handle negatives too" in end["output"]
+    assert rec.of("plan_decided")[0]["feedback_chars"] == len("handle negatives too")
+    assert mode == "plan"
+    rec, mode = run(go(ESC))
+    assert rec.of("tool_call_end")[0]["error_kind"] == "plan_rejected" and mode == "plan"
+    assert "(none given)" in rec.of("tool_call_end")[0]["output"]
+
+
+def test_the_question_dialog():
+    ask = {"name": "ask_user", "args": {"question": "Half-even or half-up?",
+                                        "options": ["Half-even", "Half-up"]}}
+
+    async def go(keys):
+        async with Harness([{"calls": [ask]}, {"text": "ok"}], planning=True) as h:
+            h.type("total it\r")
+            a = await h.dialog()
+            assert a.kind == "question" and a.title == "Half-even or half-up?", a
+            assert a.options == ["Half-even", "Half-up", "Type your own answer"], a.options
+            h.type(keys)
+            await h.idle()
+            return read(h.trace.path).of("tool_call_end")[0]
+    assert run(go("2"))["output"] == "The user chose: Half-up"
+    own = run(go("3like the bank\r"))
+    assert own["output"] == "The user answered in their own words: like the bank", own
+    assert run(go(ESC))["error_kind"] == "dismissed"
+
+
+def test_ctrl_t_shows_the_list_and_the_footer_counts_it():
+    todo = {"name": "todo", "args": {"items": [{"content": "fix total", "status": "completed"},
+                                               {"content": "add tests", "status": "in_progress"}]}}
+
+    async def go():
+        async with Harness([{"calls": [todo]}, {"text": "ok"}], planning=True) as h:
+            h.type("go\r")
+            await h.idle()
+            await asyncio.sleep(0.1)
+            assert not h.ui.show_tasks
+            h.type("\x14")                                # Ctrl+T
+            await h.until(lambda: h.ui.show_tasks)
+            shown = "".join(t for _, t in h.ui._tasks_text())
+            h.type("\x14")
+            await h.until(lambda: not h.ui.show_tasks)
+            return shown, h.ui.footer.text(120)
+    shown, footer = run(go())
+    assert "[x] fix total" in shown and "[>] add tests" in shown, shown
+    assert "tasks 1/2" in footer, footer
+
+
+def test_shift_tab_into_plan_says_what_it_means():
+    async def go():
+        async with Harness([{"text": "ok"}], mode="acceptEdits") as h:
+            h.type(SHIFT_TAB)
+            await h.until(lambda: h.s.permissions.mode == "plan")
+            return h.ui.note
+    from core.commands import PLAN_ON_TEXT
+    assert run(go()) == PLAN_ON_TEXT
 
 
 if __name__ == "__main__":

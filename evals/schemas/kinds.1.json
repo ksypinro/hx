@@ -218,5 +218,15 @@
   "session",
   "parent_sha256",
   "events_sha256"
+ ],
+ "plan_decided": [
+  "outcome",
+  "answered",
+  "chars"
+ ],
+ "question_answered": [
+  "choice",
+  "chars",
+  "answered"
  ]
 }

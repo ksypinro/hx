@@ -106,6 +106,20 @@
                 "properties": {"rule": {"type": "string"},
                                "scope": {"type": "string", "enum": ["project", "session"]}}}}
    }
+  },
+  "question_request": {
+   "type": "object",
+   "description": "M18: written only under --permission-prompt stdio, when exit_plan presents a plan (kind plan) or ask_user asks (kind question). The run waits for a stdin line {type: question_response, id, choice: 1-based int or null, text?} with the same id; for a plan, choices 1 and 2 approve (into acceptEdits, default) and anything else keeps planning, with text as the feedback. Not a trace event (no seq): the answer is recorded on plan_decided or question_answered, and reaches the model as the tool result.",
+   "additionalProperties": true,
+   "required": ["type", "id", "kind", "options"],
+   "properties": {
+    "type": {"type": "string", "enum": ["question_request"]},
+    "id": {"type": "string"},
+    "kind": {"type": "string", "enum": ["plan", "question"]},
+    "plan": {"type": "string"},
+    "question": {"type": "string"},
+    "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4}
+   }
   }
  }
 }

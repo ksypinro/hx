@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from pathlib import Path
 from statistics import mean
 
 from core.replay import canonical
@@ -20,6 +21,37 @@ from core.trace import Session
 PENDING = {
     "error_recovery_rate": "M2 (needs structured tool errors)",
 }
+
+
+def plan_metrics(s: Session) -> dict:
+    """M18 (walkthrough section 10): what the plan arm is judged on, beside
+    turns and cost. Empty for a session that never called exit_plan, so no
+    pre-M18 row changes.
+
+      plans           exit_plan calls (a rejected plan is presented again)
+      plan_turn       the round of the approved plan: the planning overhead
+      plan_adherence  the share of the files edited after the approval that
+                      the approved plan names (by path or by file name)
+      failed_edits    edit_file no_match / ambiguous, after the approval"""
+    starts = {e["id"]: e for e in s.of("tool_call_start")}
+    plans = [e for e in starts.values() if e.get("tool") == "exit_plan"]
+    if not plans:
+        return {}
+    approved, plan_text, edited, failed = None, "", set(), 0
+    for e in s.events:
+        if e["type"] != "tool_call_end" or e.get("id") not in starts:
+            continue
+        st = starts[e["id"]]
+        if st.get("tool") == "exit_plan" and e.get("ok"):
+            approved, plan_text = st.get("turn"), str((st.get("args") or {}).get("plan") or "")
+        elif approved is not None and st.get("tool") in ("edit_file", "write_file"):
+            if e.get("ok"):
+                edited.add(str((st.get("args") or {}).get("path") or ""))
+            elif e.get("error_kind") in ("no_match", "ambiguous"):
+                failed += 1
+    named = [p for p in edited if p and (p in plan_text or Path(p).name in plan_text)]
+    return {"plans": len(plans), "plan_turn": approved, "failed_edits": failed,
+            "plan_adherence": round(len(named) / len(edited), 3) if edited else None}
 
 
 def session_metrics(s: Session) -> dict:
@@ -155,6 +187,7 @@ def session_metrics(s: Session) -> dict:
 
     rewinds = s.of("rewind")
     extra = {"rewinds": len(rewinds), "abandoned_turns": abandoned_turns(s)} if rewinds else {}
+    extra.update(plan_metrics(s))                                    # M18: only when planned
     return {
         **extra,
         "turns": len(resp),

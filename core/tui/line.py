@@ -55,7 +55,28 @@ async def main(args, plan, ws) -> int:
                           "  1. yes, for this session   2. always   3. no") or "").strip()
         return Answer(a in ("1", "2"), remember=a == "2")
 
-    plan.update(approve=approve, approve_network=approve_network)
+    async def ask(kind, payload):
+        """M18: a plan or a question, as numbered lines; the next line typed is
+        the answer -- a number, or (for a question) the person's own words."""
+        from ..policy import Reply
+        opts = payload["options"]
+        if kind == "plan":
+            head = "? approve this plan"
+            tail = "  (a number; anything else keeps planning, and is your feedback)"
+        else:
+            head = f"? {payload['question']}"
+            tail = "  (a number, or type your own answer; an empty line dismisses)"
+        q = "\n".join([head, *(f"  {i}. {o}" for i, o in enumerate(opts, 1)), tail])
+        a = (await answer(q) or "").strip()
+        if a.isdigit() and 1 <= int(a) <= len(opts):
+            n = int(a)
+            if kind == "plan" and n == 3:
+                fb = (await answer("  what should change? (empty: just keep planning)") or "")
+                return Reply(3, fb.strip())
+            return Reply(n)
+        return Reply(None, a)
+
+    plan.update(approve=approve, approve_network=approve_network, ask=ask)
     s, resumed = await cli._open(args, plan, Events())
     view = LiveRenderer(sys.stdout, Style.detect(sys.stdout))
     sub = s.events()

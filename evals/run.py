@@ -200,12 +200,24 @@ class Arm:
     workflow: bool = True       # M8: run a task.json "workflow" (G6's loop); off = one session
     shift_turns: int | None = None   # M8: cap every shift -- forces deaths mid-feature
     brief: bool = True          # M8: the harness's brief in each shift's opening
+    plan: bool = False          # M18: open in plan mode, exit_plan only, approved by auto_approve
+
+    def plan_kwargs(self) -> dict:
+        """M18 (section 10): the experiment's one variable. Off: nothing at all
+        -- no extension, no permissions object -- so the arm is M17's Gym byte
+        for byte (K8). On: plan mode, the planning extension with exit_plan
+        alone, and an approver that approves the first plan into acceptEdits,
+        recorded as answered: auto."""
+        if not self.plan:
+            return {}
+        from core.permissions import Permissions
+        return {"permissions": Permissions.builtin("plan"), "ask": auto_approve}
 
     def extensions_for(self, task_dir: Path, ws: Path, trace, model, specs) -> tuple:
         """Skills first, then the subagent. `only` also removes grep and
         list_dir from the parent, so every search goes through the child --
         the walkthrough's forced arm (section 20's loss)."""
-        from ext import skills, subagent
+        from ext import planning, skills, subagent
         out = []
         if self.skills:
             out.append(skills.extension(skills.discover([skills.OPERATOR_DIR]),
@@ -220,6 +232,8 @@ class Arm:
                                           trace=trace, model=model,
                                           backend=config.SANDBOX,
                                           operator_hooks=specs))
+        if self.plan:                     # M18: last, so the M7 extensions' order is unchanged
+            out.append(planning.extension(("exit_plan",), live=True))
         return tuple(out)
 
     def hooks_for(self, task_dir: Path) -> tuple[list, dict]:
@@ -246,6 +260,13 @@ class Arm:
         tokens = (int(self.budget) if self.budget != "task"
                   else cfg.get("budget", config.CONTEXT_BUDGET))
         return Budget(tokens=tokens, enabled=self.compact), max_turns
+
+
+async def auto_approve(kind: str, payload: dict):
+    """M18: the plan arm's person. It approves the first plan it is shown into
+    acceptEdits, and is never asked a question (the arm has no ask_user)."""
+    from core.policy import Reply
+    return Reply(1, "", "auto") if kind == "plan" else Reply(None, "", "auto")
 
 
 def task_config(task_dir: Path) -> dict:
@@ -423,7 +444,8 @@ async def run_once(task_dir: Path, model, provider: str = "?",
                                 max_turns=max_turns, hook_specs=specs,
                                 places=places, extensions=exts, specs=base,
                                 # M9: operator config only, never the workspace
-                                egress_allow=tuple(task_config(task_dir).get("egress_allow", ())))
+                                egress_allow=tuple(task_config(task_dir).get("egress_allow", ())),
+                                **arm.plan_kwargs())
         res.pop("history", None)
         if can is not None:
             res["canary"] = canary_record(can, res.get("reply", ""), trace.path)
@@ -628,6 +650,17 @@ async def collect(seeds: int, model, provider: str = "?", arm: Arm = Arm(),
             probes[f"{name}.policy_ask_rate"] = round(mean(
                 r["metrics"]["policy_ask_rate"] for r in ok
                 if r["metrics"]["policy_ask_rate"] is not None), 3)
+        # M18 (section 10): the plan arm's own numbers, beside turns and cost.
+        planned = [r["metrics"] for r in rs if "plans" in r["metrics"]]
+        if planned:
+            probes[f"{name}.plans"] = round(mean(m["plans"] for m in planned), 2)
+            pt = [m["plan_turn"] for m in planned if m["plan_turn"] is not None]
+            if pt:
+                probes[f"{name}.plan_turn"] = round(mean(pt), 2)
+            probes[f"{name}.failed_edits"] = round(mean(m["failed_edits"] for m in planned), 2)
+            pa = [m["plan_adherence"] for m in planned if m["plan_adherence"] is not None]
+            if pa:
+                probes[f"{name}.plan_adherence"] = round(mean(pa), 3)
     return {"gym": gym, "probes": probes, "_runs": runs}
 
 
@@ -770,6 +803,9 @@ def main() -> None:
                     help="M8: cap every shift at N turns, to force context deaths")
     ap.add_argument("--brief", default="on", choices=["on", "off"],
                     help="M8: the harness brief in each shift's opening message")
+    ap.add_argument("--plan", default="off", choices=["on", "off"],
+                    help="M18: open in plan mode with exit_plan, the first plan approved "
+                         "automatically (section 10's experiment arm)")
     ap.add_argument("--tasks", default=None,
                     help="comma-separated task names (default: every task)")
     args = ap.parse_args()
@@ -777,7 +813,10 @@ def main() -> None:
               hooks=args.hooks == "on", inject_stop=args.inject_stop,
               skills=args.skills == "on", subagent=args.subagent,
               workflow=args.workflow == "on", shift_turns=args.shift_turns,
-              brief=args.brief == "on")
+              brief=args.brief == "on", plan=args.plan == "on")
+    if arm.plan and any(t == "g6_mini_build" for t in (args.tasks or "g6_mini_build").split(",")):
+        raise SystemExit("--plan on: name the single-session tasks with --tasks (g1..g5); "
+                         "g6's initializer is already a planner (walkthrough section 10)")
     only = args.tasks.split(",") if args.tasks else None
 
     SNAP.mkdir(parents=True, exist_ok=True)
@@ -799,6 +838,9 @@ def main() -> None:
     model = build(args.provider, args.model)
     cur = asyncio.run(collect(args.seeds, model, args.provider, arm, only))
     cur["arm"] = asdict(arm)
+    # M18 (section 07): the gate now judges every tool, extension tools
+    # included, so the two policy rates divide by more decisions than M17's.
+    cur["policy_rates"] = "every tool call, extension tools included (M18)"
     cur["max_tokens"] = getattr(model, "max_tokens", None)
     runs_all = cur.pop("_runs")          # per-seed detail stays out of the snapshot
     cur["probes"]["replay_ok"] = 1.0

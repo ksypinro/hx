@@ -14,7 +14,7 @@ from .style import Style, clip
 SHOWN = 3
 KEY_ARG = {"read_file": "path", "write_file": "path", "edit_file": "path",
            "list_dir": "path", "grep": "pattern", "bash": "cmd", "skill": "name",
-           "search": "question"}
+           "search": "question", "exit_plan": "plan", "ask_user": "question"}
 
 
 def brief(tool: str, args) -> str:

@@ -19,6 +19,11 @@ class Footer:
         self.mode, self.budget = mode, budget
         self.ctx, self.cost, self.unpriced = 0, 0.0, 0
         self.queued = self.tasks = 0
+        # M18 (TUI-8): the task list, folded from todo calls -- the args at
+        # tool_call_start, kept when its tool_call_end is ok -- and from a
+        # rewind, which carries the list it restored.
+        self.todo: list[dict] | None = None
+        self._todo_args: dict = {}
 
     def event(self, ev: dict) -> None:
         t = ev.get("type")
@@ -41,6 +46,15 @@ class Footer:
         elif t == "rewind":
             # M17: the conversation is shorter; the event carries its new size.
             self.ctx = ev.get("context_tokens") or 0
+            if "tasks" in ev:                    # M18: the list as the rewind left it
+                self.todo = list(ev["tasks"]) or None
+        elif t == "tool_call_start" and ev.get("tool") == "todo":
+            self._todo_args[ev.get("id")] = (ev.get("args") or {}).get("items")
+        elif t == "tool_call_end" and ev.get("id") in self._todo_args:
+            items = self._todo_args.pop(ev.get("id"))
+            if ev.get("ok") and isinstance(items, list):
+                self.todo = [{"content": str(i.get("content")), "status": i.get("status")}
+                             for i in items if isinstance(i, dict)]
         elif t == "compaction":
             self.ctx = ev.get("after_tokens") or self.ctx
             sc = ev.get("summary_cost_usd")
@@ -58,6 +72,9 @@ class Footer:
         if self.budget:
             p.append(f"ctx {100 * self.ctx // self.budget}%")
         p.append(f"${self.cost:.4f}" + ("+" if self.unpriced else ""))
+        if self.todo:
+            done = sum(i["status"] == "completed" for i in self.todo)
+            p.append(f"tasks {done}/{len(self.todo)}")
         if self.queued:
             p.append(f"⏵ {self.queued} queued")
         if self.tasks:
