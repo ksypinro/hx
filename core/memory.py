@@ -22,6 +22,11 @@ repository root down to the workspace; then HX.local.md, this checkout's own
 notes. The Gym keeps M4's discovery exactly (K8). load_memory() also returns
 which files contributed (the banner, /memory) and the "## Compact
 instructions" section the summariser is given (section 13).
+
+M19 (CTX-2, CTX-3): a directory's memory is its HX.md or, when it has none,
+its AGENTS.md. Files BELOW the workspace load on demand (Nested): the first
+time the agent's file tool works in that subtree, appended to that result --
+in the tail, never the prefix. CLI profile only; the Gym is unchanged (K8).
 """
 from __future__ import annotations
 
@@ -35,6 +40,8 @@ MAX_DEPTH = 5
 MAX_CHARS_PER_FILE = 4000      # memory is pointers and conventions, not content
 FILENAME = "HX.md"
 LOCAL = "HX.local.md"
+AGENTS = "AGENTS.md"
+FILE_TOOLS = ("read_file", "edit_file", "write_file", "list_dir", "grep")
 
 
 class MemoryError_(Exception):
@@ -70,16 +77,27 @@ def repo_root(ws: Path) -> Path | None:
     return None
 
 
-def hierarchy(workspace: Path, *, user: bool = True) -> list[Path]:
+def memory_file(d: Path, agents_md: bool = True) -> Path | None:
+    """CTX-3: a directory's memory is its HX.md, or, when it has none, its
+    AGENTS.md -- the file other agents read. One per directory, never both."""
+    if (d / FILENAME).is_file():
+        return d / FILENAME
+    if agents_md and (d / AGENTS).is_file():
+        return d / AGENTS
+    return None
+
+
+def hierarchy(workspace: Path, *, user: bool = True, agents_md: bool = False) -> list[Path]:
     """M16 (CTX-1): ~/.hx/HX.md, every HX.md from the repository root down to the
-    workspace, then HX.local.md. Least specific first."""
+    workspace, then HX.local.md. Least specific first. M19 (CTX-3): with
+    agents_md, a directory without HX.md contributes its AGENTS.md."""
     from .store import hx_home
     ws = Path(workspace).resolve()
     paths = [hx_home() / FILENAME] if user else []
     root = repo_root(ws) or ws
     chain = [ws, *ws.parents]
     top = chain.index(root) if root in chain else 0
-    paths += [d / FILENAME for d in reversed(chain[: top + 1])]
+    paths += [(memory_file(d, agents_md) or d / FILENAME) for d in reversed(chain[: top + 1])]
     paths.append(ws / LOCAL)
     return paths
 
@@ -141,3 +159,81 @@ def load(paths: list[Path]) -> str:
         return "\n".join(out).strip()
 
     return "\n\n".join(t for t in (expand(p, 0, ()) for p in paths if p.exists()) if t)
+
+
+# ---------- M19: memory below the workspace, on demand (CTX-2) -----------------------
+
+def delivery(f: Path, ws: Path, why: str) -> dict:
+    """{path, chars, sha, text, why[, cut]}: M4's load() -- @imports, the depth
+    limit, cycle detection -- except that a file over the cap is CUT here and
+    says so. Halfway through a session the person cannot fix it first, and a
+    long file in a subdirectory must not stop the session."""
+    rel = f.relative_to(ws).as_posix()
+    raw = f.read_text(encoding="utf-8", errors="replace")
+    cut = None
+    try:
+        text = load([f])
+    except MemoryTooLarge:
+        text, cut = raw[:MAX_CHARS_PER_FILE], len(raw)
+        text += f"\n[hx: {rel} is {len(raw)} chars; cut at {MAX_CHARS_PER_FILE}]"
+    except MemoryError_ as exc:
+        text, cut = raw[:MAX_CHARS_PER_FILE], len(raw)
+        text += f"\n[hx: {rel}: imports not loaded ({type(exc).__name__})]"
+    d = {"path": rel, "chars": len(text), "why": why,
+         "sha": hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12], "text": text}
+    if cut is not None:
+        d["cut"] = cut
+    return d
+
+
+class Nested:
+    """M19 (CTX-2). Memory files BELOW the workspace (the hierarchy loaded
+    everything above it), each delivered once, appended to the first
+    successful file-tool result that brings it into scope. Shell commands do
+    not count: a shell string does not say reliably which paths it touches.
+    Live only: replay serves the same deliveries from memory_loaded
+    (core/replay.RecordedNested)."""
+
+    def __init__(self, ws: Path, agents_md: bool = True):
+        self.ws, self.agents_md = Path(ws).resolve(), agents_md
+        self.settled: set[str] = set()       # directories looked at; ConversationState
+
+    def take(self, turn: int, call) -> list[dict]:
+        args = call.args or {}
+        if call.name not in FILE_TOOLS or not isinstance(args.get("path"), str):
+            return []
+        try:
+            p = (self.ws / args["path"]).resolve()
+        except (OSError, ValueError):
+            return []
+        if not p.is_relative_to(self.ws):
+            return []
+        d, chain = (p if p.is_dir() else p.parent), []
+        while d != self.ws and d.is_relative_to(self.ws):
+            chain.append(d)
+            d = d.parent
+        out = []
+        for d in reversed(chain):            # shallowest first
+            rel = d.relative_to(self.ws).as_posix()
+            if rel in self.settled:
+                continue
+            self.settled.add(rel)            # a directory without a file is settled too
+            f = memory_file(d, self.agents_md)
+            if f is not None:
+                out.append(delivery(f, self.ws, why=args["path"]))
+        return out
+
+    def reset(self) -> None:
+        """After a compaction the delivered text is summarised away; the next
+        touch delivers it again (measurement 10: at most four subtrees)."""
+        self.settled = set()
+
+    def restore(self, settled) -> None:
+        self.settled = set(settled or ())
+
+
+def memory_block(m: dict) -> str:
+    """What the model sees after the tool result, outside the data wrapper:
+    memory, with the standing of the root HX.md (M13), not tool output."""
+    return (f'\n\n<project-memory path="{m["path"]}" loaded="you worked in {m["why"]}">\n'
+            f'{m["text"]}\n</project-memory>')

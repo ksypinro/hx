@@ -819,7 +819,9 @@ def test_every_run_matches_the_schema():
         elif obj["type"] == "command_result":                    # M16: not a trace event
             validate(obj, STREAM["$defs"]["command_result"])
         elif obj.get("display"):                                  # M14: previews
-            key = "steer" if obj["type"].startswith("steer_") else "partial"   # M15
+            key = ("steer" if obj["type"].startswith("steer_")                 # M15
+                   else "hook" if obj["type"] in ("hook_message", "prompt_blocked")   # M19
+                   else "partial")
             validate(obj, STREAM["$defs"][key])
             missing = set(promised.get(obj["type"], ())) - set(obj)
             assert not missing, f"{obj['type']} without {sorted(missing)}"

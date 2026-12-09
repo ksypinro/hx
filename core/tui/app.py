@@ -219,7 +219,7 @@ class Tui:
             return
         from ..commands import UnknownCommand, parse
         try:
-            found = parse(text)
+            found = parse(text, self.s.commands)
         except UnknownCommand as exc:
             self.say(f"unknown command {exc} (/help lists them)")
             self.buffer.text = text                    # a typo is never sent to the model
@@ -308,7 +308,7 @@ class Tui:
         from ..commands import MustWait, dispatch, parse
         from ..policy import Answer  # noqa: F401
         from .commands import KEYS
-        cmd, args = parse(text)
+        cmd, args = parse(text, self.s.commands)
         if cmd.name == "/compact" and not await self.confirm(*self._compact_price()):
             return
         if cmd.name == "/model" and args and not await self.confirm(*self._model_price(args)):
@@ -578,6 +578,12 @@ class Tui:
                     self.buffer.text = back + ("\n\n" + old if old else "")
                     self.buffer.cursor_position = len(self.buffer.text)
                     self.say("interrupted: your queued message is back in the input, unsent")
+                elif t == "hook_message":                       # M19: systemMessage
+                    self.commit([self.style.paint(f"· hook {ev.get('hook')}: {ev.get('text')}", "dim")])
+                elif t == "prompt_blocked":                     # M19: UserPromptSubmit said no
+                    self.commit([self.style.paint(f"✗ not sent: hook {ev.get('hook')} blocked "
+                                                  f"this message: {ev.get('reason') or 'no reason given'}",
+                                                  "dim")])
                 self.invalidate()
         finally:
             tick.cancel()

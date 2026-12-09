@@ -122,16 +122,32 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     # not come through here, so its openings stay byte-identical (K8).
     kw.update(user_memory=True, git=True)
     from ext import skills as ext_skills
-    from ext.hooks import load as load_hooks
-    # Operator configuration only, never the workspace's (M6, M9): the same
-    # file evals/run.py's Arm.hooks_for reads, with no task config.
-    specs = load_hooks(components.root() / "hooks" / "operator.json", {}, {})
-    found = ext_skills.discover([ext_skills.OPERATOR_DIR])
-    exts = ((ext_skills.extension(found, workspace=workspace, trace=trace,
+    from . import extend
+    # M19: one loader for every extension from every source -- operator, user,
+    # local, and a TRUSTED project (core/extend.py checks trust; nothing else
+    # does). The Gym reads operator configuration only (evals/run.py's Arm).
+    eff = perms.eff if perms is not None else None
+    state = getattr(eff, "trust", "none") if eff is not None else "none"
+    loaded = extend.load(workspace, eff, state)
+    specs = loaded.hooks
+    exts = ((ext_skills.extension(loaded.skills, workspace=workspace, trace=trace,
                                   backend=config.SANDBOX,
-                                  protect=egress.protected_from(specs)),)
-            if found else ())
-    # HX.md: Session.open loads it when project_memory is None (M4). The
-    # search subagent stays off: the Gym enables it per task, and M20 replaces
-    # it with a general agent tool.
-    return {**kw, "hook_specs": specs, "extensions": (*exts, plan_ext)}
+                                  protect=egress.protected_from(specs),
+                                  shadowed=[x for x in loaded.shadowed if x["kind"] == "skill"]),)
+            if loaded.skills else ())
+    # HX.md: Session.open loads it when project_memory is None (M4); M19 adds
+    # AGENTS.md as a fallback (CTX-3) and memory below the workspace on demand
+    # (CTX-2). The search subagent stays off: the Gym enables it per task, and
+    # M20 replaces it with a general agent tool.
+    agents_md = getattr(eff, "agents_md", True) if eff is not None else True
+    return {**kw, "hook_specs": specs, "extensions": (*exts, plan_ext),
+            "commands": loaded.commands, "extensions_ignored": tuple(loaded.ignored),
+            "nested": True, "agents_md": agents_md}
+
+
+def loaded_for(p: Profile, workspace: Path, perms) -> "object":
+    """M19: what the loader finds for this profile -- the banner's and
+    `hx trust`'s view, without opening a session."""
+    from . import extend
+    eff = perms.eff if perms is not None else None
+    return extend.load(workspace, eff, getattr(eff, "trust", "none"), bare=p.bare)

@@ -127,7 +127,7 @@ async def main(args, plan, ws) -> int:
             if not text.strip():
                 continue
             from ..commands import is_command
-            if is_command(text) and not text.startswith("/ "):
+            if is_command(text, s.commands) and not text.startswith("/ "):
                 if exchange is not None:
                     await exchange                     # a command waits for the exchange (K3)
                 if not await run_command(text):

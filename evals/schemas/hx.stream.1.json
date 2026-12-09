@@ -88,6 +88,21 @@
     "texts": {"type": "array", "items": {"type": "string"}}
    }
   },
+  "hook": {
+   "type": "object",
+   "description": "M19: display-only lines for the person, written WITHOUT --include-partial-messages: hook_message carries a hook's systemMessage (the hook_fired event records it as message), prompt_blocked says a UserPromptSubmit hook refused the message before the model saw it (recorded as exchange_start.notes and stop_reason prompt_blocked). Not trace events: no seq.",
+   "additionalProperties": true,
+   "required": ["type", "display", "session", "hook"],
+   "properties": {
+    "type": {"type": "string", "enum": ["hook_message", "prompt_blocked"]},
+    "display": {"type": "boolean", "enum": [true]},
+    "session": {"type": ["string", "null"]},
+    "hook": {"type": "string"},
+    "event": {"type": "string"},
+    "text": {"type": "string"},
+    "reason": {"type": "string"}
+   }
+  },
   "permission_request": {
    "type": "object",
    "description": "M13: written only under --permission-prompt stdio. The run waits for a stdin line {type: permission_response, id, allow, remember?, feedback?} with the same id. Not a trace event (no seq): the answer is recorded on the policy_decision.",

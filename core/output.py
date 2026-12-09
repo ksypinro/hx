@@ -172,7 +172,7 @@ class JsonWriter(Writer):
         self.out.flush()
 
 
-STEER_KINDS = ("steer_queued", "steer_returned")
+STEER_KINDS = ("steer_queued", "steer_returned", "hook_message", "prompt_blocked")   # M19: the person's
 
 
 class StreamWriter(Writer):

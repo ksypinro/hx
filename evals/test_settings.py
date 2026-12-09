@@ -99,9 +99,12 @@ def test_strict_json_and_errors_that_name_file_and_key():
 
 def test_unknown_and_later_keys_warn_and_load():
     ws = Path(tempfile.mkdtemp())
-    e = resolve([Layer("user", "/u.json", {"hooks": {}, "frobnicate": 1,
+    e = resolve([Layer("user", "/u.json", {"env": {}, "frobnicate": 1,
+                                           "hooks": {"FileChanged": [{"hooks": []}]},
                                            "permissions": {"allow": ["bash(jq *)"]}})], ws)
-    assert any("hooks arrives in M19" in w for w in e.warnings), e.warnings
+    assert any("env arrives in M22" in w for w in e.warnings), e.warnings
+    # M19: hooks are read now; an event hx does not run is a warning, never fatal
+    assert any("hook event FileChanged is not one hx runs" in w for w in e.warnings), e.warnings
     assert any("unknown key 'frobnicate'" in w for w in e.warnings), e.warnings
     assert e.rules["allow"]
 

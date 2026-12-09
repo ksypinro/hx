@@ -23,21 +23,52 @@ import json
 import os
 from pathlib import Path
 
-# Every file of workspace CONFIGURATION -- what trust pins and what the sandbox
-# keeps read-only to programs. M19 adds hooks, skills, commands, agents; M21 mcp.json.
-CONFIG_FILES = (".hx/settings.json",)
+# Every file of workspace CONFIGURATION: what trust pins, and what the floor and
+# the sandbox keep out of the agent's reach. A trailing "/" is a directory: every
+# file under it. M19 adds hooks, skills and commands; M20 .hx/agents/; M21 .mcp.json.
+CONFIG_FILES = (".hx/settings.json", ".hx/hooks/", ".hx/skills/", ".hx/commands/")
+SKIP = ("__pycache__", ".DS_Store")
+
+
+def config_files(ws: Path) -> list[str]:
+    """Every configuration file present, by relative path, in a stable order:
+    what the hash covers and what `hx trust` lists. A symlink is listed but
+    never followed: the hash must pin bytes the repository contains."""
+    ws, out = Path(ws), []
+    for rel in CONFIG_FILES:
+        p = ws / rel.rstrip("/")
+        if rel.endswith("/"):
+            if p.is_dir() and not p.is_symlink():
+                out += sorted(f.relative_to(ws).as_posix() for f in p.rglob("*")
+                              if (f.is_file() or f.is_symlink())
+                              and not any(x in f.parts for x in SKIP))
+            elif p.is_symlink():
+                out.append(rel.rstrip("/"))           # a linked directory: pinned as a link
+        elif p.is_file() or p.is_symlink():
+            out.append(rel)
+    return out
+
+
+def _bytes(ws: Path, rel: str) -> bytes:
+    p = Path(ws) / rel
+    return b"symlink:" + os.readlink(p).encode() if p.is_symlink() else p.read_bytes()
 
 
 def config_sha(ws: Path) -> str | None:
-    """One hash over every configuration file present, by relative path, so a
-    renamed or added file changes it too. None when there are none."""
+    """One hash over every configuration file, path and bytes: an added, renamed
+    or removed file changes it. M13's formula over more files, so a folder trusted
+    with only settings.json keeps its hash and nobody is asked again."""
     h, found = hashlib.sha256(), False
-    for rel in CONFIG_FILES:
-        f = Path(ws) / rel
-        if f.is_file():
-            found = True
-            h.update(rel.encode() + b"\0" + f.read_bytes() + b"\0")
+    for rel in config_files(ws):
+        found = True
+        h.update(rel.encode() + b"\0" + _bytes(ws, rel) + b"\0")
     return h.hexdigest() if found else None
+
+
+def file_shas(ws: Path) -> dict[str, str]:
+    """A short hash per configuration file: what lets a change name itself."""
+    return {rel: hashlib.sha256(_bytes(ws, rel)).hexdigest()[:12]
+            for rel in config_files(ws)}
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -91,8 +122,19 @@ class Store:
             folders = self.folders()
             folders[str(Path(ws).resolve())] = {
                 "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                "config_sha": config_sha(ws)}
+                "config_sha": config_sha(ws),
+                "files": file_shas(ws)}            # M19: so a change can name itself
             self._write(folders)
+
+    def changes(self, ws: Path) -> list[tuple[str, str]]:
+        """What changed since the folder was trusted, file by file: the banner
+        and `hx trust` show this for state "changed". A record written before
+        M19 has no "files"; then every file present is reported as added."""
+        rec = self.folders().get(str(Path(ws).resolve())) or {}
+        was, now = rec.get("files") or {}, file_shas(ws)
+        return sorted([(r, "added") for r in now.keys() - was.keys()]
+                      + [(r, "removed") for r in was.keys() - now.keys()]
+                      + [(r, "changed") for r in now.keys() & was.keys() if now[r] != was[r]])
 
     def revoke(self, ws: Path) -> bool:
         with locked(self.path):

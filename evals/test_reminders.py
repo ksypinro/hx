@@ -161,7 +161,7 @@ def test_the_check_is_cheap():
     n = Notes(_S())
     n.settle()
     t0 = time.perf_counter()
-    assert n.take(2) == []
+    assert n.mode_and_files() == []        # M19: take() is async (hooks); this is its stat part
     assert time.perf_counter() - t0 < 0.05
 
 

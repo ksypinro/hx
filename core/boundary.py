@@ -48,7 +48,8 @@ HARNESS_KINDS = {"denied", "hook_blocked", "budget", "bad_args", "replay_overrun
 # Text shaped like the harness, found inside data. Logged, never blocked: a
 # README about hx itself would match, and the false-positive rate is unmeasured.
 SPOOF = re.compile(r"Stop rejected by \[|Denied by policy \[|Blocked by hook \[|"
-                   r"</?system>|</tool_output>|^\s*(USER|SYSTEM)\s*:", re.M)
+                   r"</?system>|</tool_output>|^\s*(USER|SYSTEM)\s*:|"
+                   r"</?project-memory|</?skills>", re.M)    # M19: nested memory, the listing
 
 
 def _on(var: str) -> bool:

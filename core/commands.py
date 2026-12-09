@@ -14,10 +14,19 @@ another way in the next (PR-1, K1). Four kinds; the kind decides WHEN it runs:
                 CommandResult.then, because only it knows how it was started
     project     works on the workspace on the person's behalf (/init sends a
                 message: an ordinary exchange, through the gate)
+
+M19 (CMD-3, SKL-2): custom commands -- Markdown templates from ~/.hx/commands
+and a trusted project's .hx/commands, and every skill typed as /name. They
+live in a PER-SESSION table that parse() consults AFTER the built-ins, so a
+repository can never claim /help (E7). Running one is a "project" command:
+its expansion is sent as the person's message.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,30 +81,37 @@ def command(name: str, kind: str, help: str, args: str = ""):
     return register
 
 
-def parse(text: str):
+def parse(text: str, custom: dict | None = None):
     """(Command, args) | None. Only the START of the input names a command, and
     a path is not one: "/etc/hosts is wrong" is a message (two slashes in the
-    first word). An unknown name raises: a typo is never sent to the model."""
+    first word). An unknown name raises: a typo is never sent to the model.
+    M19: `custom` is the session's table, consulted after the built-ins."""
     if not text.startswith("/"):
         return None
     name, _, rest = text.strip().partition(" ")
     if "/" in name[1:] or name == "/":
         return None
     cmd = REGISTRY.get(name)
+    if cmd is None and custom and name in custom:
+        cmd = as_command(custom[name])
     if cmd is None:
         raise UnknownCommand(name)
     return cmd, rest.strip()
 
 
-def is_command(text: str) -> bool:
+def custom_of(session) -> dict | None:
+    return getattr(session, "commands", None) if session is not None else None
+
+
+def is_command(text: str, custom: dict | None = None) -> bool:
     try:
-        return parse(text) is not None
+        return parse(text, custom) is not None
     except UnknownCommand:
         return True
 
 
 async def dispatch(session, text: str, *, front: str = "tui") -> CommandResult:
-    found = parse(text)
+    found = parse(text, custom_of(session))
     if found is None:
         raise ValueError("not a command")
     cmd, args = found
@@ -115,9 +131,17 @@ async def _help(s, args):
     lines = ["commands (instruments answer at once; the rest wait for the exchange to end)"]
     for name, c in sorted(REGISTRY.items()):
         lines.append(f"  {(name + ' ' + c.args).strip():<20} {c.kind:<11} {c.help}")
+    custom = custom_of(s) or {}
+    if custom:                                 # M19: their own heading, each with its source
+        lines.append("custom commands and skills (sent as your message)")
+        for name, c in sorted(custom.items()):
+            lines.append(f"  {(name + ' ' + c.argument_hint).strip():<20} {c.source:<11} "
+                         f"{c.description or c.kind}")
     return CommandResult("/help", "\n".join(lines),
                          {"commands": [{"name": n, "kind": c.kind, "args": c.args, "help": c.help}
-                                       for n, c in sorted(REGISTRY.items())]})
+                                       for n, c in sorted(REGISTRY.items())],
+                          "custom": [{"name": n, "source": c.source, "is": c.kind,
+                                      "help": c.description} for n, c in sorted(custom.items())]})
 
 
 @command("/context", "instrument", "the window by category; the total is the provider's count")
@@ -384,6 +408,209 @@ INIT_PROMPT = ("Read this repository and write HX.md at its root: the commands t
 async def _init(s, args):
     return CommandResult("/init", "asking the agent to draft HX.md (an ordinary exchange; "
                          "the write goes through the gate)", then="send", message=INIT_PROMPT)
+
+
+# ---------- M19: /hooks and /skills (CMD-2) --------------------------------------
+
+DIFFERS = ("differs from Claude Code: allow skips nothing (the gate decides) · errors at "
+           "PreToolUse and Stop block · timeouts per event (PreToolUse 10 s) unless the hook sets one")
+
+
+@command("/hooks", "instrument", "every hook that runs, where it came from, and its timeout")
+async def _hooks(s, args):
+    from ext.hooks import EVENTS, TIMEOUT_S
+    specs = list(getattr(s.hooks, "specs", ()))
+    trust = s.permissions.eff.trust
+    lines = [f"trust: {trust}"]
+    rows = []
+    for ev in EVENTS:
+        here = [h for h in specs if h.event == ev]
+        if not here:
+            continue
+        lines.append(ev)
+        for h in here:
+            what = (f"builtin {h.builtin}" if h.builtin else f'sh -c "{h.shell}"' if h.shell
+                    else " ".join(h.check or h.command or ()))
+            t = h.timeout_s or TIMEOUT_S.get(ev, 30)
+            contained = h.source == "project" or bool(h.check)
+            lines.append(f"  {h.name[:22]:<22} {what[:34]:<34} {h.source or 'operator':<9} "
+                         f"{h.matcher:<12} {t:g} s" + ("  contained" if contained else ""))
+            rows.append({"event": ev, "name": h.name, "source": h.source or "operator",
+                         "dialect": h.dialect or "hx", "matcher": h.matcher, "timeout_s": t,
+                         "contained": contained})
+    if not rows:
+        lines.append("no hooks")
+    for i in getattr(s, "extensions_ignored", ()) or ():
+        lines.append(f"not read: {i['path']} ({i['why']})")
+    lines.append(DIFFERS)
+    return CommandResult("/hooks", "\n".join(lines), {"trust": trust, "hooks": rows})
+
+
+@command("/skills", "instrument", "every skill, its source, and whether the model sees it")
+async def _skills(s, args):
+    entries, shadowed = [], []
+    for e in getattr(s, "extensions", ()):
+        if e.name == "skills":
+            entries = list(e.config.get("skills") or [])
+            shadowed = list(e.config.get("shadowed") or [])
+    listing = getattr(s, "skills_listing", None) or {}
+    budget = max(1, s.budget.tokens // 100) if s.budget.tokens else None
+    head = "skills"
+    if listing.get("form") not in (None, "none"):
+        head += (f"   listing {listing.get('tokens', 0):,}" + (f" of {budget:,} tokens (1%)" if budget else " tokens")
+                 + f" · {listing['form']}")
+    lines, rows = [head], []
+    for e in entries:
+        src = e.get("source", "operator")
+        where = ("listed (system prompt)" if src == "operator" else
+                 f"hidden: /{e['name']} only" if e.get("hidden") else f"listed   /{e['name']}")
+        lines.append(f"  {e['name'][:22]:<22} {src:<9} {(e.get('description') or '')[:44]:<44} {where}")
+        rows.append({**e, "source": src})
+    for x in shadowed:
+        lines.append(f"  {x['name'][:22]:<22} {x['source']:<9} shadowed by {x['by']}'s {x['name']}")
+    if not entries:
+        lines.append("  no skills")
+    return CommandResult("/skills", "\n".join(lines), {"skills": rows, "shadowed": shadowed,
+                                                       "listing": listing})
+
+
+# ---------- M19: custom commands (CMD-3, SKL-2) --------------------------------------
+
+PLACEHOLDER = re.compile(r"\$(ARGUMENTS|[1-9])")
+WHERE = {"operator": "hx", "user": "your own commands", "project": "this repository"}
+KIND_WORD = {"command": "command", "skill": "skill"}
+
+
+@dataclass(frozen=True)
+class Custom:
+    name: str                       # "/review", "/db:migrate"
+    source: str                     # operator | user | project
+    kind: str                       # "command", or "skill": a skill a person invoked (SKL-2)
+    sha: str
+    description: str
+    argument_hint: str
+    allowed_tools: tuple
+    model: str | None               # read and recorded; not applied (walkthrough section 23)
+    body: str
+
+
+def render(body: str, args: str) -> str:
+    """CMD-3. One pass: a value is never scanned again, so "$2" typed as an
+    argument stays "$2". Words are shell-split; an unbalanced quote falls back
+    to spaces rather than refusing the command. A body with no placeholder
+    gets the arguments appended, as Claude Code does: nothing typed is lost."""
+    try:
+        words = shlex.split(args)
+    except ValueError:
+        words = args.split()
+
+    def value(m: re.Match) -> str:
+        k = m.group(1)
+        if k == "ARGUMENTS":
+            return args
+        i = int(k) - 1
+        return words[i] if i < len(words) else ""
+
+    out = PLACEHOLDER.sub(value, body)
+    if args and not PLACEHOLDER.search(body):
+        out += f"\n\nARGUMENTS: {args}"
+    return out
+
+
+def read_command(md: Path, base: Path, source: str) -> Custom:
+    """.hx/commands/review.md -> /review; db/migrate.md -> /db:migrate."""
+    from ext.skills import FRONTMATTER, frontmatter, tools_list
+    raw = md.read_bytes()
+    text = raw.decode("utf-8", errors="replace")
+    m = FRONTMATTER.match(text)
+    meta = frontmatter(m.group(1)) if m else {}
+    body = text[m.end():].strip() if m else text.strip()
+    rel = md.relative_to(base).with_suffix("").as_posix()
+    model = str(meta.get("model") or "") or None
+    return Custom("/" + rel.replace("/", ":"), source, "command",
+                  hashlib.sha256(raw).hexdigest()[:16], str(meta.get("description") or ""),
+                  str(meta.get("argument-hint") or ""), tools_list(meta.get("allowed-tools", "")),
+                  model, body)
+
+
+def discover(roots, *, skills) -> tuple[dict, list[dict]]:
+    """The session's table: built-ins first, then each source in order of
+    trust, skills before commands within one (E7). What lost is returned."""
+    table: dict[str, Custom] = {}
+    shadowed: list[dict] = []
+
+    def claim(c: Custom):
+        holder = "builtin" if c.name in REGISTRY else table.get(c.name)
+        if holder is None:
+            table[c.name] = c
+        else:
+            shadowed.append({"kind": c.kind, "name": c.name, "source": c.source,
+                             "by": holder if isinstance(holder, str) else holder.source})
+
+    by_source: dict[str, list] = {"operator": [], "user": [], "project": []}
+    for sk in skills:                                  # SKL-2: every skill is a command too
+        by_source[sk.source].append(Custom("/" + sk.name, sk.source, "skill", sk.sha,
+                                           sk.description, sk.argument_hint,
+                                           sk.allowed_tools, None, sk.body))
+    for source, base in roots:
+        base = Path(base)
+        if base.is_dir():
+            for md in sorted(base.rglob("*.md")):
+                if md.is_file() and "__pycache__" not in md.parts:
+                    by_source[source].append(read_command(md, base, source))
+    for source in ("operator", "user", "project"):
+        for c in by_source[source]:
+            claim(c)
+    return table, shadowed
+
+
+def translate_rules(tools) -> tuple[list[str], list[str]]:
+    """allowed-tools, Claude Code's syntax -> hx rules. A rule hx cannot
+    express is listed as ignored, never guessed at."""
+    from ext.claude_names import rule
+    from . import rules as rules_mod
+    ok, bad = [], []
+    for t in tools:
+        r = rule(str(t))
+        if r is None:
+            bad.append(str(t))
+            continue
+        try:
+            rules_mod.parse(r)
+        except rules_mod.RuleError:
+            bad.append(str(t))
+            continue
+        ok.append(r)
+    return ok, bad
+
+
+async def run_custom(session, c: Custom, args: str) -> CommandResult:
+    text = f"[hx: {c.name}, a {KIND_WORD[c.kind]} from {WHERE[c.source]}]\n" + render(c.body, args)
+    rules_, ignored = [], []
+    if c.allowed_tools and c.source == "project":
+        ignored.append("allowed-tools")                # TRU-2: a project cannot grant itself
+    elif c.allowed_tools and c.kind == "command":
+        rules_, bad = translate_rules(c.allowed_tools)  # "Bash(git diff:*)" -> "bash(git diff *)"
+        ignored += [f"allowed-tools: {b}" for b in bad]
+    if c.model:
+        ignored.append("model")                        # recorded, not applied (section 23)
+    origin = {"kind": "command", "name": c.name, "source": c.source, "sha": c.sha,
+              "is": c.kind, "args_chars": len(args),
+              **({"allow": rules_} if rules_ else {}), **({"ignored": ignored} if ignored else {})}
+    if session is not None:
+        session.pending_attach = [origin]              # send() records it in exchange_start
+    note = (f"{c.name}: {len(text)} chars from {WHERE[c.source]}"
+            + (" (allowed-tools not applied: a project cannot grant itself)"
+               if "allowed-tools" in ignored else "")
+            + (f" (allowed for this message: {', '.join(rules_)})" if rules_ else ""))
+    return CommandResult(c.name, note, then="send", message=text, data={"attached": [origin]})
+
+
+def as_command(c: Custom) -> Command:
+    async def run(session, args):
+        return await run_custom(session, c, args)
+    return Command(c.name, "project", c.description or f"a {c.kind} from {WHERE[c.source]}",
+                   c.argument_hint, run)
 
 
 # ---------- helpers ---------------------------------------------------------------

@@ -110,7 +110,11 @@ class Reply:
 # M13: configuration the agent must never write (walkthrough section 14). A
 # file here grants power beyond the session: its own allow rules, or a program
 # git runs OUTSIDE the sandbox (.git/hooks, core.fsmonitor in .git/config).
-PROTECTED = (".hx/settings.json", ".hx/settings.local.json", ".git/hooks/", ".git/config")
+from .trust import CONFIG_FILES as _CONFIG   # noqa: E402
+
+# M19: derived from trust's list, so every file trust pins is one the agent
+# cannot change -- a hook it could write would be a hook it could install (P6).
+PROTECTED = (*_CONFIG, ".hx/settings.local.json", ".git/hooks/", ".git/config")
 # Binaries whose file arguments the floor checks for protected targets.
 WRITERS = DESTRUCTIVE | {"mkdir", "touch", "cp", "tee", "ln", "install", "unlink"}
 # Binaries whose file arguments the floor checks for credentials, as
@@ -234,6 +238,12 @@ PROTECTED_WHY = ("{} is hx or git configuration. Writing it would change what th
 
 # ---------- the gate ------------------------------------------------------
 
+# M19: asks that code may NOT answer -- hx's own (P4: outward actions pass only
+# through a person), M9's taint asks, and a question a hook itself raised.
+def hook_answerable(d: "Decision") -> bool:
+    return d.source not in ("builtin", "taint", "hook")
+
+
 class PolicyGate:
     """Wraps a ToolRunner. Since M13 the decision is core/permissions.py's:
     the floor, then rules, then the mode, then taint and the ceilings. With
@@ -241,7 +251,7 @@ class PolicyGate:
     the Gym's configuration, and M12's gate plus the readers."""
 
     def __init__(self, inner, sandbox, trace, *, approve=None, taint=None, secrets=None,
-                 permissions=None):
+                 permissions=None, hooks=None):
         from .permissions import Permissions
         self.inner = inner
         self.sandbox = sandbox
@@ -251,13 +261,20 @@ class PolicyGate:
         self.secrets = secrets          # M9: core/egress.Secrets, or None
         self.permissions = permissions or Permissions.builtin()
         self.decisions: list[Decision] = []
+        self.hooks = hooks              # M19: PermissionRequest, Notification
+        self.asked_by_hook: dict[str, str] = {}
+
+    def escalate(self, call_id: str, why: str) -> None:
+        """M19: a PreToolUse hook answered "ask". Only ever tighter: an allow
+        becomes an ask; a deny stays a deny."""
+        self.asked_by_hook[call_id] = why
 
     def decide(self, call: ToolCall) -> Decision:
         return self.permissions.decide(call, self.sandbox, secrets=self.secrets,
                                        taint=self.taint)
 
     def _refusal(self, call: ToolCall, d: Decision, *, headless=False,
-                 refused=False, feedback: str = "") -> str:
+                 refused=False, feedback: str = "", by: str = "A human") -> str:
         head = f"Denied by policy [{d.rule}]: {d.reason}"
         if d.matched:
             head += f" (rule {d.matched}" + (f" in {d.file}" if d.file else "") + ")"
@@ -266,12 +283,14 @@ class PolicyGate:
                      "(the Gym and CI run unattended), so it was refused "
                      "rather than approved on someone's behalf.")
         if refused:
-            head += "\nA human was asked and declined."
+            head += ("\nA human was asked and declined." if by == "A human"
+                     else f"\n{by} answered for the person and declined.")
             if feedback:
                 head += f" They said: {feedback}"
         return head
 
-    def _emit(self, call: ToolCall, d: Decision, answered=None, approved=None) -> None:
+    def _emit(self, call: ToolCall, d: Decision, answered=None, approved=None,
+              hook: str | None = None) -> None:
         # Every decision is traced with what produced it (P8). An allow is as
         # interesting as a deny. M13: emitted AFTER an ask is answered, so the
         # record says who answered and what they said.
@@ -279,15 +298,34 @@ class PolicyGate:
                         outcome=d.outcome, rule=d.rule, reason=d.reason,
                         category=d.category, matched=d.matched, source=d.source,
                         file=d.file, mode=d.mode, answered=answered, approved=approved,
-                        suggest=[s.rule for s in d.suggest] or None)
+                        suggest=[s.rule for s in d.suggest] or None,
+                        **({"hook": hook} if hook else {}))
 
     async def __call__(self, call: ToolCall, cwd) -> ToolResult:
         d = self.decide(call)
+        why = self.asked_by_hook.pop(call.id, None)
+        if why and d.outcome == ALLOW:                        # M19: only ever tighter
+            d = replace(d, outcome=ASK, rule="hook.ask", reason=why, source="hook",
+                        matched=None, file=None, suggest=())
         self.decisions.append(d)
         if d.outcome == DENY:
             self._emit(call, d)
             return ToolResult(output=self._refusal(call, d), ok=False,
                               error_kind="denied")
+        if d.outcome == ASK and self.hooks is not None and hook_answerable(d):
+            # M19 (HK-1): PermissionRequest -- code may answer what a rule or a
+            # mode asked, the person's own configuration speaking; never what
+            # hx insists a person decides. A project hook can only say no (E2).
+            r = await self.hooks.permission(call, d)
+            if r is not None:
+                ok = r.decision == "approve"
+                self._emit(call, d, answered="hook", approved=ok, hook=r.hook)
+                if ok:
+                    return await self.inner(call, cwd)
+                return ToolResult(output=self._refusal(call, d, refused=True,
+                                                       feedback=self.hooks.said(r, r.reason),
+                                                       by="A hook"),
+                                  ok=False, error_kind="denied")
         if d.outcome == ASK:
             if self.approve is None:
                 # Headless: an Ask with nobody to ask is a deny, and it must
@@ -296,6 +334,8 @@ class PolicyGate:
                 self._emit(call, d, answered="none", approved=False)
                 return ToolResult(output=self._refusal(call, d, headless=True),
                                   ok=False, error_kind="denied")
+            if self.hooks is not None:
+                self.hooks.notify("permission_prompt", f"hx needs your permission to use {call.name}")
             a = await self.approve(call, d)
             a = a if isinstance(a, Answer) else Answer(bool(a))
             self._emit(call, d, answered="approver", approved=a.allow)

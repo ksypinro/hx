@@ -50,7 +50,8 @@ from .stream import ArgsDelta, CallStart, TextDelta
 from .tools import ToolResult
 from .trace import digest
 
-from ext.hooks import WORKSPACE_CONFIGS, HookCtx, HookedRunner, Hooks
+from ext.hooks import BLOCK, WORKSPACE_CONFIGS, HookCtx, HookedRunner, Hooks
+from ext.hooks import said as hook_said
 from ext.hooks import spec_json as hook_spec_json
 from ext.skills import WORKSPACE_SKILL_DIRS
 
@@ -112,9 +113,10 @@ PLAN_ON_NO_TOOL = ("[hx: plan mode is on. You can read files and run read-only c
 PLAN_OFF = "[hx: plan mode is off; the permission mode is now {mode}.]"
 FILES_CHANGED = ("[hx: since your last message these files were changed by someone else: "
                  "{paths}. Re-read them before relying on what you saw.]")
+HOOK_CONTEXT = "[hx: a {event} hook ({hook}) added this:]\n{text}"     # M19
 
 
-def note_text(notes, *, exit_plan: bool = True) -> str:
+def note_text(notes, *, exit_plan: bool = True, nonce: str | None = None) -> str:
     """A pure function of what exchange_start.notes records, so replay says
     the same words from the record (P7). CONSTANT words: no clock, no count."""
     out = []
@@ -126,6 +128,11 @@ def note_text(notes, *, exit_plan: bool = True) -> str:
                 out.append(PLAN_OFF.format(mode=n.get("mode")))
         elif n.get("kind") == "files_changed" and n.get("paths"):
             out.append(FILES_CHANGED.format(paths=", ".join(n["paths"])))
+        elif n.get("kind") == "hook_context" and n.get("text"):
+            # M19 (E6): a project hook's words arrive as data, from the record
+            text = hook_said(n.get("source"), n["hook"], n["text"], nonce)
+            out.append(HOOK_CONTEXT.format(event=n.get("event"), hook=n["hook"], text=text))
+        # "prompt_blocked" says nothing to the model: the message never reaches it
     return "\n".join(out)
 
 
@@ -157,9 +164,10 @@ class Notes:
     (measurement 9); a stat per file, and a hash only when size or mtime moved
     (measurement 10)."""
 
-    def __init__(self, session):
+    def __init__(self, session, start: str | None = "startup"):
         self.s = session
         self.seen: dict = {}                      # path -> ((mtime_ns, size), sha)
+        self.pending_start = start                # M19: SessionStart's source, said once
 
     def settle(self) -> None:
         layer = getattr(self.s, "layer", None)
@@ -168,7 +176,33 @@ class Notes:
             return
         self.seen = {p: (_snap(p), _sha_file(p)) for p in layer.read_at}
 
-    def take(self, n: int) -> list[dict]:
+    async def take(self, n: int, text: str = "") -> list[dict]:
+        out = self.mode_and_files()
+        # M19 (HK-1): SessionStart and UserPromptSubmit act at the start of an
+        # exchange -- exactly the moment notes exist for. A hook's context is
+        # one more kind of note, a blocked prompt another: replay needs no
+        # new key (RecordedNotes answers from exchange_start.notes).
+        hooks = self.s.hooks
+        start, self.pending_start = self.pending_start, None
+        if start and hooks.has("SessionStart"):
+            for r in await hooks.run("SessionStart", {"source": start}, exchange=n):
+                if r.context:
+                    out.append({"kind": "hook_context", "event": "SessionStart",
+                                "hook": r.hook, **({"source": r.source} if r.source else {}),
+                                "text": r.context})
+        if hooks.has("UserPromptSubmit"):
+            for r in await hooks.run("UserPromptSubmit", {"prompt": text}, exchange=n):
+                if r.decision == BLOCK:                 # first block wins (M6)
+                    return out + [{"kind": "prompt_blocked", "hook": r.hook,
+                                   **({"source": r.source} if r.source else {}),
+                                   "reason": r.reason}]
+                if r.context:
+                    out.append({"kind": "hook_context", "event": "UserPromptSubmit",
+                                "hook": r.hook, **({"source": r.source} if r.source else {}),
+                                "text": r.context})
+        return out
+
+    def mode_and_files(self) -> list[dict]:
         out = []
         told, now = self.s.mode_told, self.s.permissions.mode
         if (now == "plan") != (told == "plan"):
@@ -340,6 +374,7 @@ class ConversationState:
     requests: object
     tasks: object = None            # M18: the task list and the approved plan
     mode_told: str | None = None    # M18: the mode the conversation was last told
+    nested: tuple = ()              # M19: the directories nested memory has settled
 
 
 REWIND_MODES = ("both", "conversation", "code")
@@ -390,6 +425,16 @@ class Session:
         self._fp_task: asyncio.Task | None = None
         self.trace_rewinds: list[dict] = []
         self.unfinished_restore = None        # a restore point no rewind event names
+        # M19: the session's custom commands and skills-as-commands (CMD-3,
+        # SKL-2); what the next exchange records it came from, and allows;
+        # what the loader found and did not load; nested memory (CTX-2); the
+        # opening message's second skill listing (E5).
+        self.commands: dict = {}
+        self.pending_attach: list | None = None
+        self.extensions_ignored: tuple = ()
+        self.nested = None
+        self.skills_listing: dict | None = None
+        self.skills_block = ""
 
     # ---------- open: the setup phase of M10's run_session -------------------
 
@@ -414,12 +459,17 @@ class Session:
                    context_layout: int | None = None, git=_AUTO,
                    user_memory: bool = False, table_pricing: bool = True,
                    memory_files: tuple = (), checkpoints: bool = False,
-                   name: str | None = None, ask=None) -> "Session":
+                   name: str | None = None, ask=None, commands: dict | None = None,
+                   extensions_ignored: tuple = (), nested=None, agents_md: bool = False,
+                   skills_listing: dict | None = None) -> "Session":
         s = cls()
         # M18: who answers exit_plan and ask_user -- ask(kind, payload) -> Reply.
         # None: nobody (the Gym, headless print mode). Not configuration: the
-        # TOOLS are, and the profile decided them from this (P6).
-        s.ask = ask
+        # TOOLS are, and the profile decided them from this (P6). M19: hx is
+        # about to wait for a person -- Notification hooks hear of it first.
+        s.ask = s._noticed(ask)
+        s.commands = dict(commands or {})
+        s.extensions_ignored = tuple(extensions_ignored)
         s.name = name                          # M17 (SES-8): --name, recorded in session_start
         # M16 (walkthrough section 09): where memory and the git snapshot go.
         # New sessions are layout 2; replay passes the recorded one (1 if absent).
@@ -493,6 +543,8 @@ class Session:
         s.security = security
         if security is not None and security.nonce:
             s.session_system += "\n\n" + boundary.CLAUSE   # static: the prefix stays shared
+        if hasattr(s.hooks, "nonce"):
+            s.hooks.nonce = security.nonce if security is not None else None   # M19 (E6)
         s.taint_state = None
         if tool_runner is None and security is not None and security.taint:
             s.taint_state = taint.Taint.for_session(workspace)
@@ -507,7 +559,7 @@ class Session:
         if project_memory is None:
             # M16 (CTX-1): the CLI profile reads the hierarchy, the user's own
             # file included; everyone else keeps M4's discovery (K8).
-            paths = (memory.hierarchy(workspace, user=True) if user_memory
+            paths = (memory.hierarchy(workspace, user=True, agents_md=agents_md) if user_memory
                      else memory.discover(workspace))
             mem = memory.load_memory(paths)
             project_memory, memory_files = mem.text, mem.files
@@ -541,6 +593,25 @@ class Session:
         else:
             s.budget_from = "caller"           # replay's recorded budget, a Gym arm's
         s.budget = budget
+        # M19 (E5): the user's and the project's skills, listed in the opening
+        # message within 1% of the budget. The form is recorded; replay passes
+        # it back, so the same bytes are rebuilt.
+        s.skills_block, s.skills_listing = "", None
+        entries = [x for e in s.extensions if e.name == "skills"
+                   for x in e.config.get("skills") or ()]
+        if any(x.get("source") in ("user", "project") for x in entries):
+            from ext.skills import more_listing
+            form = (skills_listing or {}).get("form")
+            text, form = more_listing(entries, max(1, (budget.tokens or 131072) // 100), form)
+            if text:
+                s.skills_block = text
+                s.skills_listing = {"form": form, "tokens": estimate(text)}
+        # M19 (CTX-2): memory below the workspace, on demand -- the CLI's
+        # Nested, replay's RecordedNested, or nothing (the Gym, K8).
+        if nested is True:
+            s.nested = memory.Nested(workspace, agents_md=agents_md)
+        else:
+            s.nested = nested or None
         s.summarize = summarize if summarize is not None else Summarizer(model)
         s.ledger, s.facts = Ledger(), Facts()
         # The projection anchor and the totals: SESSION state (section 09).
@@ -619,7 +690,12 @@ class Session:
         # no specs this is inert -- M5 behaviour, exactly.
         hooks = Hooks(list(self.hook_specs),
                       HookCtx(self.workspace, self.box, self.layer, self.places or {},
-                              trace=self.trace), self.trace)
+                              trace=self.trace,
+                              mode=lambda: self.permissions.mode,     # M19: the mode NOW
+                              trace_path=str(getattr(self.trace, "path", "") or "") or None),
+                      self.trace)
+        sec = getattr(self, "security", None)
+        hooks.nonce = sec.nonce if sec is not None else None
         if any(sp.builtin == "diff_audit" for sp in self.hook_specs):
             from ext.builtins import tree_snapshot      # M9: the "before" of the diff
             hooks.ctx.start.update(tree_snapshot(self.workspace))
@@ -643,7 +719,8 @@ class Session:
                          else e.wrap(inner))
         gate = policy.PolicyGate(inner, self.box, self.trace,
                                  taint=self.taint_state, secrets=secrets,
-                                 permissions=self.permissions, approve=self.approve)
+                                 permissions=self.permissions, approve=self.approve,
+                                 hooks=self.hooks if isinstance(self.hooks, Hooks) else None)
         return HookedRunner(gate, self.hooks, self.layer)
 
     # ---------- the first message writes session_start ------------------------
@@ -690,7 +767,18 @@ class Session:
             system_append=self.system_append or None,
             # M17: whether this session keeps checkpoints, and its name (SES-8).
             **({"checkpoints": True} if self.checkpoints is not None else {}),
-            **({"name": self.name} if self.name else {}))
+            **({"name": self.name} if self.name else {}),
+            # M19: what the loader found -- commands by name, source and hash;
+            # what was not loaded and why; the opening listing's form; whether
+            # nested memory is on. Each only when present: an M18 session's
+            # session_start is unchanged.
+            **({"commands": [{"name": c.name, "source": c.source, "kind": c.kind, "sha": c.sha}
+                             for c in sorted(self.commands.values(), key=lambda c: c.name)]}
+               if self.commands else {}),
+            **({"extensions_ignored": list(self.extensions_ignored)}
+               if self.extensions_ignored else {}),
+            **({"skills_listing": self.skills_listing} if self.skills_listing else {}),
+            **({"nested": True} if self.nested is not None else {}))
         # A hook config inside the workspace is never loaded -- it would be code
         # execution by cloning a repository -- and never silently ignored either.
         # M13: what decides what may run -- mode, trust, layers and their
@@ -699,7 +787,11 @@ class Session:
         for rel in WORKSPACE_CONFIGS:
             if (Path(self.workspace) / rel).exists():
                 self.trace.emit("hook_config_ignored", path=rel)
+        loaded_project = any(x.get("source") == "project" for e in self.extensions
+                             if e.name == "skills" for x in e.config.get("skills") or ())
         for rel in WORKSPACE_SKILL_DIRS:
+            if rel == ".hx/skills" and loaded_project:
+                continue                       # M19: a trusted folder's skills were loaded
             if (Path(self.workspace) / rel).exists():
                 self.trace.emit("skill_config_ignored", path=rel)
         self.started = True
@@ -729,15 +821,40 @@ class Session:
         note, self.pending_note = self.pending_note, None
         if note:
             attached = [*(attached or []), {"kind": "rewind_note", "chars": len(note)}]
+        # M19 (CMD-3): a custom command says which file its text came from.
+        origin, self.pending_attach = self.pending_attach, None
+        if origin:
+            attached = [*(attached or []), *origin]
         # M18 (P2, P7): the mode crossing the plan boundary, files changed since
         # the last message. Recorded as FACTS; the words are note_text()'s.
-        notes = self.notes.take(n)
+        # M19: SessionStart and UserPromptSubmit hooks, the same way.
+        notes = await self.notes.take(n, text)
         self.trace.emit("exchange_start", exchange=n,
                         # exchange 1's text is session_start.task already
                         text=text if n > 1 else None,
                         # M15: what !cmd and @path attached; the text has them already
                         **({"attached": attached} if attached else {}),
                         **({"notes": notes} if notes else {}))
+        blocked = next((x for x in notes if x.get("kind") == "prompt_blocked"), None)
+        if blocked is not None:
+            # M19: a UserPromptSubmit hook said no. The message never enters
+            # the history and no request is made; the person sees the reason.
+            self.last_blocked = blocked
+            self.bus.display("prompt_blocked", hook=blocked["hook"], reason=blocked.get("reason", ""))
+            self.trace.emit("exchange_end", exchange=n, stop_reason="prompt_blocked",
+                            rounds=0, turn=turn_index(self.history), input_tokens=0,
+                            output_tokens=0, reply_sha=digest(""), error=None)
+            return ExchangeResult(n, "prompt_blocked", 0, "", 0, 0, None)
+        # M19 (CMD-3): a user command's allowed-tools, for this exchange only.
+        scoped = []
+        for a in attached or ():
+            if a.get("kind") == "command" and a.get("allow") and a.get("source") != "project":
+                from . import rules as _rules
+                for r in a["allow"]:
+                    rule = _rules.parse(r, source="command", path=f"command:{a['name']}",
+                                        anchor=Path(self.workspace))
+                    self.permissions.rules["allow"].append(rule)
+                    scoped.append(rule)
         # M17 (CKP-1): the checkpoint opens BEFORE the message enters, so a
         # rewind to #n means "as things were when I was about to send n".
         self.states[n] = self._state_now(n, text)
@@ -752,7 +869,8 @@ class Session:
             if x.get("kind") == "mode":
                 self.mode_told = x["mode"]
         told = note_text(notes, exit_plan=any(sp.name == "exit_plan"
-                                              for sp in self.session_specs))
+                                              for sp in self.session_specs),
+                         nonce=self.security.nonce if self.security is not None else None)
         full = "\n\n".join(t for t in (note, told, text) if t) if (note or told) else text
         if not self.history:
             # The opening: protected (M5). M17: "empty", not "exchange 1" -- a
@@ -769,6 +887,9 @@ class Session:
         finally:
             self._running = None
             self._phase = _Phase()
+            for rule in scoped:                             # M19: the exchange is over
+                if rule in self.permissions.rules["allow"]:
+                    self.permissions.rules["allow"].remove(rule)
             await self._settle_fp()                         # an exchange that ran no tool
 
     def _state_now(self, n: int, text: str) -> ConversationState:
@@ -778,7 +899,8 @@ class Session:
             (self.last, self.last_reply, tuple(self.appended), self.compacted_since_anchor,
              self.after_tokens, self.since),
             copy.deepcopy(self.ledger), copy.deepcopy(self.facts), copy.deepcopy(self.requests),
-            copy.deepcopy(self.tasks), self.mode_told)
+            copy.deepcopy(self.tasks), self.mode_told,
+            tuple(sorted(getattr(self.nested, "settled", ()) or ())))
 
     async def _settle_fp(self) -> None:
         """M17 (section 08): hand the checkpoint's fingerprint to the store.
@@ -833,7 +955,8 @@ class Session:
     def _cfg(self, system_text: str | None = None) -> ContextConfig:
         """M16: one place builds the context config, layout included."""
         return ContextConfig(system=system_text if system_text is not None else self.session_system,
-                             memory=self.project_memory, git=self.git_block, layout=self.layout)
+                             memory=self.project_memory, git=self.git_block, layout=self.layout,
+                             skills=self.skills_block)
 
     def view_now(self):
         """The next request as assemble() would build it (for /context)."""
@@ -988,6 +1111,8 @@ class Session:
             if had or self.tasks.items:
                 ev["tasks"] = [dict(i) for i in self.tasks.items]   # the footer folds it
             self.mode_told = st.mode_told
+            if self.nested is not None:                      # M19: deliveries after #to forgotten
+                getattr(self.nested, "restore", lambda _: None)(st.nested)
             self.path = [x for x in self.path if x < to]     # #to and later leave the path
             self.branch += 1
             self.turn = turn_index(self.history)
@@ -1033,6 +1158,8 @@ class Session:
             focus=focus, instructions=self.compact_instructions,
             tasks=self.tasks.render())                 # M18: protected, verbatim
         self._phase = _Phase()
+        if self.nested is not None:
+            self.nested.reset()            # M19: delivered memory was summarised away
         sc = ev["summary_cost_usd"]
         if sc is None and self.table_pricing and ev.get("summary_input_tokens"):
             # M16 (K5): the same rule as a response -- reported, else the table.
@@ -1285,10 +1412,13 @@ class Session:
                             break
                         x.rejections += 1
                         self.rejections_total += 1
-                        msg = _loop.rejection_message(block, x.rejections, _loop.MAX_STOP_REJECTIONS)
+                        # M19 (E6): a project hook's reason reaches the model as data
+                        shown = replace(block, reason=hooks.said(block, block.reason))
+                        msg = _loop.rejection_message(shown, x.rejections, _loop.MAX_STOP_REJECTIONS)
                         trace.emit("stop_rejection", turn=turn, n=x.rejections,
                                    hook=block.hook, reason=block.reason,
-                                   message_sha=digest(msg))
+                                   message_sha=digest(msg),
+                                   **({"source": block.source} if block.source else {}))
                         self.ledger.observe_stop(turn, block)   # survives compaction
                         self.history.append(UserStep(msg))
                         self.appended.append(msg)               # M5's projection counts it
@@ -1390,6 +1520,15 @@ class Session:
                 if boundary.spoof_suspected(seen):
                     trace.emit("spoof_suspected", turn=turn, id=call.id)
                 seen = boundary.mark(seen, security.nonce)
+            # M19 (CTX-2): memory for a subtree, outside the data -- it is
+            # memory, with the standing of the root HX.md (M13), not tool output.
+            if self.nested is not None and result.ok and call.args is not None:
+                for m in self.nested.take(turn, call):            # RecordedNested in replay
+                    m = {**m, "text": trace.as_recorded(m["text"])}
+                    trace.emit("memory_loaded", turn=turn, call_id=call.id, path=m["path"],
+                               chars=m["chars"], sha=m["sha"], why=m["why"],
+                               **({"cut": m["cut"]} if m.get("cut") else {}), text=m["text"])
+                    seen += memory.memory_block(m)
             self.history.append(ToolStep(call.id, call.name, seen))
             self.appended.append(seen)
             x.refused_in_a_row = (x.refused_in_a_row + 1
@@ -1494,6 +1633,9 @@ class Session:
             # Observe-only, fail-open: the session is already over.
             await self.hooks.run("SessionEnd", {"stop_reason": stop_reason,
                                                 "turns": self.turn})
+            drain = getattr(self.hooks, "drain", None)
+            if drain is not None:
+                await drain()                      # M19: a Notification still running
         await self._release()
         return self._summary(stop_reason)
 
@@ -1561,6 +1703,10 @@ class Session:
         # _go_live which restore points finished.
         s.name = name_of(rec)
         s.trace_rewinds = rec.of("rewind")
+        # M19: nested memory delivered since the last compaction is still in
+        # the history; a resumed session must not deliver it again.
+        last = max((i for i, e in enumerate(rec.events) if e["type"] == "compaction"), default=-1)
+        s.recorded_memory = [e for e in rec.events[last + 1:] if e["type"] == "memory_loaded"]
         if bus is not None:
             s.bus = bus           # M12: the caller subscribed first, to see the repair
         # M13: permissions are the operator's CURRENT policy, never recorded
@@ -1572,9 +1718,22 @@ class Session:
         s.approve, s.add_dirs = approve, tuple(add_dirs)
         s.stream = stream
         s.approve_network = approve_network
-        s.ask = ask                                # M18: this process's person, if any
+        s.ask = s._noticed(ask)                    # M18: this process's person, if any
         await s._go_live(model, Trace.reopen(path), Path(workspace), replayed, start)
         return s
+
+    def _noticed(self, ask):
+        """M19: hx is about to wait for a person -- Notification hooks hear of
+        it first (fire and forget; the hooks of the moment, live or recorded)."""
+        if ask is None:
+            return None
+
+        async def asked(kind, payload):
+            notify = getattr(self.hooks, "notify", None)
+            if notify is not None:
+                notify(kind, f"hx is waiting for you: {kind}")
+            return await ask(kind, payload)
+        return asked
 
     async def _go_live(self, model, trace, workspace, replayed, start: dict) -> None:
         """Swap the recorded doubles for live parts (walkthrough section 17):
@@ -1585,7 +1744,12 @@ class Session:
         self.model, self.workspace = model, workspace
         self._attach(trace)
         self.summarize = Summarizer(model)
-        self.hook_specs = tuple(spec_from_json(d) for d in start.get("hooks") or [])
+        specs = tuple(spec_from_json(d) for d in start.get("hooks") or [])
+        # M19: a resumed session is live and runs its hooks -- so trust is
+        # checked again. A project's hooks do not run in a folder that is no
+        # longer trusted at this content.
+        trusted = getattr(self.permissions.eff, "trust", "none") in ("trusted", "flag")
+        self.hook_specs = tuple(h for h in specs if h.source != "project" or trusted)
         self.egress_allow = tuple((start.get("egress") or {}).get("allow") or ())
         self.places = {}
         await self._build_sandbox()
@@ -1614,7 +1778,20 @@ class Session:
         self.steers = Steers(self)                 # M15: replay's RecordedSteers, swapped out
         # M18: replay's RecordedNotes, swapped out. read_at starts empty (M11),
         # so there is nothing to remind about until the agent reads again.
-        self.notes = Notes(self)
+        # M19: SessionStart hooks hear "resume".
+        self.notes = Notes(self, start="resume")
+        if self.nested is not None:
+            # M19 (CTX-2): live again, settled as the record says -- the
+            # deliveries since the last compaction.
+            settled = set()
+            for e in getattr(self, "recorded_memory", ()):
+                p = Path(e["path"]).parent.as_posix()
+                while p not in ("", "."):
+                    settled.add(p)
+                    p = Path(p).parent.as_posix()
+            n = memory.Nested(workspace, agents_md=getattr(self.permissions.eff, "agents_md", True))
+            n.restore(settled | set(getattr(self.nested, "settled", ()) or ()))
+            self.nested = n
         self.closed = False
         self.bus.reopen()
         for ev in replayed.unfinished or ():       # section 19: a crash, found late

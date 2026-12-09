@@ -39,8 +39,30 @@ def lines(s, *, provider: str, version: str, resumed: str | None = None) -> list
               "trusted": "workspace settings loaded (capped)", "flag": "loaded for this run",
               "bare": "--bare"}.get(trust, "")
     if e.ignored:
-        detail += f" · {len(e.ignored)} key(s) dropped by the cap"
+        capped = sum(1 for i in e.ignored if i.get("key"))
+        if capped:
+            detail += f" · {capped} key(s) dropped by the cap"
     out.append(f"trust    {trust}" + (f" · {detail}" if detail else ""))
+    # M19: what loaded, by source, and what did not
+    specs = list(getattr(s.hooks, "specs", ()))
+    proj_h = sum(1 for h in specs if h.source == "project")
+    sk = [x for ex in s.extensions if ex.name == "skills" for x in ex.config.get("skills") or ()]
+    proj_s = sum(1 for x in sk if x.get("source") == "project")
+    cmds = sum(1 for c in getattr(s, "commands", {}).values() if c.kind == "command")
+    if specs or sk or cmds:
+        out.append(f"extend   hooks {len(specs)}" + (f" ({proj_h} project, contained)" if proj_h else "")
+                   + f" · skills {len(sk)}" + (f" ({proj_s} project)" if proj_s else "")
+                   + f" · commands {cmds}")
+    if any(i.get("path") == ".hx/" for i in getattr(s, "extensions_ignored", ())):
+        if trust == "changed":
+            from ..trust import Store
+            ch = Store().changes(s.workspace)
+            out.append("⚠ this folder's configuration changed since you trusted it, so none of it "
+                       "loads: " + ", ".join(f"{h} {r}" for r, h in ch[:4])
+                       + (" …" if len(ch) > 4 else "") + " (hx trust to review it)")
+        else:
+            out.append("⚠ this folder has hooks, skills or commands that are not loaded: it is "
+                       f"{trust} (hx trust to review them)")
     # M16: what the session actually loaded (the hierarchy), and the snapshot.
     mem = " · ".join(f"{m['path']} {m['chars']} chars" for m in getattr(s, "memory_files", ()))
     out.append(f"memory   {mem or 'none'}")

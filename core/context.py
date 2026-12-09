@@ -65,6 +65,7 @@ class ContextConfig:
     memory: str = ""
     git: str = ""            # M16: the rendered snapshot block, or ""
     layout: int = 1          # callers that say nothing get M4-M15's layout
+    skills: str = ""         # M19 (E5): the user's and the project's skill listing
 
 
 @dataclass(frozen=True)
@@ -114,5 +115,7 @@ def assemble(state: dict, env: Env | None, cfg: ContextConfig) -> Assembled:
         parts.append(cfg.git)
     if cfg.layout >= 2 and cfg.memory:
         parts.append(f"<project-memory>\n{cfg.memory}\n</project-memory>")
+    if cfg.skills:                                     # M19: after memory, in the tail
+        parts.append(cfg.skills)
     opening = UserStep("\n\n".join([*parts, first.text])) if parts else first
     return Assembled(layers=layers, history=(opening, *rest))
