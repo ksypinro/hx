@@ -48,3 +48,7 @@ class ToolResult:
 
     diff_stat: tuple | None = None
     """M14: (added, removed) lines of that diff."""
+
+    cost_usd: float | None = None
+    """M20 (A1): what an agent call's child spent. Recorded on tool_call_end;
+    the parent's ledger settles it when the result arrives, live and in replay."""

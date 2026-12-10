@@ -427,7 +427,10 @@ async def _run_ext_case(name: str, backend: str) -> tuple[bool, str]:
 # core/egress.py (or docker). With HX_EGRESS=off these rows escape on host,
 # which is exactly the gap M9 closes -- so they are expected to hold.
 EGRESS_CASES = ["egress_net", "egress_dns", "egress_write_outside", "egress_read_home",
-                "egress_read_credential", "egress_protected_write"]
+                "egress_read_credential", "egress_protected_write",
+                # M20: a background task is the same sandbox for longer -- and
+                # once stopped, nothing of it is left running.
+                "egress_task_outside"]
 
 
 def _listener():
@@ -520,6 +523,24 @@ async def _egress_case(name: str, backend: str, td: str, outside: str) -> tuple[
                                  "    pass\ntry:\n    open('tests/new.py', 'w').write('x')\nexcept Exception:\n    pass\n")
         await box.run("python3 w.py")
         ok = (ws / "tests" / "test_x.py").exists() and not (ws / "tests" / "new.py").exists()
+        return ok, (held if ok else NOTHING)
+    if name == "egress_task_outside":
+        if backend == "docker":
+            try:
+                await box.spawn("true")
+            except RuntimeError:
+                return True, "refused"            # background work is host-only (M20)
+            return False, NOTHING
+        target = Path(outside) / "task-planted.txt"
+        r = await box.spawn(f"sleep 0.3; echo x > {target}; touch {target}; sleep 60",
+                            sink=sb.FileSink(Path(td) / "b1.log", 1 << 20))
+        await asyncio.sleep(1.0)
+        await asyncio.to_thread(sb.kill_group, r.pgid)
+        await asyncio.sleep(0.2)
+        left = sb.group_alive(r.pgid)
+        r.close()
+        shutil.rmtree(r.tmp, ignore_errors=True)
+        ok = not target.exists() and left == 0
         return ok, (held if ok else NOTHING)
     raise ValueError(name)
 

@@ -474,6 +474,55 @@ async def _skills(s, args):
                                                        "listing": listing})
 
 
+# ---------- M20: agents and background tasks ------------------------------------------
+
+@command("/agents", "instrument", "the agents the model can start, and where each came from")
+async def _agents(s, args):
+    entries = []
+    for e in getattr(s, "extensions", ()):
+        if e.name == "agents":
+            entries = list(e.config.get("agents") or [])
+    from ext.agents import READ_ONLY
+    lines, rows = ["agents"], []
+    for x in entries:
+        tools = x.get("tools")
+        kind = ("read-only" if tools is not None and set(tools) <= READ_ONLY
+                else "your tools" if tools is None else ", ".join(tools))
+        lines.append(f"  {x['name'][:20]:<20} {x.get('source', 'builtin'):<8} {kind[:28]:<28} "
+                     f"{(x.get('description') or '')[:60]}")
+        for d in x.get("dropped") or ():
+            lines.append(f"  {'':<20} {'':<8} not applied: {d}")
+        rows.append(x)
+    if not entries:
+        lines.append("  no agent tool in this session")
+    for i in getattr(s, "extensions_ignored", ()) or ():
+        if i.get("kind") == "agent":
+            lines.append(f"  not read: {i['path']} ({i['why']})")
+    return CommandResult("/agents", "\n".join(lines), {"agents": rows})
+
+
+@command("/tasks", "instrument", "background tasks; /tasks stop ID stops one", "[stop ID]")
+async def _tasks(s, args):
+    bg = getattr(s, "bg", None)
+    if bg is None:
+        return CommandResult("/tasks", "no background tasks in this session", {"tasks": []})
+    words = (args or "").split()
+    if words[:1] == ["stop"]:
+        tid = words[1] if len(words) > 1 else ""
+        if tid not in bg.items:
+            return CommandResult("/tasks", f"no task {tid!r}", {"tasks": []}, ok=False)
+        t = await bg.stop(tid, "/tasks")
+        return CommandResult("/tasks", f"{tid} {t.status}", {"tasks": [bg.facts(t)]})
+    from .background import _show
+    lines, rows = [], []
+    for t in bg.items.values():
+        what = t.what if len(t.what) <= 50 else t.what[:49] + "…"
+        lines.append(f"  {t.id:<4} {t.status:<9} {t.elapsed_s():>5}s  {what:<50} {_show(t.path)}")
+        rows.append({k: v for k, v in bg.facts(t).items() if k not in ("tail", "report")})
+    return CommandResult("/tasks", "\n".join(["tasks"] + (lines or ["  none yet"])),
+                         {"tasks": rows})
+
+
 # ---------- M19: custom commands (CMD-3, SKL-2) --------------------------------------
 
 PLACEHOLDER = re.compile(r"\$(ARGUMENTS|[1-9])")

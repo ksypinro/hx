@@ -82,6 +82,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-turns", type=_positive_int, help="rounds per exchange (200)")
     ap.add_argument("--max-budget-usd", type=_positive_float,
                     help="stop when the session's reported cost reaches this")
+    ap.add_argument("--task-wait", dest="task_wait", type=float, default=600, metavar="SECONDS",
+                    help="print mode: wait this long for a background task to end before "
+                         "stopping the rest (600; 0 stops them at once)")
     ap.add_argument("--append-system-prompt")
     ap.add_argument("--append-system-prompt-file", type=Path)
     ap.add_argument("--bare", action="store_true",
@@ -114,8 +117,19 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "1.2.0"
+        v = "1.3.0"
     return f"hx {v} ({harness_sha()})"
+
+
+def _reap() -> None:
+    try:
+        from .background import reap_stale
+        from .store import hx_home
+        for tid, pg in reap_stale(hx_home()):
+            print(f"hx: stopped background task {tid} (process group {pg}) left by an hx "
+                  "that exited without stopping it", file=sys.stderr)
+    except Exception:                                      # noqa: BLE001
+        pass                                               # never stops hx from starting
 
 
 def main(argv: list[str], chat=None) -> int:
@@ -131,6 +145,7 @@ def main(argv: list[str], chat=None) -> int:
     if args.version:
         print(version())                   # the one stdout line that is not a result
         return EXIT_OK
+    _reap()                                # M20 (A6): a crashed hx's background tasks
     if args.sandbox:
         os.environ["HX_SANDBOX"] = args.sandbox
         from . import config
@@ -463,6 +478,34 @@ async def send_all(s, text: str, out=None) -> list:
         text = "\n\n".join(left)
 
 
+NOTICE_RUN = 3          # M20 (A9): notice exchanges in a row, at most
+
+
+async def drain_tasks(s, out, results: list, wait_s: float) -> None:
+    """M20 (A9). Print mode has no person to come back: a background task's
+    notice opens its own exchange (origin "task"). It waits `wait_s` seconds
+    for a running task to end -- measured from the last one that did -- then
+    stops the rest, and the model hears that too. At most NOTICE_RUN notice
+    exchanges, so a model that starts a task in every reply cannot loop."""
+    bg = getattr(s, "bg", None)
+    if bg is None:
+        return
+    for _ in range(NOTICE_RUN):
+        if bg.running_count():
+            if wait_s <= 0 or not await bg.wait_idle(wait_s):
+                for tid, t in list(bg.items.items()):
+                    if t.status == "running":
+                        await bg.stop(tid, "print_wait")
+        if not bg.unannounced():
+            return
+        r = await s.send("", origin="task")
+        results.append(r)
+        if out is not None:
+            out.exchange(r.reply)
+        if r.stop_reason in ("interrupted", "cost_limit", "model_error"):
+            return
+
+
 # ---------- the stdio approver (M13, walkthrough section 16) -------------------
 
 class StdioApprover:
@@ -677,6 +720,8 @@ async def run_print(args, plan) -> int:
                 stop = await run_text(s, args.prompt, out, results)       # M16: a command
             else:
                 results += await send_all(s, first_message(args.prompt, plan["piped"], s), out)
+                if stopping.reason is None and args.input_format == "text":
+                    await drain_tasks(s, out, results, args.task_wait)        # M20
         if args.input_format == "stream-json" and stopping.reason is None:
             if reading is None:
                 reading = asyncio.create_task(read_stream(s, inbox, approver, out))

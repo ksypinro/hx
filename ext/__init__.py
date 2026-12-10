@@ -19,6 +19,11 @@ def rebuild(d: dict, live: dict | None = None):
         return planning.extension(tuple(d.get("tools") or ()), live=bool(live))
     if d["name"] == "skills":
         return _skills(d, live)
+    if d["name"] == "agents":
+        return _agents(d, live)
+    if d["name"] == "background":
+        from ext import background
+        return background.extension(live=bool(live))
     if d["name"] == "subagent":
         spec = subagent.AGENTS[d["agent"]]
         if not live:
@@ -74,3 +79,40 @@ def _skills(d: dict, live: dict):
     return skills.extension(chosen, workspace=live["workspace"], trace=live["trace"],
                             backend=live["backend"], protect=live["protect"],
                             entries=entries, shadowed=shadowed, gone=gone)
+
+
+def _agents(d: dict, live: dict):
+    """M20: built-ins from today's code; a user's or a project's agent from
+    the RECORD in replay (E8) -- only its entry is needed for the prefix -- and
+    from disk on resume, behind a fresh trust check."""
+    from pathlib import Path
+
+    from ext import agents as ag
+    from ext import subagent
+    entries = list(d.get("agents") or [])
+    mp = d.get("max_parallel") or subagent.MAX_PARALLEL
+    if not live:
+        defs = {}
+        for x in entries:
+            if x.get("source", "builtin") == "builtin" and x["name"] in ag.BUILTINS:
+                defs[x["name"]] = ag.BUILTINS[x["name"]]
+            else:
+                defs[x["name"]] = ag.AgentDef(
+                    name=x["name"], description=x.get("description", ""), system="",
+                    tools=tuple(x["tools"]) if x.get("tools") is not None else None,
+                    mode=x.get("mode"), model=x.get("model"),
+                    max_turns=x.get("max_turns", 30), source=x.get("source", "user"),
+                    sha=x.get("sha", ""), dropped=tuple(x.get("dropped") or ()))
+        ext = subagent.agents_extension(defs, max_parallel=mp)
+        # the recorded entries, byte for byte: the listing is rebuilt from them
+        return type(ext)(name=ext.name, specs=ext.specs, wrap=None,
+                         config={**ext.config, "agents": entries})
+    from core import extend, trust
+    ws = Path(live["workspace"])
+    out = extend.Loaded()
+    extend.load_agents(ws, trust.Store().state(ws) in extend.TRUSTED, out)
+    names = {x["name"] for x in entries}
+    defs = {k: v for k, v in out.agents.items() if k in names or v.source == "builtin"}
+    ext = subagent.agents_extension(defs, live=True, max_parallel=mp)
+    return type(ext)(name=ext.name, specs=ext.specs, wrap=ext.wrap,
+                     config={**ext.config, "agents": entries})

@@ -115,6 +115,13 @@ KINDS: dict[str, Kind] = {
     "extension_changed": Kind(True, ("kind", "name"), "M19"),
     "hook_message": Kind(False, ("hook", "text"), "M19"),
     "prompt_blocked": Kind(False, ("hook", "reason"), "M19"),
+    # M20: background work. task_end is WHEN (the wall clock's, never compared);
+    # task_notice is WHERE its notice entered (compared, served by replay).
+    # agent_progress: a child's turn and tool, for the screen only.
+    "task_start": Kind(True, ("id", "kind", "what", "call_id"), "M20"),
+    "task_end": Kind(True, ("id", "status"), "M20"),
+    "task_notice": Kind(True, ("exchange", "turn", "id", "status"), "M20"),
+    "agent_progress": Kind(False, ("call_id", "agent"), "M20"),
 }
 
 

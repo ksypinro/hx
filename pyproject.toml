@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hx-agent"
-version = "1.2.0"
+version = "1.3.0"
 description = "hx: a coding-agent harness, built one milestone at a time"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}

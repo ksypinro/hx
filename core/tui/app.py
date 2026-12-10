@@ -23,6 +23,8 @@ import sys
 import time
 from pathlib import Path
 
+NOTICE_RUN = 3                  # M20 (A9): notice exchanges in a row, at most
+
 from prompt_toolkit.application import Application, run_in_terminal
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.filters import Condition
@@ -72,6 +74,7 @@ class Tui:
         self.running: dict | None = None               # the tool call in flight (events)
         self.exchange: asyncio.Task | None = None
         self.deferred: list[str] = []                  # / and ! typed while working
+        self.notice_run = 0                             # M20 (A9): notice exchanges in a row
         self.pending: list = []                        # ! output waiting for the next message
         self.last_ctrl_c = 0.0
         self.last_esc = 0.0                             # M17: Esc Esc opens rewind (TUI-6)
@@ -260,7 +263,39 @@ class Tui:
                 out.append(a)
         return out
 
-    async def run_exchange(self, text: str) -> None:
+    # ---- M20: background tasks (TUI-6, A9) ----
+
+    def to_background(self) -> None:
+        """Ctrl+B: the running bash command becomes a task."""
+        tid = self.s.to_background() if self.s is not None else None
+        if tid is None:
+            self.say("Ctrl+B moves a running bash command to the background; none is running")
+        else:
+            self.say(f"moved to the background as {tid} (/tasks lists it)")
+
+    def _watch_tasks(self, s) -> None:
+        bg = getattr(s, "bg", None)
+        if bg is not None:
+            bg.listeners.append(lambda t: self._task_ended(t))
+
+    def _task_ended(self, t) -> None:
+        if t.told or t.why == "session_closed":
+            return
+        self.say(f"task {t.id} {t.status} ({t.what[:40]})", 4.0)
+        if self.exchange is None and self.notice_run < NOTICE_RUN:
+            # Nobody is talking: the notice opens its own exchange. A running
+            # exchange takes it at its next round (A9), so nothing to do then.
+            self.notice_run += 1
+            self.exchange = asyncio.ensure_future(self.run_exchange("", origin="task"))
+
+    async def run_exchange(self, text: str, origin: str | None = None) -> None:
+        if origin == "task":
+            await asyncio.sleep(0)               # let a second ending join this one
+            if not self.s.bg.unannounced():
+                self.exchange = None
+                return
+            return await self._notice_exchange()
+        self.notice_run = 0                      # the person spoke
         self.commit([self.style.paint("› ", "dim") + text.splitlines()[0]]
                     + [self.style.paint("  ", "dim") + x for x in text.splitlines()[1:]])
         att = self.pending + await self._mentions(text)
@@ -277,6 +312,16 @@ class Tui:
                 self.commit([self.style.paint("› ", "dim") + more.splitlines()[0]])
                 r = await self.s.send(more)
         except Exception as exc:                       # noqa: BLE001 -- keep the prompt alive
+            self.commit([self.style.paint(f"! {type(exc).__name__}: {exc}", "fail")])
+        finally:
+            self.exchange = None
+            self.invalidate()
+
+    async def _notice_exchange(self) -> None:
+        self.commit([self.style.paint("· a background task ended", "dim")])
+        try:
+            await self.s.send("", origin="task")
+        except Exception as exc:                       # noqa: BLE001
             self.commit([self.style.paint(f"! {type(exc).__name__}: {exc}", "fail")])
         finally:
             self.exchange = None
@@ -416,6 +461,7 @@ class Tui:
         self.footer = Footer(mode=new.permissions.mode, budget=getattr(new.budget, "tokens", None))
         self.footer.todo = [dict(i) for i in new.tasks.items] or None   # M18: a resumed list
         self.follow_task = asyncio.ensure_future(self.follow(new.events()))
+        self._watch_tasks(new)                           # M20
         self.commit([self.style.paint(f"· session {new.trace.session_id}"
                                       + (f" (resumed: {new.exchange} exchange(s))" if resume else ""),
                                       "dim")])
@@ -599,6 +645,7 @@ class Tui:
         loop = asyncio.get_running_loop()
         asyncio.ensure_future(self._load_paths())
         self.follow_task = asyncio.ensure_future(self.follow(s.events()))
+        self._watch_tasks(s)                             # M20
         sigs = {signal.SIGTERM: ("terminated", 143), signal.SIGHUP: ("hangup", 129),
                 signal.SIGINT: ("sigint", 130)}
         for sig, (why, code) in sigs.items():
