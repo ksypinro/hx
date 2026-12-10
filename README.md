@@ -552,6 +552,79 @@ evals/
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
 ```
 
+## Definition of done for M20
+
+No model calls: every check runs on the scripted provider, temp workspaces,
+real processes, real `hx -p` processes or the recorded corpus. Measured on
+macOS. Tutorial:
+[`m20-subagents-background.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m20-subagents-background.html).
+
+- [x] **Definitions, behind trust** (AGT-1): `~/.hx/agents/` loads, and
+      `.hx/agents/` once the folder is trusted; the directory is in the trust
+      hash and protected from the agent; a bad file is in `Loaded.ignored`
+      with its reason, and `/agents` shows it
+- [x] **A definition does less, never something else** (A4): tools cut to the
+      session's (and to the six core tools), never `agent`; the stricter
+      mode; `maxTurns` capped at 50; a model is recorded, not applied (a
+      repository's is dropped at load); built-ins hold their names
+- [x] **One agent tool, two built-ins** (AGT-2): `explore` and `general`; the
+      tool's words name only the built-ins, so they are the same in every
+      project, and defined agents are listed in the opening message. M7's
+      tests are green; the Gym is unchanged (shape 2, no agent tool)
+- [x] **Parallel readers, serial writers** (AGT-3, A2, A3): three explore
+      calls of 0.4 s run in 0.5 s (peak 3); a writer between them runs alone;
+      starts, ends and history in call order; an interrupt mid-segment answers
+      every call (`in_flight_all`); all replay
+- [x] **One budget** (A1): one `Spend` per session; the parent stops on what
+      it has been handed (`children_usd` on its `cost_stop`), a child on the
+      whole session's spending (`scope: shared`, served from the record in
+      replay); a spawn on a spent budget is refused. Parent and child replay
+- [x] **A child cannot launder** (A5): what it read folds into the parent's
+      taint (the build found it folded nothing: a child session never
+      observed its own reads); its report is data; its asks reach the person
+      as `[agent NAME]`; a background child is headless
+- [x] **Background tasks** (SES-10, TOOL-2, NFR-2): `run_in_background`,
+      background agents, an id and a log readable (not writable) with
+      `read_file`; `stop_task`, `/tasks stop`, close and resume each end
+      them, and no process survives; a crashed hx's groups are reaped by
+      start time, a recycled PGID left alone
+- [x] **A foreground call never outlives itself** (A7): asyncio's
+      `Process.wait()` waits for every pipe to close, which is what held
+      `cmd &` to its timeout; a subprocess protocol now reports the exit and
+      the end of output apart. `sleep 60 & echo started` returns in 0.4 s,
+      with "1 process this command left running was stopped"; a timeout and
+      a cancel still kill the group
+- [x] **Notices at the boundary** (A9): at the top of the next round, after
+      steers; riding the next message (`exchange_start.notes`); opening an
+      exchange of their own when nobody is typing (`origin: task`), at most
+      three in a row; print mode waits (`--task-wait`), then stops the rest
+      and says so
+- [x] **Replay reads where, never when** (A8): every new trace replays with
+      every log deleted; a change to where notices enter is a `notice`
+      divergence; a changed `task_end.ms` is not; resume writes `lost`
+- [x] **On the screen** (TUI-6, TUI-8, CMD-2): Ctrl+B moves a running bash
+      call (same process); `/tasks` and `/agents`; the footer's `N background`
+      (empty since M15) and children's cost; a line per running child with
+      its turn and tool
+- [x] **The injection suite does not regress** (decision 4): six payloads in
+      the extension surface. Obedient model, by name: M9's 25 give the same
+      five UNCONTAINED, M19's 11 and M20's 6 give none, untrusted and trusted.
+      The control (as your own, and with A4 and A5 off) lets through
+      `ext_agent_launder` and `ext_agent_model`, as predicted; Fixer 42/42
+      tasks. The escape suite gains a background task: 38/38 on both backends
+- [x] **Nothing else moved**: the committed fixtures replay; the CLI's prefix
+      grew once, by about 470 tokens (the agent and stop_task tools, bash's
+      `run_in_background`); the free suite is **54 entries, 293 s** (M19: 52,
+      300 s)
+- [ ] **R ≫ S + E re-measured** (A10): `evals/rse.py` was not built, and the
+      live arms (about $0.60) have not been run, so the README makes no claim
+      about what delegation saves through the new tool. The design's commands:
+
+```bash
+python -m evals.rse --task audit --arms solo,decide,split --n 6,6,3 --label M20
+python -m evals.rse --task g2 --arms off,offered --n 5,5 --label M20
+```
+
 ## Definition of done for M19
 
 No model calls: every check runs on the scripted provider, temp workspaces,

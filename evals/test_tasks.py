@@ -130,6 +130,39 @@ def test_a_background_command_reports_by_notice_where_it_entered():
     clean_replay(s.trace)
 
 
+def test_replay_needs_no_log_and_catches_a_moved_notice():
+    """A8: where a notice entered is compared, when it ended is not, and the
+    logs are never read."""
+    import shutil
+    ws, probe = ws_with()
+    td = tempfile.mkdtemp()
+
+    async def go():
+        s = await opened(Slow([says("", bg("c1", "cat ORDER.md")),
+                               says("", call("c2", "read_file", path=probe)),
+                               says("", call("c3", "read_file", path="ORDER.md")),
+                               says("Saw it.")], delay={1: 0.6}), ws, td)
+        await s.send("go")
+        await s.close()
+        return s
+    s = asyncio.run(go())
+    shutil.rmtree(Path(td) / "tasks")                     # every log gone
+    clean_replay(s.trace)
+    # The code moves where notices enter (here: nowhere): replay says so.
+    orig = Session._deliver_notices
+    Session._deliver_notices = lambda self, x, turn: None
+    try:
+        r = asyncio.run(replay(s.trace.path))
+    finally:
+        Session._deliver_notices = orig
+    assert any(d.kind == "notice" for d in r.divergences), r.divergences
+    lines = s.trace.path.read_text().splitlines()
+    timed = Path(td) / "timed.jsonl"
+    timed.write_text("\n".join(json.dumps({**json.loads(x), **({"ms": 1} if json.loads(x).get(
+        "type") == "task_end" else {})}) for x in lines) + "\n")
+    assert not asyncio.run(replay(timed)).divergences
+
+
 def test_a_task_that_ends_between_messages_rides_the_next_one():
     ws, probe = ws_with()
     td = tempfile.mkdtemp()
