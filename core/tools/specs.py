@@ -66,6 +66,25 @@ SHAPES_BY_VERSION = {
                                 'timeout': {'type': 'integer'}},
                  'required': ['cmd']}},
 }
+# M20: bash may start a background task. The parameter's words live IN the
+# shape, not in a component: an evolver that could rewrite them could also
+# talk the model into leaving servers running, and the guard has no test for
+# that. Only the CLI runs shape 3; the Gym and the evals stay on 2.
+SHAPES_BY_VERSION[3] = {
+    **SHAPES_BY_VERSION[2],
+    'bash': {'type': 'object',
+             'properties': {'cmd': {'type': 'string'},
+                            'timeout': {'type': 'integer'},
+                            'run_in_background': {
+                                'type': 'boolean',
+                                'description': (
+                                    "true: start the command and return at once with a "
+                                    "task id (b1, b2, ...) and its output file; you get a "
+                                    "notice when it ends. For servers and watchers that "
+                                    "must keep running, and builds or tests over a few "
+                                    "minutes. Without it, anything the command leaves "
+                                    "running is stopped when the call ends.")}},
+             'required': ['cmd']}}
 SHAPE_VERSION = 2                    # what a new session runs with
 
 

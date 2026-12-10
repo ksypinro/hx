@@ -373,14 +373,20 @@ def test_profile_is_the_gyms():
     # M18 (P8): the Gym's extensions, plus the planning tools -- which the
     # Gym never gets, so its prefix stays comparable (K8). Headless: no ask_user.
     planning = {"name": "planning", "tools": ["exit_plan", "todo"]}
-    assert full["extensions"] == [e.to_json() for e in exts] + [planning], \
+    # M20: the agent tool (built-ins only here) and background work -- CLI
+    # only, like planning; the Gym keeps M7's search subagent per task.
+    from ext import agents as ag, background, subagent
+    m20 = [subagent.agents_extension(dict(ag.BUILTINS)).to_json(),
+           background.extension().to_json()]
+    assert full["extensions"] == [e.to_json() for e in exts] + [planning] + m20, \
         "not the Gym's extensions"
+    assert full["tool_shapes"] == 3
     assert full["memory"] and "pytest" in full["memory"]
 
     bare = bed.run("-p", "hi", "--bare", "--output-format", "stream-json").of("session_start")[0]
     assert bare["profile"] == "bare"
     # The planning tools are not a customisation: --bare keeps them, as it keeps the gate.
-    assert (bare["hooks"], bare["extensions"], bare["memory"]) == (None, [planning], None)
+    assert (bare["hooks"], bare["extensions"], bare["memory"]) == (None, [planning] + m20, None)
     # Customisations off, protections on.
     assert bare["security"] and bare["security"] == {**full["security"],
                                                        "nonce": bare["security"].get("nonce")}
@@ -462,7 +468,7 @@ def test_shapes_are_versioned():
         assert "tool_shapes" not in start[0], f.name    # recorded before M12: version 1
         replays(f)
     r = Bed().run("-p", "hi", "--output-format", "stream-json")
-    assert r.of("session_start")[0]["tool_shapes"] == 2
+    assert r.of("session_start")[0]["tool_shapes"] == 3      # M20: the CLI's bash
     replays(r.trace)
 
 
@@ -832,6 +838,35 @@ def test_every_run_matches_the_schema():
             missing = set(promised.get(obj["type"], ())) - set(obj)
             assert not missing, f"{obj['type']} without {sorted(missing)}"
 
+
+
+# ---------- M20: background tasks in print mode (A9) ----------------------------------
+
+def test_print_mode_waits_for_a_task_and_its_notice_opens_an_exchange():
+    bed = Bed(files={"a.txt": "one\n"},
+              script=[calls(bash("cat a.txt", run_in_background=True)), says("started it"),
+                      says("the task printed one line")])
+    r = bed.run("-p", "go", "--output-format", "stream-json")
+    assert r.code == 0, r.stderr
+    starts = r.of("exchange_start")
+    assert [s.get("origin") for s in starts] == [None, "task"], starts
+    assert r.result["result"] == "the task printed one line", r.result
+    replays(r.trace)
+
+
+def test_print_mode_stops_a_task_after_task_wait_and_says_so():
+    bed = Bed(files={"a.txt": "one\n"},
+              script=[calls(bash("tail -f a.txt", run_in_background=True)), says("started it"),
+                      says("it was stopped")])
+    t0 = time.monotonic()
+    r = bed.run("-p", "go", "--output-format", "stream-json", "--task-wait", "1")
+    assert r.code == 0 and time.monotonic() - t0 < 15, (r.code, r.stderr)
+    ends = r.of("task_end")
+    assert ends and ends[0]["why"] == "print_wait", ends
+    note = [n for n in r.of("exchange_start")[-1].get("notes") or () if n["kind"] == "task"]
+    assert note and note[0]["status"] == "stopped", r.of("exchange_start")
+    assert not survivors("tail -f a.txt")
+    replays(r.trace)
 
 if __name__ == "__main__":
     t_all = time.monotonic()

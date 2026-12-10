@@ -91,7 +91,8 @@ def test_absent_headless_present_with_stdio():
     init = p.wait_for(lambda o: o.get("type") == "init")
     p.close_stdin()
     p.finish()
-    assert init["tools"][-3:] == ["exit_plan", "todo", "ask_user"], init["tools"]
+    m19 = [t for t in init["tools"] if t not in ("agent", "stop_task")]   # M20's come after
+    assert m19[-3:] == ["exit_plan", "todo", "ask_user"], init["tools"]
     # A headless model that calls it anyway gets an ordinary unknown-tool error.
     bed = Bed(script=SCRIPT)
     r = bed.run("-p", "hi", "--output-format", "json")

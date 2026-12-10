@@ -259,7 +259,8 @@ def test_headless_plan_mode_returns_the_plan_and_changes_nothing():
     assert not rec.of("mode_changed")                            # P3: still in plan mode
     end = rec.of("tool_call_end")[1]
     assert end["error_kind"] == "unattended" and "final reply" in end["output"], end
-    assert rec.of("session_start")[0]["tools"][-2:] == ["exit_plan", "todo"]   # no ask_user
+    tools = [t for t in rec.of("session_start")[0]["tools"] if t not in ("agent", "stop_task")]
+    assert tools[-2:] == ["exit_plan", "todo"]   # no ask_user (M20's two come after)
 
 
 def test_exit_plan_outside_plan_mode_and_with_no_plan():

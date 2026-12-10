@@ -46,8 +46,9 @@ class Harness:
     """A Tui with a scripted Session behind it, driven by keystrokes."""
 
     def __init__(self, script, files=None, mode="acceptEdits", stream=False, learn=False,
-                 checkpoints=False, planning=False):
+                 checkpoints=False, planning=False, background=False):
         self.script, self.files, self.mode = script, files or {}, mode
+        self.background = background                    # M20: tasks, shape 3
         self.stream, self.learn, self.checkpoints = stream, learn, checkpoints
         self.planning = planning                        # M18: the three tools and ui.ask
 
@@ -79,6 +80,11 @@ class Harness:
         if self.planning:
             from ext import planning
             extra = {"extensions": (planning.extension(live=True),), "ask": self.ui.ask}
+        if self.background:
+            from core.tools.specs import build as build_specs
+            from ext import background
+            extra = {"extensions": (background.extension(live=True),), "tool_shapes": 3,
+                     "specs": build_specs(shapes=3)}
         self.s = await Session.open(self.ws, model, self.trace, env=None, project_memory="",
                                     permissions=perms, approve=self.ui.approve_tool,
                                     stream=self.stream, checkpoints=self.checkpoints, **extra)
@@ -601,6 +607,55 @@ def test_shift_tab_into_plan_says_what_it_means():
             return h.ui.note
     from core.commands import PLAN_ON_TEXT
     assert run(go()) == PLAN_ON_TEXT
+
+
+
+def test_ctrl_b_moves_the_running_command_and_tasks_lists_it():
+    """M20 (TUI-6): Ctrl+B mid-command; /tasks lists it; /tasks stop ends it."""
+    script = [{"calls": [{"name": "bash", "args": {"cmd": "echo before; tail -f a.txt",
+                                                   "timeout": 60}}]},
+              {"text": "it runs in the background"}]
+
+    async def go():
+        async with Harness(script, files={"a.txt": "one\n"}, mode="bypass",
+                           background=True) as h:
+            h.type("go\r")
+            await h.until(lambda: h.s.layer.current is not None)
+            await asyncio.sleep(0.3)
+            h.type("\x02")                                 # Ctrl+B
+            await h.idle()
+            out = [e for e in h.events("tool_call_end")][0]["output"]
+            h.type("/tasks\r")
+            await h.until(lambda: "running" in "".join(h.ui.screen.printed + h.ui.screen.pending))
+            listed = "".join(h.ui.screen.printed + h.ui.screen.pending)
+            during = h.ui.footer.text(120)
+            h.type("/tasks stop b1\r")
+            await h.until(lambda: bool(h.events("task_end")))
+            await h.until(lambda: "background" not in h.ui.footer.text(120))
+            return out, listed, h.events("task_end"), during
+    out, listed, ends, during = run(go())
+    assert "1 background" in during, during
+    assert "moved to the background by the person as task b1" in out, out
+    assert "running" in listed and "tail -f a.txt" in listed, listed
+    assert ends and ends[0]["why"] == "/tasks", ends
+
+
+def test_a_task_that_ends_while_idle_opens_its_own_exchange():
+    """M20 (A9): nobody is typing, so the notice is an exchange of its own."""
+    script = [{"calls": [{"name": "bash", "args": {"cmd": "cat a.txt",
+                                                   "run_in_background": True}}]},
+              {"text": "started it"}, {"text": "it printed one line"}]
+
+    async def go():
+        async with Harness(script, files={"a.txt": "one\n"}, mode="bypass",
+                           background=True) as h:
+            h.type("go\r")
+            await h.until(lambda: len(h.events("exchange_end")) >= 2, timeout=10)
+            return h.events("exchange_start")
+    starts = run(go())
+    assert starts[-1].get("origin") == "task", starts[-1]
+    notes = [n for n in starts[-1].get("notes") or () if n["kind"] == "task"]
+    assert notes and notes[0]["id"] == "b1" and "one" in notes[0]["tail"], starts[-1]
 
 
 if __name__ == "__main__":

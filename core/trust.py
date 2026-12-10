@@ -26,7 +26,8 @@ from pathlib import Path
 # Every file of workspace CONFIGURATION: what trust pins, and what the floor and
 # the sandbox keep out of the agent's reach. A trailing "/" is a directory: every
 # file under it. M19 adds hooks, skills and commands; M20 .hx/agents/; M21 .mcp.json.
-CONFIG_FILES = (".hx/settings.json", ".hx/hooks/", ".hx/skills/", ".hx/commands/")
+CONFIG_FILES = (".hx/settings.json", ".hx/hooks/", ".hx/skills/", ".hx/commands/",
+                ".hx/agents/")
 SKIP = ("__pycache__", ".DS_Store")
 
 

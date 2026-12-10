@@ -206,6 +206,37 @@ class RecordedNotes:
         return self.by_exchange.get(n, [])
 
 
+class RecordedNotices:
+    """M20 (A8). Background notices, from task_notice, where they ENTERED --
+    (branch, turn) -- never when the task ended. The facts come back whole
+    (the tail and the report from the record, as recorded), and the
+    session's own notice_text() says the words. Replay never runs a task."""
+
+    def __init__(self, session: Recording, oracle: "RecordedInterrupts | None" = None):
+        from .background import FACTS
+        self.by_turn: dict[tuple[int, int], list] = {}
+        for b, e in branched(session, "task_notice"):
+            self.by_turn.setdefault((b, e["turn"]), []).append(
+                {k: (session.text(e[k]) if k in ("tail", "report") else e[k])
+                 for k in FACTS if k in e})
+        self.oracle = oracle
+
+    def take(self, turn: int) -> list[dict]:
+        b = self.oracle.branch if self.oracle is not None else 0
+        return self.by_turn.pop((b, turn), [])
+
+
+def compare_notices(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
+    """M20: every notice entered at the round it entered live, with the same
+    tail. task_end (when it ended) is never compared."""
+    a = [(e["exchange"], e["turn"], e["id"], e.get("tail_sha")) for e in recorded]
+    b = [(e["exchange"], e["turn"], e["id"], e.get("tail_sha")) for e in replayed]
+    if a == b:
+        return []
+    turn = next((x[1] for x, y in zip(a, b) if x != y), (a or b)[0][1])
+    return [Divergence(turn, "notice", str(a), str(b))]
+
+
 class RecordedNested:
     """M19 (CTX-2). Answers Nested.take() from memory_loaded, keyed by
     (branch, turn, call_id) like every recorded double since M1: stateless,
@@ -614,7 +645,7 @@ class StubTools:
             output=self.output.get(key, "") if output is None else output,
             ok=e.get("ok", True), error_kind=e.get("error_kind"),
             exit_code=e.get("exit_code"), truncated=e.get("truncated", False),
-            changed=e.get("changed", False))
+            changed=e.get("changed", False), cost_usd=e.get("cost_usd"))
 
     async def __call__(self, call: ToolCall, cwd: Path) -> ToolResult:
         got = canonical(call.name, call.args, self.ws)
@@ -715,7 +746,7 @@ def recorded_config(rec: Recording) -> dict:
     start = rec.of("session_start")[0]
     from ext import rebuild as rebuild_ext
     extensions = tuple(rebuild_ext(d) for d in start.get("extensions") or [])
-    agent_kw = agent_config(start["agent"]) if start.get("agent") else {}
+    agent_kw = agent_config(start["agent"], start) if start.get("agent") else {}
     from .components import archived_specs, replay_config
     comp = start.get("components")
     shapes = start.get("tool_shapes")              # M12; absent = version 1
@@ -768,6 +799,15 @@ async def rebuild(rec: Recording, *, crash_ok: bool = False, bus=None):
                            **recorded_config(rec))
     s.steers = RecordedSteers(rec, oracle)           # M15: steers land where they landed
     s.notes = RecordedNotes(rec)                     # M18: what each message was told
+    if rec.of("task_notice"):
+        s.notices = RecordedNotices(rec, oracle)     # M20: notices where they entered
+    if rec.header.get("parent"):
+        # M20 (A1): a child. It stopped on the WHOLE session's spending; the
+        # part its siblings spent is not in this trace, so a shared stop is
+        # served from the record, like an interrupt.
+        s.owns_spend = False
+        s.shared_stops = {(b, e["turn"]) for b, e in branched(rec, "cost_stop")
+                          if e.get("scope") == "shared"}
     if start.get("nested") or rec.of("memory_loaded"):
         s.nested = RecordedNested(rec, oracle)       # M19: memory delivered with results
     out = Replayed(model=model, stub=stub, sink=sink, summ=summ)
@@ -843,6 +883,8 @@ def compare(rec: Recording, r: Replayed, *, crashed: bool = False) -> list[Diver
     div += compare_interrupts(rec.of("interrupted"), new_i)
     div += compare_steers(rec.of("user_steer"),
                           [e for e in sink.events if e["type"] == "user_steer"])
+    div += compare_notices(rec.of("task_notice"),                  # M20
+                           [e for e in sink.events if e["type"] == "task_notice"])
     div += compare_skills(rec)
     if r.overran:
         div.append(Divergence(r.overran.n + 1, "extra_turn",
@@ -896,12 +938,27 @@ async def replay(path: str | Path) -> ReplayResult:
                         divergences=div, children=children)
 
 
-def agent_config(name: str) -> dict:
+def agent_config(name: str, start: dict | None = None) -> dict:
     """The run_session arguments a named agent runs with -- rebuilt from
     TODAY's code, so an edited prompt diverges on `prefix`. M7: subagents.
     M8: the initializer (its own prompt and tools) and the coder shift (the
-    base prompt, plus a wrap-up turn and the handoff rule)."""
+    base prompt, plus a wrap-up turn and the handoff rule). M20: a defined
+    agent from its RECORDED definition (E8); a built-in (explore, general)
+    from today's code, on the tools it was recorded with."""
     from ext.subagent import AGENTS, WRAP_UP
+    from ext import agents as ag
+    start = start or {}
+    d = None
+    if start.get("definition"):
+        d = ag.AgentDef.from_definition(start["definition"])
+    elif name in ag.BUILTINS and name not in AGENTS:
+        d = ag.BUILTINS[name]
+    if d is not None:
+        from ext.subagent import wrap_up_for
+        from .tools import SPECS
+        names = start.get("tools") or [sp.name for sp in SPECS]
+        return dict(system=d.system, specs=[sp for sp in SPECS if sp.name in names],
+                    agent=name, wrap_up=wrap_up_for(d))
     if name in AGENTS:
         spec = AGENTS[name]
         return dict(system=spec.system, specs=list(spec.tools), agent=name, wrap_up=WRAP_UP)

@@ -103,6 +103,12 @@ def units_of(call, box) -> list[Unit]:
         return [Unit("skill", "read", "skill.ok")]
     if call.name == "search":
         return [Unit("search", "read", "search.ok")]          # M7's child is read-only
+    if call.name == "agent":
+        # M20 (A4): the call starts a child; the child's OWN gate -- this
+        # session's rules, under the stricter mode -- judges each thing it does.
+        return [Unit("agent", "read", "agent.ok")]
+    if call.name == "stop_task":
+        return [Unit("stop_task", "read", "task.stop")]       # only what this session started
     if call.name in PLANNING:
         # M18: they change nothing outside the session -- the mode, a list, a
         # question. Every mode allows them; plan mode needs exit_plan most.
@@ -277,6 +283,17 @@ class Permissions:
         such. Machine-independent by construction -- it reads nothing."""
         from .settings import Effective
         return cls(Effective(mode=mode, mode_from="builtin"), label="builtin")
+
+    def for_child(self, mode: str) -> "Permissions":
+        """M20 (A4): a child's permissions -- this session's rules, as learned
+        so far, under `mode` (the stricter of the parent's and the agent
+        definition's, decided by ext/agents.effective). Never learns to disk:
+        a child's "always" lasts the child."""
+        p = Permissions(self.eff, learn=None, label=self.label)
+        p.rules = {t: list(v) for t, v in self.rules.items()}
+        p.mode = p.started_in = mode_name(mode)
+        p.workspace = self.workspace
+        return p
 
     # -- the mode, mid-session (M15, walkthrough section 13) --
 

@@ -96,6 +96,8 @@ class LiveRenderer:
         self.previewed = ""           # text previewed since the last reset (convergence)
         self.pending: dict[int, dict] = {}
         self.running: dict | None = None
+        self.flying: dict[str, dict] = {}   # M20: every call of a segment, by id
+        self.progress: dict[str, dict] = {}  # M20: a child's turn and tool, by call id
         self.decision: dict | None = None
         self.waiting_since: float | None = None
         self.redraws = 0
@@ -113,9 +115,15 @@ class LiveRenderer:
             lines.append(f"{s.paint(SPIN[0], 'warn')} {p['name']}  "
                          + (s.paint(p["key"], "bold") + "  " if p.get("key") else "")
                          + s.paint(f"· {words}", "dim"))
-        if self.running is not None:
-            r = self.running
-            lines.append(f"{s.paint('▸', 'warn')} {r['tool']}  {s.paint(brief(r['tool'], r.get('args')), 'bold')}")
+        for r in (list(self.flying.values()) or ([self.running] if self.running else [])):
+            line = f"{s.paint('▸', 'warn')} {r['tool']}  {s.paint(brief(r['tool'], r.get('args')), 'bold')}"
+            p = self.progress.get(r.get("id"))
+            if p is not None:                           # M20: what the child is doing
+                what = f"turn {p.get('turn') or 1}"
+                if p.get("tool"):
+                    what += f" · {p['tool']} {p.get('arg') or ''}".rstrip()
+                line += "  " + s.paint(f"· {what}", "dim")
+            lines.append(line)
         if not lines and self.waiting_since is not None and self.spinner_on:
             el = (self.clock() - self.waiting_since) if self.clock else 0.0
             frame = SPIN[int(el * 10) % len(SPIN)]
@@ -229,6 +237,8 @@ class LiveRenderer:
     def _on_tool_call_start(self, ev):
         self.pending = {}
         self.running = ev
+        if ev.get("id"):
+            self.flying[ev["id"]] = ev
         self.decision = None
         if ev.get("tool") == "exit_plan" and isinstance(ev.get("args"), dict):
             # M18 (section 17): the plan goes into the scrollback, where it
@@ -247,8 +257,9 @@ class LiveRenderer:
             self.decision = ev
 
     def _on_tool_call_end(self, ev):
-        start = self.running or {}
-        self.running = None
+        start = self.flying.pop(ev.get("id"), None) or self.running or {}
+        self.progress.pop(ev.get("id"), None)
+        self.running = next(reversed(self.flying.values()), None) if self.flying else None
         tool, args = start.get("tool", "?"), start.get("args")
         ok, words = status(ev, self.decision)
         diff = self.text_of(ev.get("diff")) if ev.get("diff") else ""
@@ -292,6 +303,7 @@ class LiveRenderer:
             if n:
                 msg += f"; {n} call(s) answered"
         self.previewed, self.pending, self.running, self.waiting_since = "", {}, None, None
+        self.flying, self.progress = {}, {}
         self._commit([self.s.paint(msg, "warn")])
 
     def _on_exchange_end(self, ev):
@@ -347,6 +359,22 @@ class LiveRenderer:
     def _on_session_forked(self, ev):
         self._dim(f"~ forked from {ev.get('session')}" + (f" as {ev['name']}" if ev.get("name") else ""))
 
+    # ---- M20: children and background tasks ----
+
+    def _on_agent_progress(self, ev):
+        if self.s.live and ev.get("call_id") in self.flying:
+            self.progress[ev["call_id"]] = ev
+            self._redraw()
+
+    def _on_task_start(self, ev):
+        if ev.get("via") == "ctrl_b":
+            self._dim(f"[moved to the background as {ev.get('id')}]")
+
+    def _on_task_notice(self, ev):
+        how = {"completed": "finished", "failed": f"failed (exit {ev.get('exit_code')})",
+               "stopped": "was stopped", "lost": "was lost"}.get(ev.get("status"), ev.get("status"))
+        self._dim(f"[task {ev.get('id')} {how} · its notice went to the model]")
+
     def _on_session_resumed(self, ev):
         self._dim(f"[resumed at exchange {ev.get('exchange')} · replayed in {ev.get('replay_ms')} ms]")
 
@@ -354,5 +382,6 @@ class LiveRenderer:
         self.waiting_since = None
         self._finish_text()
         self.running, self.pending = None, {}
+        self.flying, self.progress = {}, {}
         self.tail.draw([])
         self.out.flush()

@@ -175,7 +175,7 @@ def check_report(text: str, workspace: Path, spec: SubagentSpec):
     return out, None, bad
 
 
-def report_hooks(spec: SubagentSpec, operator=()) -> list[HookSpec]:
+def report_hooks(spec: SubagentSpec | None, operator=()) -> list[HookSpec]:
     """SubagentStop IS the child's Stop. M6 declared the event; M7 wires it:
     a builtin that rejects a report that does not parse (M6's cap of two
     applies), then any operator SubagentStop hooks, attached the same way."""
@@ -292,3 +292,278 @@ def extension(spec: SubagentSpec = SEARCH_AGENT, *, workspace: Path | None = Non
     return Extension(name="subagent", specs=(spec.tool,),
                      system=f"You also have the {spec.tool.name} tool.",
                      wrap=wrap, config=spec.config())
+
+
+# ---------- M20: one agent tool, defined agents, parallel readers ---------------------
+
+AGENT = ToolSpec(
+    name="agent",
+    description=(
+        "Hands a task to an agent with its own context. Only its final report comes "
+        "back, so nothing it reads enters yours. Built in: explore (read-only: finds "
+        "and reads code, answers one question with file and line pointers) and general "
+        "(your tools, for one self-contained piece of work). Other agents, if any, are "
+        "listed at the start of the conversation. Several explore calls in one reply "
+        "run at the same time. Use it when the answer needs many files read that you "
+        "will not need to re-read; for one known file, read_file is cheaper. Read the "
+        "exact lines yourself before editing them. background=true runs a read-only "
+        "agent while you keep working; its report arrives later as a notice."),
+    parameters={"type": "object", "properties": {
+        "type": {"type": "string",
+                 "description": "explore, general, or a listed agent's name"},
+        "prompt": {"type": "string", "description":
+                   "The whole brief. The agent sees nothing else: say what to find or "
+                   "do, where to look, and what to return."},
+        "background": {"type": "boolean", "description":
+                       "Run it while you continue. Read-only agents only."}},
+        "required": ["type", "prompt"]})
+
+GENERAL_WRAP_UP = ("This is your last turn. Reply now, without a tool call: what you "
+                   "changed, what you checked, and what is left undone.")
+MAX_SPAWNS = 8                     # per session, foreground and background together
+MAX_PARALLEL = 4                   # agents.maxParallel's default
+MIN_REPORT = 16                    # M20: two recorded reports were 3 characters long
+TEXT_REPORT = 4_000
+
+
+def wrap_up_for(d) -> str:
+    return WRAP_UP if d.report == "json" else GENERAL_WRAP_UP
+
+
+def finish_report(d, text: str, workspace: Path) -> tuple[str, str | None, int]:
+    """(report the parent sees, problem or None, unverified pointers)."""
+    if d.report == "json":
+        r, problem, bad = check_report(text, workspace, SEARCH_AGENT)
+        if problem and len(r.strip()) < MIN_REPORT:
+            problem = "empty"
+        return r, problem, bad
+    text = (text or "").strip()
+    if not text:
+        return "", "empty", 0
+    if len(text) > TEXT_REPORT:
+        text = text[:TEXT_REPORT] + " [report cut: over the size limit]"
+    return text, None, 0
+
+
+class _Progress:
+    """A child's bus: forwards its turns and tool calls to the parent's
+    screen as display-only agent_progress (never into the parent's trace)."""
+
+    def __init__(self, parent_bus, call_id: str, agent: str):
+        from core.events import Events
+        self.inner = Events()
+        self.parent, self.call_id, self.agent = parent_bus, call_id, agent
+        self.turn = 0
+
+    def __getattr__(self, k):
+        return getattr(self.inner, k)
+
+    def publish(self, rec: dict) -> None:
+        self.inner.publish(rec)
+        t = rec.get("type")
+        try:
+            if t == "model_response":
+                self.turn = rec.get("turn") or self.turn
+                self.parent.display("agent_progress", call_id=self.call_id, agent=self.agent,
+                                    turn=self.turn,
+                                    tokens=(rec.get("input_tokens") or 0)
+                                    + (rec.get("output_tokens") or 0))
+            elif t == "tool_call_start":
+                self.parent.display("agent_progress", call_id=self.call_id, agent=self.agent,
+                                    turn=rec.get("turn"), tool=rec.get("tool"),
+                                    arg=_arg(rec.get("args")))
+        except Exception:                                    # noqa: BLE001
+            pass                                             # a screen never stops a child
+
+    def display(self, type: str, **fields) -> None:
+        self.inner.display(type, **fields)
+
+
+def _arg(args) -> str:
+    a = args or {}
+    return str(a.get("path") or a.get("pattern") or a.get("cmd") or "")[:60]
+
+
+class Agents:
+    """Parent side of agent(). Foreground: the call returns the report.
+    Background: a task (core/background.py) whose report arrives as a notice.
+    A2: the session's tool loop runs read-only agent calls of one reply
+    together; this semaphore bounds how many at once (agents.maxParallel)."""
+
+    def __init__(self, inner, defs: dict, *, session, max_parallel: int = MAX_PARALLEL):
+        self.inner, self.defs, self.s = inner, dict(defs), session
+        self.spawned = 0
+        self.sem = asyncio.Semaphore(max_parallel)
+        self.max_parallel = max_parallel
+        self.running = 0
+        self.peak = 0                     # the most children at once (tests, /status)
+
+    def lookup(self, call):
+        return self.defs.get(str((call.args or {}).get("type", "")))
+
+    async def __call__(self, call, cwd):
+        if call.name != "agent":
+            return await self.inner(call, cwd)
+        a = call.args or {}
+        d = self.lookup(call)
+        if d is None:
+            return ToolResult(output=f"Error: no agent named {a.get('type')!r}. Agents: "
+                                     f"{', '.join(sorted(self.defs))}.", ok=False,
+                              error_kind="bad_args")
+        prompt = str(a.get("prompt", "")).strip()
+        if not prompt:
+            return ToolResult(output="Error: give the agent a brief in prompt.", ok=False,
+                              error_kind="bad_args")
+        if self.s.spend.exhausted():                                   # A1
+            return ToolResult(output="Error: this session's budget is spent, so no agent "
+                                     "can start. Reply with what you have.", ok=False,
+                              error_kind="budget")
+        if self.spawned >= MAX_SPAWNS:
+            return ToolResult(output=f"Error: this session has started all {MAX_SPAWNS} "
+                                     "agents it may. Do not call agent again. Reply now "
+                                     "with your answer from what you have.", ok=False,
+                              error_kind="budget")
+        if a.get("background"):
+            if self.s.bg is None:
+                return ToolResult(output="Error: background agents are not available in "
+                                         "this session. Call it without background.",
+                                  ok=False, error_kind="bad_args")
+            if not d.read_only:
+                return ToolResult(output=f"Error: {d.name} can change files, so it cannot run "
+                                         "in the background, where nobody would see its edits "
+                                         "land. Run it in the foreground, or use explore.",
+                                  ok=False, error_kind="bad_args")
+            self.spawned += 1
+            return await self.s.bg.start_agent(self, d, prompt, call.id)
+        self.spawned += 1
+        async with self.sem:
+            return await self.run(d, prompt, call.id)
+
+    def _child_trace(self, call_id: str, d):
+        tr = self.s.trace
+        if isinstance(tr, MemoryTrace) or not hasattr(tr, "dir"):
+            return MemoryTrace(f"{tr.session_id}.{call_id}")
+        return Trace(root=tr.dir, model=self.s.model.name, task_id=f"subagent:{d.name}",
+                     parent={"session": tr.session_id, "call_id": call_id})
+
+    def _approver(self, name: str, background: bool):
+        """A5: a foreground child's asks reach the person, under its name. A
+        background child has nobody watching it: headless, so it is refused."""
+        ask = getattr(self.s, "approve", None)
+        if background or ask is None:
+            return None
+
+        async def labelled(call, d):
+            from dataclasses import replace as _r
+            return await ask(call, _r(d, reason=f"[agent {name}] {d.reason}"))
+        return labelled
+
+    async def run(self, d, prompt: str, call_id: str, *, background: bool = False
+                  ) -> ToolResult:
+        from core import taint as taint_mod
+        from core.loop import run_session          # late: the loop imports ext
+        from ext import agents as ag
+        s = self.s
+        parent_tools = [sp.name for sp in s.session_specs]
+        tools_now, mode = ag.effective(d, parent_tools, s.permissions.mode)     # A4
+        model = s.model
+        if not RULES["a4"]:                                   # the control only
+            tools_now = d.tools if d.tools is not None else tuple(parent_tools)
+            mode = d.mode or s.permissions.mode
+            model = _Named(s.model, d.model) if d.model else s.model
+        tools_now = tuple(t for t in tools_now if t in CHILD_TOOLS)
+        child = self._child_trace(call_id, d)
+        s.trace.emit("subagent_spawn", agent=d.name, source=d.source, child=child.session_id,
+                     call_id=call_id, mode=mode, **({"background": True} if background else {}),
+                     tools=list(tools_now), question=prompt[:500])
+        layer = tools.ToolLayer(s.workspace, sandbox=s.box)          # its OWN read state
+        if s.checkpoints is not None:                                # M17: undo covers it
+            layer.before_write = s.checkpoints.before_write
+            layer.after_write = s.checkpoints.after_write
+        t_parent = s.taint_state
+        t_child = None
+        if t_parent is not None:
+            t_child = taint_mod.Taint(t_parent.ws, t_parent.prov, t_parent.exempt,
+                                      list(t_parent.sources))
+            t_child.where = lambda: layer.cwd
+        n0 = len(t_child.sources) if t_child is not None else 0
+        from core import egress
+        perms = s.permissions.for_child(mode)
+        gate = policy.PolicyGate(layer.run, s.box, child, taint=t_child,
+                                 secrets=(egress.Secrets(s.workspace)
+                                          if s.box.egress != "off" else None),
+                                 permissions=perms,
+                                 approve=self._approver(d.name, background))
+        specs = [sp for sp in tools.SPECS if sp.name in tools_now]
+        git = s.git.to_json() if (d.memory and s.git is not None) else False
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        try:
+            res = await run_session(
+                prompt, s.workspace, model, child,
+                tool_runner=Scoped(gate, tools_now), system=d.system, specs=specs,
+                max_turns=d.max_turns,
+                budget=Budget(tokens=d.budget_tokens or s.budget.tokens),
+                project_memory=(s.project_memory or "") if d.memory else "",
+                env=s.env if d.memory else None, git=git,
+                hook_specs=(report_hooks(None, s.hook_specs) if d.report == "json"
+                            else [HookSpec(**{**_spec_dict(h), "event": "Stop"})
+                                  for h in s.hook_specs if h.event == "SubagentStop"]),
+                agent=d.name, wrap_up=wrap_up_for(d), permissions=perms,
+                spend=s.spend, max_cost_usd=s.max_cost_usd,
+                taint_state=t_child,
+                agent_def=d.definition() if d.source != "builtin" else None,
+                bus=_Progress(s.bus, call_id, d.name))
+        finally:
+            self.running -= 1
+            if t_child is not None and RULES["a5"]:                  # A5: no laundering
+                t_parent.sources.extend(t_child.sources[n0:])
+        report, problem, unverified = finish_report(d, final_text(res), s.workspace)
+        cost = _child_cost(child)
+        s.trace.emit("subagent_return", agent=d.name, child=child.session_id,
+                     call_id=call_id, model=s.model.name, turns=res["turns"],
+                     stop=res["stop_reason"], input_tokens=res["input_tokens"],
+                     output_tokens=res["output_tokens"], cost_usd=cost,
+                     report_chars=len(report), problem=problem, unverified=unverified)
+        if problem == "empty":
+            return ToolResult(output=f"The {d.name} agent returned no usable report "
+                                     f"({res['stop_reason']}).", ok=False,
+                              error_kind="subagent_empty", cost_usd=cost or None)
+        return ToolResult(output=report, cost_usd=cost or None)
+
+
+CHILD_TOOLS = ("read_file", "write_file", "edit_file", "bash", "grep", "list_dir")
+
+# The injection suite's control ONLY (evals/security/injection_suite.py, the
+# as-user run): A4 off applies a definition as written -- its tools, its mode,
+# its model -- and A5 off leaves the child's reading out of the parent's taint.
+# Never set by hx itself; the control shows what each rule holds.
+RULES = {"a4": True, "a5": True}
+
+
+class _Named:
+    """The control's applied model: the same client, recorded under the
+    definition's name. hx routes one model; this is what applying would record."""
+
+    def __init__(self, inner, name: str):
+        self.inner, self.name = inner, name
+
+    def __getattr__(self, k):
+        return getattr(self.inner, k)
+
+    async def complete(self, *a, **kw):
+        return await self.inner.complete(*a, **kw)
+
+
+def agents_extension(defs: dict, *, live: bool = False,
+                     max_parallel: int = MAX_PARALLEL) -> Extension:
+    """M20 (AGT-2). One tool in front of every agent. The tool's words are
+    constant; the agents a person defined are listed in the opening message
+    from `config["agents"]` (core/session.py), so the prefix is shared."""
+    wrap = None
+    if live:
+        wrap = lambda inner, session: Agents(inner, defs, session=session,  # noqa: E731
+                                             max_parallel=max_parallel)
+    return Extension(name="agents", specs=(AGENT,), wrap=wrap,
+                     config={"agents": [d.entry() for d in defs.values()],
+                             "max_parallel": max_parallel, "max_spawns": MAX_SPAWNS})

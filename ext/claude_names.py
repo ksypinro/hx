@@ -13,7 +13,9 @@ from pathlib import Path
 
 TOOL = {"read_file": "Read", "write_file": "Write", "edit_file": "Edit", "bash": "Bash",
         "grep": "Grep", "list_dir": "Glob", "skill": "Skill", "search": "Agent",
-        "exit_plan": "ExitPlanMode", "todo": "TodoWrite", "ask_user": "AskUserQuestion"}
+        "exit_plan": "ExitPlanMode", "todo": "TodoWrite", "ask_user": "AskUserQuestion",
+        # M20: after "search", so Agent maps back to the agent tool
+        "agent": "Agent", "stop_task": "TaskStop"}
 FROM = {v: k for k, v in TOOL.items()}
 MODE = {"default": "default", "acceptEdits": "acceptEdits", "plan": "plan",
         "dontAsk": "dontAsk", "bypass": "bypassPermissions"}

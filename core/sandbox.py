@@ -84,9 +84,107 @@ class Limits:
 @dataclass(frozen=True)
 class Completed:
     output: str
-    exit_code: int
+    exit_code: int | None
     killed: bool = False
     reason: str = ""
+    swept: int = 0          # M20 (A7): processes the end-of-call sweep stopped
+    detached: bool = False  # M20: moved to the background (Ctrl+B) before it ended
+
+
+DRAIN_S = 0.2               # M20: after the shell exits, the last bytes in the pipe
+
+
+class MemorySink:
+    """A foreground call's output, in memory."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.n = 0
+
+    def write(self, b: bytes) -> None:
+        self.buf += b
+        self.n += len(b)
+
+
+class FileSink:
+    """M20: a task's output file. Capped: past the cap one marker line, and
+    the rest is counted, not kept -- a chatty server cannot fill the disk."""
+
+    def __init__(self, path: Path, cap: int, head: bytes = b""):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(path, "ab", buffering=0)
+        self.cap, self.n, self.dropped = cap, 0, 0
+        if head:
+            self.write(head)
+
+    def write(self, b: bytes) -> None:
+        room = self.cap - self.n
+        if room > 0:
+            self.f.write(b[:room])
+            if len(b) > room:
+                self.f.write(b"\n[hx: output cut at the size limit; the rest was counted]\n")
+        self.dropped += max(0, len(b) - max(room, 0))
+        self.n += len(b)
+
+    def close(self) -> None:
+        try:
+            self.f.close()
+        except OSError:
+            pass
+
+
+class _Proto(asyncio.SubprocessProtocol):
+    """M20. asyncio's Process.wait() wakes only once every pipe has closed,
+    so `server &` held a foreground call to its wall clock (walkthrough
+    measurement 6). This protocol reports the two facts separately: the
+    shell exited; the output ended. Output goes straight into `sink`, which
+    Ctrl+B can swap for a file (measurement 9: no pump costs anything)."""
+
+    def __init__(self, sink):
+        self.sink = sink
+        self.exited = asyncio.Event()
+        self.eof = asyncio.Event()
+
+    def pipe_data_received(self, fd, data):
+        self.sink.write(data)
+
+    def pipe_connection_lost(self, fd, exc):
+        if fd == 1:
+            self.eof.set()
+
+    def process_exited(self):
+        self.exited.set()
+
+
+@dataclass
+class Running:
+    """M20: a command hx started and reads."""
+    transport: object
+    proto: _Proto
+    pgid: int
+    tmp: Path
+    cmd: str = ""
+    detached: object = None            # asyncio.Event, set by Ctrl+B
+
+    @property
+    def sink(self):
+        return self.proto.sink
+
+    @property
+    def returncode(self):
+        return self.transport.get_returncode()
+
+    def to_file(self, path: Path, cap: int) -> None:
+        """Ctrl+B: what was read so far goes first, then output goes on there."""
+        self.proto.sink = FileSink(path, cap, head=bytes(self.proto.sink.buf))
+        self.detached.set()
+
+    def close(self) -> None:
+        """Our end of the pipe. Only after the group is dead or detached."""
+        try:
+            self.transport.close()
+        except Exception:                                   # noqa: BLE001
+            pass
 
 
 def _preexec(limits: Limits):
@@ -238,13 +336,14 @@ class Sandbox:
     # ---------- execution -------------------------------------------------
 
     async def run(self, cmd: str, cwd: Path | None = None,
-                  wall_s: int | None = None) -> Completed:
+                  wall_s: int | None = None, holder=None) -> Completed:
         """M12: `cwd` (inside the workspace) and a per-call wall clock, on both
-        backends -- bash keeps a working directory and takes a timeout."""
+        backends -- bash keeps a working directory and takes a timeout.
+        M20: `holder.current` is the Running while it runs (Ctrl+B's handle)."""
         wall = wall_s or self.limits.wall_s
         if self.backend == "docker":
             return await self._run_docker(cmd, cwd, wall)
-        return await self._run_host(cmd, cwd, wall)
+        return await self._run_host(cmd, cwd, wall, holder)
 
     def to_host(self, path: str) -> str:
         """A path as the shell saw it, as the host sees it: docker runs the
@@ -253,18 +352,103 @@ class Sandbox:
             return str(self.workspace) + path[3:]
         return path
 
-    async def _run_host(self, cmd: str, cwd: Path | None, wall: int | None = None) -> Completed:
+    async def _run_host(self, cmd: str, cwd: Path | None, wall: int | None = None,
+                        holder=None) -> Completed:
         # M9: a private temp dir per command, deleted afterwards. TMPDIR points
         # at it, and it is the only writable place outside the workspace.
-        tmp = Path(tempfile.mkdtemp(prefix="hx-tmp-"))
+        # M20: it lives as long as the COMMAND -- a call moved to the
+        # background keeps it, and its task deletes it.
+        r = await self.spawn(cmd, cwd, sink=MemorySink())
+        if holder is not None:
+            holder.current = r
         try:
-            return await self._run_host_in(cmd, cwd, tmp, wall or self.limits.wall_s)
+            return await self.finish(r, wall or self.limits.wall_s)
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            if holder is not None:
+                holder.current = None
 
-    async def _run_host_in(self, cmd: str, cwd: Path | None, tmp: Path,
-                           wall: int) -> Completed:
-        env = safe_env(self.workspace) | {"TMPDIR": str(tmp)} | self.proxy_env()
+    async def spawn(self, cmd: str, cwd: Path | None = None, *, sink=None,
+                    limits: "Limits | None" = None, env_extra: dict | None = None) -> Running:
+        """M20: start a command in its own process group, with hx's pump
+        reading it into `sink`. The host backend only (docker: M20's gap)."""
+        if self.backend == "docker":
+            raise RuntimeError("background commands need the host sandbox backend")
+        tmp = Path(tempfile.mkdtemp(prefix="hx-tmp-"))
+        proto = _Proto(sink or MemorySink())
+        try:
+            transport = await self._start_host(cmd, cwd, tmp, limits or self.limits,
+                                               env_extra or {}, proto)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        # Captured NOW, while the leader is certainly alive. See kill_group.
+        pid = transport.get_pid()
+        try:
+            pgid = os.getpgid(pid)
+        except (ProcessLookupError, PermissionError):
+            pgid = pid
+        return Running(transport=transport, proto=proto, pgid=pgid, tmp=tmp, cmd=cmd,
+                       detached=asyncio.Event())
+
+    async def finish(self, r: Running, wall: int) -> Completed:
+        """A foreground call. M20 (A7): it ends when its SHELL exits -- not
+        when the last holder of the pipe lets go, which for `server &` is
+        never. What it left running is swept, and counted."""
+        exited = asyncio.ensure_future(r.proto.exited.wait())
+        moved = asyncio.ensure_future(r.detached.wait())
+        try:
+            done, _ = await asyncio.wait({exited, moved}, timeout=wall,
+                                         return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            # M7. The caller gave up -- a parent cancelled its subagent, or
+            # the operator pressed Ctrl-C -- so the tree goes too. Never
+            # swallow the cancellation itself. M11: in a thread: kill_group's
+            # SIGTERM grace is a blocking sleep.
+            exited.cancel()
+            moved.cancel()
+            await asyncio.to_thread(kill_group, r.pgid)
+            r.close()
+            shutil.rmtree(r.tmp, ignore_errors=True)
+            raise
+        if moved in done and not exited.done():
+            exited.cancel()
+            return Completed(output="", exit_code=None, detached=True)
+        moved.cancel()
+        if not done:
+            exited.cancel()
+            await asyncio.to_thread(kill_group, r.pgid)
+            # Reap, so a killed tree does not leak a zombie into a long run.
+            try:
+                await asyncio.wait_for(r.proto.exited.wait(), timeout=5)
+                await asyncio.wait_for(r.proto.eof.wait(), timeout=1)
+            except asyncio.TimeoutError:
+                pass
+            r.close()
+            shutil.rmtree(r.tmp, ignore_errors=True)
+            return Completed(
+                output=r.sink.buf.decode("utf-8", errors="replace"),
+                exit_code=-1, killed=True,
+                reason=(f"exceeded {wall}s wall clock; the whole "
+                        f"process group ({r.pgid}) was killed"))
+        try:
+            await asyncio.wait_for(r.proto.eof.wait(), timeout=DRAIN_S)
+        except asyncio.TimeoutError:
+            pass
+        # Sweep on NORMAL completion too. A command that backgrounds work and
+        # exits leaves that work running; a tool call must not outlive itself
+        # (M7) -- and, from M20, it says what it stopped.
+        left = group_alive(r.pgid)        # 0 at once when the group is gone
+        if left:
+            await asyncio.to_thread(kill_group, r.pgid)
+        r.close()
+        shutil.rmtree(r.tmp, ignore_errors=True)
+        return Completed(output=r.sink.buf.decode("utf-8", errors="replace"),
+                         exit_code=r.returncode or 0, swept=left)
+
+    async def _start_host(self, cmd: str, cwd: Path | None, tmp: Path, limits: "Limits",
+                          env_extra: dict, proto: _Proto):
+        env = (safe_env(self.workspace) | {"TMPDIR": str(tmp)} | self.proxy_env()
+               | env_extra)
         kw = dict(cwd=str(cwd or self.workspace), env=env,     # see SAFE_ENV_KEYS
                   # M15: never hx's own stdin. A child in a new session has no
                   # controlling terminal, so nothing stops it reading an
@@ -274,9 +458,10 @@ class Sandbox:
                   stdout=asyncio.subprocess.PIPE,
                   stderr=asyncio.subprocess.STDOUT,
                   start_new_session=True,                     # setsid -> a killable group
-                  preexec_fn=_preexec(self.limits))           # rlimits only; see _preexec
+                  preexec_fn=_preexec(limits))           # rlimits only; see _preexec
+        loop = asyncio.get_running_loop()
         if self.egress == "off":
-            proc = await asyncio.create_subprocess_shell(cmd, **kw)
+            transport, _ = await loop.subprocess_shell(lambda: proto, cmd, **kw)
         else:
             # One shell, INSIDE the boundary: the sandbox binary is the
             # program and the agent's command is one argument to its /bin/sh.
@@ -284,42 +469,8 @@ class Sandbox:
                 self.egress, cmd, self.workspace, tmp, protect=self.protect,
                 read_extra=(*self.read_roots[1:], *(h for h, _ in self.ro_mounts)),
                 write_extra=self.write_roots[1:], proxy_port=self.proxy_port)
-            proc = await asyncio.create_subprocess_exec(*argv, **kw)
-        # Captured NOW, while the leader is certainly alive. See kill_group.
-        try:
-            pgid = os.getpgid(proc.pid)
-        except (ProcessLookupError, PermissionError):
-            pgid = proc.pid
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=wall)
-        except asyncio.CancelledError:
-            # M7. The caller gave up -- a parent cancelled its subagent, or
-            # the operator pressed Ctrl-C -- so the tree goes too. Before
-            # this, a cancelled `sleep 30 & sleep 31` left three survivors.
-            # Never swallow the cancellation itself.
-            # M11: in a thread. kill_group's SIGTERM grace is a blocking sleep,
-            # and on the event loop it froze every other coroutine for 150-300
-            # ms per interrupt (measured, M11 walkthrough section 05). The
-            # thread finishes the kill even if this await is cancelled again.
-            await asyncio.to_thread(kill_group, pgid)
-            raise
-        except asyncio.TimeoutError:
-            kill_group(pgid)
-            # Reap, so a killed tree does not leak a zombie into a long run.
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
-            except asyncio.TimeoutError:
-                out = b""
-            return Completed(
-                output=out.decode("utf-8", errors="replace"),
-                exit_code=-1, killed=True,
-                reason=(f"exceeded {wall}s wall clock; the whole "
-                        f"process group ({pgid}) was killed"))
-        # Sweep on NORMAL completion too. A command that backgrounds work and
-        # exits leaves that work running; a tool call must not outlive itself.
-        kill_group(pgid)
-        return Completed(output=out.decode("utf-8", errors="replace"),
-                         exit_code=proc.returncode or 0)
+            transport, _ = await loop.subprocess_exec(lambda: proto, *argv, **kw)
+        return transport
 
     def docker_args(self, name: str | None = None, workdir: str = "/ws") -> list[str]:
         return [

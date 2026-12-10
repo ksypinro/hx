@@ -136,6 +136,10 @@ def bindings(ui) -> KeyBindings:
     def _(e):
         asyncio.ensure_future(ui.transcript())
 
+    @kb.add("c-b", filter=~dialog)                      # M20 (TUI-6): to the background
+    def _(e):
+        ui.to_background()
+
     @kb.add("c-t", filter=~feedback)                    # M18 (TUI-6): the task list
     def _(e):
         ui.toggle_tasks()

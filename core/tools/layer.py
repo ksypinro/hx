@@ -30,6 +30,13 @@ TIMEOUT_S = 60
 # repositories run test suites and builds that take minutes.
 BASH_TIMEOUT_DEFAULT, BASH_TIMEOUT_MAX = 120, 600
 CWD_MARK = "__hx_cwd__"
+# M20 (A7): what a foreground call says when its end-of-call sweep stopped
+# processes it had started -- once silent, which left the model holding the
+# PID of a process that no longer existed (walkthrough measurement 6).
+SWEPT = ("[hx: {n} process{es} this command left running {was} stopped when it ended.{hint}]")
+SWEPT_HINT = " To keep something running, call bash with run_in_background=true."
+MOVED = ("[moved to the background by the person as task {id}. Its output so far, and "
+         "from now on, is in {path}. You will get a notice when it ends.]")
 MAX_OUTPUT = components.param("MAX_OUTPUT")
 DIFF_LINES = 400                     # M14: stored; the renderer shows far fewer      # M10: params.json, bounded
 DEFAULT_LIMIT = components.param("DEFAULT_LIMIT")
@@ -96,6 +103,13 @@ class ToolLayer:
         # by a test, the Gym or replay has neither, and behaves as before.
         self.before_write = None
         self.after_write = None
+        # M20: the foreground command running now (Ctrl+B's handle), its text;
+        # where a moved command went; whether this session's bash can run in
+        # the background (the CLI's shape 3), so the swept note may say so.
+        self.current = None
+        self.current_cmd = ""
+        self.moved_to: dict | None = None
+        self.background_ok = False
 
     # ---------- dispatch --------------------------------------------------
 
@@ -542,7 +556,14 @@ class ToolLayer:
                    f"exit $__hx_rc")
         # Through the sandbox: process group, rlimits, and a kill that
         # takes the whole tree rather than just /bin/sh.
-        done = await self.sandbox.run(wrapped, cwd=self.root / self.cwd, wall_s=t)
+        self.current_cmd = cmd
+        done = await self.sandbox.run(wrapped, cwd=self.root / self.cwd, wall_s=t,
+                                      holder=self)
+        if done.detached:
+            # M20 (TUI-6): Ctrl+B. The task owns the command now; where its
+            # shell ends up is not known yet, so the directory does not move.
+            info, self.moved_to = self.moved_to or {"id": "?", "path": "?"}, None
+            return ToolResult(output=MOVED.format(**info), ok=True, changed=True)
         if done.killed:
             return self._fail(
                 "nonzero_exit",
@@ -555,6 +576,11 @@ class ToolLayer:
         note = self._move_to(where)
         proc_returncode = done.exit_code
         body = body.rstrip()
+        if done.swept:
+            swept = SWEPT.format(n=done.swept, es="" if done.swept == 1 else "es",
+                                 was="was" if done.swept == 1 else "were",
+                                 hint=SWEPT_HINT if self.background_ok else "")
+            note = f"{note}\n{swept}" if note else swept
         text = _truncate(f"exit={proc_returncode}\n{body or '(no output)'}"
                          + (f"\n{note}" if note else ""))
         # A shell command can modify anything and the layer cannot know

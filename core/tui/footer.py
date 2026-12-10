@@ -60,6 +60,14 @@ class Footer:
             sc = ev.get("summary_cost_usd")
             if sc is not None:
                 self.cost += sc
+        elif t == "tool_call_end" and ev.get("cost_usd"):
+            self.cost += ev["cost_usd"]             # M20: what an agent's child spent
+        elif t == "task_notice" and ev.get("cost_usd"):
+            self.cost += ev["cost_usd"]             # M20: a background agent's
+        elif t == "task_start":
+            self.tasks += 1                         # M20: the slot M15 left empty
+        elif t == "task_end":
+            self.tasks = max(0, self.tasks - 1)
         elif t == "steer_queued":
             self.queued = ev["n"]
         elif t == "user_steer":

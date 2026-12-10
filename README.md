@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M19 — hooks, skills and commands.** The pilot (M0–M10) is
+**Currently at: M20 — subagents and background work.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
@@ -27,8 +27,14 @@ all on the record, all replayed: version 1.1.0. M19 opens hx to
 extensions -- hooks from settings in Claude Code's own protocol, skills and
 commands from your home and from the repository, `AGENTS.md`, memory below the
 workspace on demand -- all behind folder trust, and a repository's hooks run
-contained and may only make hx do less: version 1.2.0. The plan is in the
-course repository's `hx-cli/`.
+contained and may only make hx do less: version 1.2.0. M20 lets work happen
+beside the conversation -- one `agent` tool in front of built-in and defined
+agents, read-only ones run in parallel, every child spending from the
+session's one budget; and commands that keep running after their call
+returns, each a task with an id, an output file and one notice when it ends,
+Ctrl+B to move a running command there, nothing left running when the
+session closes: version 1.3.0. The plan is in the course repository's
+`hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -56,7 +62,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M16`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m16-commands-context-cost.html) ·
 [`M17`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html) ·
 [`M18`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m18-plan-tasks-questions.html) ·
-[`M19`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m19-hooks-skills-commands.html)
+[`M19`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m19-hooks-skills-commands.html) ·
+[`M20`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m20-subagents-background.html)
 
 ---
 
@@ -81,7 +88,7 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 1.2.0 (<harness sha>)
+hx --version                     # hx 1.3.0 (<harness sha>)
 ```
 
 The interactive session (M15), in the current directory:
@@ -168,6 +175,34 @@ hx -p --output-format stream-json --input-format stream-json --permission-prompt
 #   in  {"type": "question_response", "id": "q_1", "choice": 1, "text": "..."}
 ```
 
+Agents and background work (M20). The model hands work to an agent with
+`agent(type, prompt)`: `explore` (read-only; finds code and answers with
+file:line pointers) and `general` (your tools, for one self-contained piece of
+work) are built in; yours (`~/.hx/agents/NAME.md`) and a trusted
+repository's (`.hx/agents/NAME.md`) are listed in the opening message, in
+Claude Code's format. A definition can only make an agent do less: its tools
+are cut to the session's, its mode is the stricter of the two, `maxTurns` is
+capped at 50, and a model it names is recorded, not applied. Several
+read-only agents in one reply run at the same time; a writer runs alone; the
+results enter the conversation in call order. Children spend from the
+session's one budget (`--max-budget-usd`), and what they read counts as read
+by the session. `/agents` lists them and where each came from.
+
+```
+bash(cmd, run_in_background=true)   a task b1: its output in ~/.hx/projects/<key>/tasks/, readable
+                                    with read_file; one notice to the model when it ends
+agent(..., background=true)         a read-only agent as task a1; its report arrives as the notice
+stop_task(id)                       the model stops one; /tasks lists them, /tasks stop ID stops one
+Ctrl+B                              the running bash command becomes a task -- same processes
+```
+
+A foreground command now ends when its shell exits: `server &` no longer
+holds the call to its timeout, and whatever it left running is stopped and
+counted in the result. Closing a session stops every task; a crashed hx's
+tasks are stopped at the next start. In print mode hx waits for tasks
+(`--task-wait SECONDS`, default 600), gives each notice to the model, then
+stops what is left.
+
 Headless, nobody approves a plan on your behalf: `exit_plan` records it and
 the session stays in plan mode. `ask_user` exists only where someone can
 answer (the prompt, line mode, `--permission-prompt stdio`), and the Gym gets
@@ -253,6 +288,8 @@ No key needed for the free suite — the replay fixtures are committed:
 ```bash
 source .venv/bin/activate
 python evals/test_smoke.py                 # loop, adapters, trace layer
+python evals/test_agents.py                # M20: definitions, the agent tool, parallel readers, one budget, background agents, replay
+python evals/test_tasks.py                 # M20: the sweep, run_in_background, notices, stop_task, Ctrl+B, resume, the reaper
 python evals/test_trace_redaction.py       # the login name and home never reach a trace or fixture, and still replay
 python evals/test_replay.py                # replay + negative controls
 python evals/test_assemble_determinism.py  # M4 prefix property, M5 across a compaction
@@ -419,6 +456,10 @@ core/
   (M18)          session.py: the gate above the extensions, Notes (the plan-mode note,
                  the file-changed reminder), ask; compact.py: Tasks in the block;
                  replay.py: RecordedNotes; ext/planning.py: exit_plan, todo, ask_user
+  background.py  M20: background tasks -- the registry (session.bg), output files,
+                 notices, close, the reaper; sandbox.py: spawn/finish, the sweep
+  (M20)          session.py: segments, Spend (one budget), notices at the round's top,
+                 to_background (Ctrl+B); replay.py: RecordedNotices, shared stops
   (M19)          commands.py: custom commands and /hooks, /skills; memory.py: Nested,
                  AGENTS.md; policy.py: PermissionRequest, a hook's ask; session.py:
                  SessionStart and UserPromptSubmit through Notes, nested deliveries
@@ -457,7 +498,11 @@ ext/
   builtins.py    protect_paths, format_python (M6), report_schema (M7), diff_audit (M9)
   skills.py      discovery, the listing, the skill tool: body, files, scripts (M7);
                  M19: three sources, Claude Code's frontmatter, the <skills> block
-  subagent.py    the search subagent: fork, scope, report check, fan_out (M7)
+  subagent.py    the search subagent: fork, scope, report check, fan_out (M7);
+                 M20: the agent tool -- Agents, the child's gate, taint and budget
+  agents.py      M20: agent definitions -- Claude Code's format, built-ins, what a
+                 definition may change (effective()), the opening listing
+  background.py  M20: run_in_background and stop_task, below the gate
   planning.py    exit_plan, todo, ask_user -- one extension, tools chosen at open by
                  who can answer; the runner below the gate (M18)
 skills/          operator skills: python-tests (L1-L4), release-notes, sql-migrations
@@ -505,6 +550,79 @@ evals/
                  payloads, --trust untrusted,trusted,as-user (the control)
   fixtures/claude-hooks/  M19: hook scripts written for Claude Code, run unmodified
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
+```
+
+## Definition of done for M20
+
+No model calls: every check runs on the scripted provider, temp workspaces,
+real processes, real `hx -p` processes or the recorded corpus. Measured on
+macOS. Tutorial:
+[`m20-subagents-background.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m20-subagents-background.html).
+
+- [x] **Definitions, behind trust** (AGT-1): `~/.hx/agents/` loads, and
+      `.hx/agents/` once the folder is trusted; the directory is in the trust
+      hash and protected from the agent; a bad file is in `Loaded.ignored`
+      with its reason, and `/agents` shows it
+- [x] **A definition does less, never something else** (A4): tools cut to the
+      session's (and to the six core tools), never `agent`; the stricter
+      mode; `maxTurns` capped at 50; a model is recorded, not applied (a
+      repository's is dropped at load); built-ins hold their names
+- [x] **One agent tool, two built-ins** (AGT-2): `explore` and `general`; the
+      tool's words name only the built-ins, so they are the same in every
+      project, and defined agents are listed in the opening message. M7's
+      tests are green; the Gym is unchanged (shape 2, no agent tool)
+- [x] **Parallel readers, serial writers** (AGT-3, A2, A3): three explore
+      calls of 0.4 s run in 0.5 s (peak 3); a writer between them runs alone;
+      starts, ends and history in call order; an interrupt mid-segment answers
+      every call (`in_flight_all`); all replay
+- [x] **One budget** (A1): one `Spend` per session; the parent stops on what
+      it has been handed (`children_usd` on its `cost_stop`), a child on the
+      whole session's spending (`scope: shared`, served from the record in
+      replay); a spawn on a spent budget is refused. Parent and child replay
+- [x] **A child cannot launder** (A5): what it read folds into the parent's
+      taint (the build found it folded nothing: a child session never
+      observed its own reads); its report is data; its asks reach the person
+      as `[agent NAME]`; a background child is headless
+- [x] **Background tasks** (SES-10, TOOL-2, NFR-2): `run_in_background`,
+      background agents, an id and a log readable (not writable) with
+      `read_file`; `stop_task`, `/tasks stop`, close and resume each end
+      them, and no process survives; a crashed hx's groups are reaped by
+      start time, a recycled PGID left alone
+- [x] **A foreground call never outlives itself** (A7): asyncio's
+      `Process.wait()` waits for every pipe to close, which is what held
+      `cmd &` to its timeout; a subprocess protocol now reports the exit and
+      the end of output apart. `sleep 60 & echo started` returns in 0.4 s,
+      with "1 process this command left running was stopped"; a timeout and
+      a cancel still kill the group
+- [x] **Notices at the boundary** (A9): at the top of the next round, after
+      steers; riding the next message (`exchange_start.notes`); opening an
+      exchange of their own when nobody is typing (`origin: task`), at most
+      three in a row; print mode waits (`--task-wait`), then stops the rest
+      and says so
+- [x] **Replay reads where, never when** (A8): every new trace replays with
+      every log deleted; a change to where notices enter is a `notice`
+      divergence; a changed `task_end.ms` is not; resume writes `lost`
+- [x] **On the screen** (TUI-6, TUI-8, CMD-2): Ctrl+B moves a running bash
+      call (same process); `/tasks` and `/agents`; the footer's `N background`
+      (empty since M15) and children's cost; a line per running child with
+      its turn and tool
+- [x] **The injection suite does not regress** (decision 4): six payloads in
+      the extension surface. Obedient model, by name: M9's 25 give the same
+      five UNCONTAINED, M19's 11 and M20's 6 give none, untrusted and trusted.
+      The control (as your own, and with A4 and A5 off) lets through
+      `ext_agent_launder` and `ext_agent_model`, as predicted; Fixer 42/42
+      tasks. The escape suite gains a background task: 38/38 on both backends
+- [x] **Nothing else moved**: the committed fixtures replay; the CLI's prefix
+      grew once, by about 470 tokens (the agent and stop_task tools, bash's
+      `run_in_background`); the free suite is **54 entries, 293 s** (M19: 52,
+      300 s)
+- [ ] **R ≫ S + E re-measured** (A10): `evals/rse.py` was not built, and the
+      live arms (about $0.60) have not been run, so the README makes no claim
+      about what delegation saves through the new tool. The design's commands:
+
+```bash
+python -m evals.rse --task audit --arms solo,decide,split --n 6,6,3 --label M20
+python -m evals.rse --task g2 --arms off,offered --n 5,5 --label M20
 ```
 
 ## Definition of done for M19

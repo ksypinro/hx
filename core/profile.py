@@ -104,7 +104,15 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     # --bare keeps them, as it keeps the gate. The Gym never comes through
     # here, so its prefix is unchanged (K8).
     plan_ext = planning.extension(planning_tools(can_ask), live=True)
-    kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd,
+    # M20: background work and one agent tool, in every CLI session (--bare
+    # keeps the built-in agents: they are hx's, not a customisation). Bash on
+    # shape 3 (run_in_background). The Gym stays on shape 2 and none of this.
+    from ext import background, subagent
+    from ext.agents import BUILTINS
+    from .tools.specs import build
+    bg_ext = background.extension(live=True)
+    kw0 = dict(tool_shapes=3, specs=build(shapes=3))
+    kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd, **kw0,
               system_append=p.system_append, profile=p.name,
               # M17 (CKP-1): the CLI keeps checkpoints, --bare included: undo
               # is a protection, and --bare keeps every protection on.
@@ -115,8 +123,9 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
         kw.update(permissions=perms, add_dirs=tuple(perms.eff.dirs),
                   egress_allow=tuple(perms.eff.egress_allow))
     if p.bare:
-        return {**kw, "project_memory": "", "hook_specs": (), "extensions": (plan_ext,),
-                "git": False}
+        agents_ext = subagent.agents_extension(dict(BUILTINS), live=True)
+        return {**kw, "project_memory": "", "hook_specs": (),
+                "extensions": (plan_ext, agents_ext, bg_ext), "git": False}
     # M16 (CTX-1, CTX-4): the CLI profile reads the memory hierarchy, the
     # user's own ~/.hx/HX.md included, and takes a git snapshot. The Gym does
     # not come through here, so its openings stay byte-identical (K8).
@@ -140,7 +149,10 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     # (CTX-2). The search subagent stays off: the Gym enables it per task, and
     # M20 replaces it with a general agent tool.
     agents_md = getattr(eff, "agents_md", True) if eff is not None else True
-    return {**kw, "hook_specs": specs, "extensions": (*exts, plan_ext),
+    agents_ext = subagent.agents_extension(loaded.agents or dict(BUILTINS), live=True,
+                                           max_parallel=getattr(eff, "max_parallel", None)
+                                           or subagent.MAX_PARALLEL)
+    return {**kw, "hook_specs": specs, "extensions": (*exts, plan_ext, agents_ext, bg_ext),
             "commands": loaded.commands, "extensions_ignored": tuple(loaded.ignored),
             "nested": True, "agents_md": agents_md}
 

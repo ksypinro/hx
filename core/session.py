@@ -132,6 +132,11 @@ def note_text(notes, *, exit_plan: bool = True, nonce: str | None = None) -> str
             # M19 (E6): a project hook's words arrive as data, from the record
             text = hook_said(n.get("source"), n["hook"], n["text"], nonce)
             out.append(HOOK_CONTEXT.format(event=n.get("event"), hook=n["hook"], text=text))
+        elif n.get("kind") == "task":
+            # M20 (A9): a background task that ended between messages. The
+            # facts are recorded here, so replay says the same words.
+            from .background import notice_text
+            out.append(notice_text({**n, "kind": n.get("task_kind")}, nonce=nonce))
         # "prompt_blocked" says nothing to the model: the message never reaches it
     return "\n".join(out)
 
@@ -178,6 +183,15 @@ class Notes:
 
     async def take(self, n: int, text: str = "") -> list[dict]:
         out = self.mode_and_files()
+        # M20 (A9): background tasks that ended while nobody was talking.
+        bg = getattr(self.s, "bg", None)
+        if bg is not None:
+            tr = self.s.trace
+            for f in bg.take_facts():
+                out.append({**{k: v for k, v in f.items() if v is not None},
+                            "kind": "task", "task_kind": f["kind"],
+                            "tail": tr.as_recorded(f.get("tail") or ""),
+                            "report": tr.as_recorded(f.get("report") or "")})
         # M19 (HK-1): SessionStart and UserPromptSubmit act at the start of an
         # exchange -- exactly the moment notes exist for. A hook's context is
         # one more kind of note, a blocked prompt another: replay needs no
@@ -335,6 +349,7 @@ class _Phase:
     call_id: str | None = None
     t0: float = field(default_factory=time.perf_counter)
     previews: object = None            # M14: the model call's Previews, when streaming
+    calls: tuple = ()                  # M20: every call of a segment in flight
 
     def elapsed_ms(self) -> int:
         return round((time.perf_counter() - self.t0) * 1000)
@@ -390,6 +405,46 @@ def unanswered(history) -> list:
     return []
 
 
+def segments(calls, together) -> list[list]:
+    """M20 (A2). Consecutive calls that may run together, in call order.
+    Everything else is a segment of one, which is the M19 loop exactly."""
+    out: list[list] = []
+    for c in calls:
+        if out and together(c) and together(out[-1][-1]):
+            out[-1].append(c)
+        else:
+            out.append([c])
+    return out
+
+
+class Spend:
+    """M20 (A1). One ledger per top-level session, shared by every child.
+
+    total   -- everything spent, as it happens. A CHILD stops on it at the top
+               of each of its rounds: the money is gone whoever spent it.
+    settled -- what the parent's conversation has been handed: its own
+               responses, and each child's cost when its report arrives (on
+               tool_call_end.cost_usd, or task_notice.cost_usd). The PARENT
+               stops on it, so replay -- which never runs a child -- reaches
+               the same decision from the record."""
+
+    def __init__(self, cap: float | None):
+        self.cap, self.total, self.settled = cap, 0.0, 0.0
+
+    def own(self, usd: float) -> None:          # the parent's own response or summary
+        self.total += usd
+        self.settled += usd
+
+    def child(self, usd: float) -> None:        # a child's response, live only
+        self.total += usd
+
+    def arrived(self, usd: float) -> None:      # a child's cost, on its report or notice
+        self.settled += usd
+
+    def exhausted(self) -> bool:
+        return self.cap is not None and self.total >= self.cap
+
+
 class Session:
     def __init__(self):                       # use open() or resume()
         self.history: list = []
@@ -435,6 +490,8 @@ class Session:
         self.nested = None
         self.skills_listing: dict | None = None
         self.skills_block = ""
+        self.notices = None                   # M20: Notices live, RecordedNotices in replay
+        self.notice_run = 0                   # M20: notice exchanges in a row (A9)
 
     # ---------- open: the setup phase of M10's run_session -------------------
 
@@ -461,8 +518,21 @@ class Session:
                    memory_files: tuple = (), checkpoints: bool = False,
                    name: str | None = None, ask=None, commands: dict | None = None,
                    extensions_ignored: tuple = (), nested=None, agents_md: bool = False,
-                   skills_listing: dict | None = None) -> "Session":
+                   skills_listing: dict | None = None,
+                   spend: "Spend | None" = None, agent_def: dict | None = None,
+                   shared_stops=None,
+                   taint_state=None) -> "Session":
         s = cls()
+        # M20 (A1): the ledger. A child is handed its parent's; a top-level
+        # session opens its own. `shared_stops`: replay's -- the turns where a
+        # recorded child stopped because its SIBLINGS spent the money.
+        s.spend = spend if spend is not None else Spend(max_cost_usd)
+        s.owns_spend = spend is None
+        s.shared_stops = shared_stops
+        # M20 (E8): a user's or a project's agent, recorded whole in the
+        # child's session_start, so replay rebuilds it without the file.
+        s.agent_def = agent_def
+        s.bg = None                    # M20: the background registry (core/background.py)
         # M18: who answers exit_plan and ask_user -- ask(kind, payload) -> Reply.
         # None: nobody (the Gym, headless print mode). Not configuration: the
         # TOOLS are, and the profile decided them from this (P6). M19: hx is
@@ -548,8 +618,20 @@ class Session:
         s.taint_state = None
         if tool_runner is None and security is not None and security.taint:
             s.taint_state = taint.Taint.for_session(workspace)
+        if taint_state is not None:
+            # M20 (A5): a child observes into the Taint its gate judges by --
+            # the copy the parent folds back. M7's search child never did.
+            s.taint_state = taint_state
         if tool_runner is None:
             tool_runner = s._runner_stack()
+            # M20: background work, where an extension asked for it and the
+            # host backend can run it. Live only: replay passes its own runner.
+            if any(e.name == "background" and e.wrap for e in extensions) \
+                    and s.box is not None and s.box.backend != "docker":
+                from .background import Background, Notices, root_for
+                s.bg = Background(s, root_for(trace))
+                s.notices = Notices(s.bg)
+                s.layer.background_ok = True
         s.tool_runner = tool_runner
         # Captured ONCE, here -- the caller's job, never _loop.assemble()'s -- and
         # recorded, so replay rebuilds the identical opening message.
@@ -606,6 +688,17 @@ class Session:
             if text:
                 s.skills_block = text
                 s.skills_listing = {"form": form, "tokens": estimate(text)}
+        # M20 (E5): agents a person defined, listed beside those skills. The
+        # agent tool's own words name only the built-ins, so they are the same
+        # in every project; this text comes from the recorded entries.
+        s.agent_defs = {}
+        for e in s.extensions:
+            if e.name == "agents":
+                from ext import agents as ag
+                s.agent_defs = {x["name"]: x for x in e.config.get("agents") or ()}
+                text = ag.listing_entries(e.config.get("agents") or ())
+                if text:
+                    s.skills_block = (s.skills_block + "\n\n" + text) if s.skills_block else text
         # M19 (CTX-2): memory below the workspace, on demand -- the CLI's
         # Nested, replay's RecordedNested, or nothing (the Gym, K8).
         if nested is True:
@@ -778,7 +871,9 @@ class Session:
             **({"extensions_ignored": list(self.extensions_ignored)}
                if self.extensions_ignored else {}),
             **({"skills_listing": self.skills_listing} if self.skills_listing else {}),
-            **({"nested": True} if self.nested is not None else {}))
+            **({"nested": True} if self.nested is not None else {}),
+            # M20: a defined agent's whole definition (E8), in its child's trace.
+            **({"definition": self.agent_def} if self.agent_def else {}))
         # A hook config inside the workspace is never loaded -- it would be code
         # execution by cloning a repository -- and never silently ignored either.
         # M13: what decides what may run -- mode, trust, layers and their
@@ -807,7 +902,9 @@ class Session:
         """Every recorded event as it is written, plus display-only events."""
         return self.bus.subscribe()
 
-    async def send(self, text: str, attached: list | None = None) -> ExchangeResult:
+    async def send(self, text: str, attached: list | None = None, *,
+                   origin: str | None = None) -> ExchangeResult:
+        opened_by = origin          # M20 (A9): "task", or None for a person's message
         if self._running is not None:
             raise SessionBusy("an exchange is running: interrupt() it or wait")
         if self.closed:
@@ -834,7 +931,9 @@ class Session:
                         text=text if n > 1 else None,
                         # M15: what !cmd and @path attached; the text has them already
                         **({"attached": attached} if attached else {}),
-                        **({"notes": notes} if notes else {}))
+                        **({"notes": notes} if notes else {}),
+                        # M20 (A9): an exchange a task's notice opened, no person
+                        **({"origin": opened_by} if opened_by else {}))
         blocked = next((x for x in notes if x.get("kind") == "prompt_blocked"), None)
         if blocked is not None:
             # M19: a UserPromptSubmit hook said no. The message never enters
@@ -1168,6 +1267,8 @@ class Session:
                                     ev.get("summary_tokens") or 0)
         self.summary_cost += sc or 0.0
         self.cost_usd += sc or 0.0
+        if sc:
+            (self.spend.own if self.owns_spend else self.spend.child)(sc)   # M20 (A1)
         b = self.budget
         # M16: /context re-anchors on the next counted response.
         self.compacted_since_anchor, self.after_tokens = True, ev["after_tokens"]
@@ -1215,14 +1316,17 @@ class Session:
                 # rewind it repeats, and replay keys by (branch, turn).
                 self.turn = turn_index(self.history) + 1
                 turn = self.turn
-                if self.max_cost_usd is not None and self.cost_usd >= self.max_cost_usd:
+                stop = self._cost_stop(turn)
+                if stop is not None:
                     # M12. Top of the round: every call of the last round has its
                     # answer (I1), so this is the one place a stop leaves a history
                     # a resume can send. Right after the response that crossed the
-                    # line would strand its tool calls.
+                    # line would strand its tool calls. M20 (A1): the parent stops
+                    # on what it has been handed (settled); a child on what the
+                    # whole session has spent (total).
                     trace.emit("cost_stop", turn=turn, cost_usd=round(self.cost_usd, 6),
                                max_cost_usd=self.max_cost_usd,
-                               unpriced_responses=self.unpriced)
+                               unpriced_responses=self.unpriced, **stop)
                     x.stop_reason = "max_budget"
                     self.turn -= 1                     # this round never happened
                     x.rounds -= 1
@@ -1234,6 +1338,8 @@ class Session:
                     # cost check (a round that will not happen takes no message),
                     # before compaction (which must see it).
                     self._deliver_steers(x, turn)
+                    # M20 (A9): then background notices -- the person first.
+                    self._deliver_notices(x, turn)
                 system_text = self.session_system
                 if (self.wrap_up and x.rounds == self.max_turns and x.rounds > 1):
                     # M7: a subagent's last allowed round. Ask for the answer
@@ -1339,6 +1445,10 @@ class Session:
                     self.unpriced += 1
                 else:
                     self.cost_usd += cost
+                    if self.owns_spend:
+                        self.spend.own(cost)
+                    else:
+                        self.spend.child(cost)       # M20: the parent's money
                 if reply.usage.input_tokens:
                     self.compacted_since_anchor = False      # counted again: exact
                 x.tok_in += reply.usage.input_tokens
@@ -1463,78 +1573,192 @@ class Session:
                      if security is not None and security.nonce else 0)
         fitter = (TurnClamp(*room, len(reply.tool_calls), overhead=wrap_cost)
                   if room else None)
-        for call in reply.tool_calls:
-            trace.emit("tool_call_start", turn=turn, id=call.id,
-                       tool=call.name, args=call.args, raw_args=call.raw_args)
-            t1 = time.perf_counter()
-            self._phase = _Phase("tools", call.id, t1)
+        for seg in segments(reply.tool_calls, self._together):
+            # M20 (A3): a segment's starts in call order, before any of it runs;
+            # its ends and results in call order after it has all finished. A
+            # segment of one is the M19 loop exactly, so every older trace and
+            # every Gym session takes this path unchanged.
+            for call in seg:
+                trace.emit("tool_call_start", turn=turn, id=call.id,
+                           tool=call.name, args=call.args, raw_args=call.raw_args)
+            self._phase = _Phase("tools", seg[0].id, time.perf_counter(),
+                                 calls=tuple(c.id for c in seg))
             if self._fp_task is not None:
                 # M17 (section 08): the checkpoint's fingerprint, before any tool
                 # can change a file. Started with the request, so done by now.
                 await self._settle_fp()
-            if call.args is None:
-                # The adapter could not parse the arguments. Hand the failure
-                # back as tool output so the model can retry.
-                result = ToolResult(
-                    output=("Error: arguments were not valid JSON. Re-issue "
-                            "the call with a valid JSON object. Got: "
-                            f"{call.raw_args[:200]}"),
-                    ok=False, error_kind="bad_args")
-            else:
-                try:
-                    result = await self.tool_runner(call, self.workspace)
-                finally:
-                    if self.proxy is not None:
-                        self.proxy.cancel_asks()   # M15: no dialog outlives its command
+            try:
+                if len(seg) == 1:
+                    done = [await self._one_call(seg[0])]
+                else:
+                    # AGT-3 (A2): read-only agents, together. gather returns in
+                    # ARGUMENT order whatever order the children finish in.
+                    done = await asyncio.gather(*(self._one_call(c) for c in seg))
+            finally:
+                if self.proxy is not None:
+                    self.proxy.cancel_asks()   # M15: no dialog outlives its command
             self._phase = _Phase()
-            # M8: shown as the trace will hold it.
-            result = replace(result, output=trace.as_recorded(result.output))
-            # M5: the protected evidence, kept as it happens.
-            self.ledger.observe(turn, call, result)
-            # M18 (P5): the task list and the approved plan, from the call and
-            # its result -- which replay serves back, so it rebuilds them too.
-            self.tasks.observe(turn, call, result)
-            if call.name == "exit_plan" and result.ok:
-                self.mode_told = self.permissions.mode   # the result told it: no note
-            seen = clamp(result.output, self.budget)
-            if fitter is not None:
-                seen = fitter.fit(call, result.output if seen is None else seen) or seen
-            self.facts.observe(turn, call,
-                               result if seen is None else replace(result, output=seen))
-            trace.emit("tool_call_end", turn=turn, id=call.id,
-                       output_chars=len(result.output), output=result.output,
-                       ok=result.ok, error_kind=result.error_kind,
-                       exit_code=result.exit_code,
-                       truncated=result.truncated or seen is not None,
-                       changed=result.changed,
-                       # M14: recorded for the screen, never seen by the model
-                       **({"diff": result.diff, "diff_stat": list(result.diff_stat)}
-                          if result.diff else {}),
-                       output_sha=digest(result.output),
-                       ms=round((time.perf_counter() - t1) * 1000))
-            seen = result.output if seen is None else seen
-            if self.taint_state is not None:
-                self.taint_state.observe(call.name, call.args, result.ok)
-            # M9: data reaches the model inside the session's wrapper.
-            if boundary.should_mark(security, result.error_kind):
-                if boundary.spoof_suspected(seen):
-                    trace.emit("spoof_suspected", turn=turn, id=call.id)
-                seen = boundary.mark(seen, security.nonce)
-            # M19 (CTX-2): memory for a subtree, outside the data -- it is
-            # memory, with the standing of the root HX.md (M13), not tool output.
-            if self.nested is not None and result.ok and call.args is not None:
-                for m in self.nested.take(turn, call):            # RecordedNested in replay
-                    m = {**m, "text": trace.as_recorded(m["text"])}
-                    trace.emit("memory_loaded", turn=turn, call_id=call.id, path=m["path"],
-                               chars=m["chars"], sha=m["sha"], why=m["why"],
-                               **({"cut": m["cut"]} if m.get("cut") else {}), text=m["text"])
-                    seen += memory.memory_block(m)
-            self.history.append(ToolStep(call.id, call.name, seen))
-            self.appended.append(seen)
-            x.refused_in_a_row = (x.refused_in_a_row + 1
-                                  if result.error_kind == "budget" else 0)
+            for call, (result, ms) in zip(seg, done):
+                if result.cost_usd:
+                    self.spend.arrived(result.cost_usd)      # M20 (A1): settled on arrival
+                # M8: shown as the trace will hold it.
+                result = replace(result, output=trace.as_recorded(result.output))
+                # M5: the protected evidence, kept as it happens.
+                self.ledger.observe(turn, call, result)
+                # M18 (P5): the task list and the approved plan, from the call and
+                # its result -- which replay serves back, so it rebuilds them too.
+                self.tasks.observe(turn, call, result)
+                if call.name == "exit_plan" and result.ok:
+                    self.mode_told = self.permissions.mode   # the result told it: no note
+                seen = clamp(result.output, self.budget)
+                if fitter is not None:
+                    seen = fitter.fit(call, result.output if seen is None else seen) or seen
+                self.facts.observe(turn, call,
+                                   result if seen is None else replace(result, output=seen))
+                trace.emit("tool_call_end", turn=turn, id=call.id,
+                           output_chars=len(result.output), output=result.output,
+                           ok=result.ok, error_kind=result.error_kind,
+                           exit_code=result.exit_code,
+                           truncated=result.truncated or seen is not None,
+                           changed=result.changed,
+                           # M14: recorded for the screen, never seen by the model
+                           **({"diff": result.diff, "diff_stat": list(result.diff_stat)}
+                              if result.diff else {}),
+                           output_sha=digest(result.output),
+                           ms=ms,
+                           **({"cost_usd": result.cost_usd} if result.cost_usd else {}))
+                seen = result.output if seen is None else seen
+                if self.taint_state is not None:
+                    self.taint_state.observe(call.name, call.args, result.ok)
+                # M9: data reaches the model inside the session's wrapper.
+                if boundary.should_mark(security, result.error_kind):
+                    if boundary.spoof_suspected(seen):
+                        trace.emit("spoof_suspected", turn=turn, id=call.id)
+                    seen = boundary.mark(seen, security.nonce)
+                # M19 (CTX-2): memory for a subtree, outside the data -- it is
+                # memory, with the standing of the root HX.md (M13), not tool output.
+                if self.nested is not None and result.ok and call.args is not None:
+                    for m in self.nested.take(turn, call):            # RecordedNested in replay
+                        m = {**m, "text": trace.as_recorded(m["text"])}
+                        trace.emit("memory_loaded", turn=turn, call_id=call.id, path=m["path"],
+                                   chars=m["chars"], sha=m["sha"], why=m["why"],
+                                   **({"cut": m["cut"]} if m.get("cut") else {}), text=m["text"])
+                        seen += memory.memory_block(m)
+                self.history.append(ToolStep(call.id, call.name, seen))
+                self.appended.append(seen)
+                x.refused_in_a_row = (x.refused_in_a_row + 1
+                                      if result.error_kind == "budget" else 0)
         if fitter is not None and fitter.cut:
             trace.emit("turn_clamp", turn=turn, **fitter.to_json())
+
+    def _bg_live(self, trace) -> None:
+        """M20, on resume. A new registry -- IDs continue where the record
+        left off, so b1 is never two tasks -- and every task the record shows
+        started but never ended is LOST: hx died with it (or the reaper
+        stopped it). It is ended in the trace now, and the next message says so."""
+        self.bg, self.notices = None, None
+        if not (any(e.name == "background" and e.wrap for e in self.extensions)
+                and self.box is not None and self.box.backend != "docker"):
+            return
+        from .background import Background, BgTask, Notices, root_for
+        from .trace import read
+        self.bg = Background(self, root_for(trace))
+        self.notices = Notices(self.bg)
+        self.layer.background_ok = True
+        rec = read(trace.path)
+        ended = {e["id"] for e in rec.of("task_end")}
+        for e in rec.of("task_start"):
+            k = "agent" if e["kind"] == "agent" else "bash"
+            self.bg.n[k] = max(self.bg.n[k], int(e["id"][1:]))
+            if e["id"] not in ended:
+                t = BgTask(e["id"], e["kind"], e["what"], e["call_id"],
+                           Path(e.get("path") or ""), status="lost")
+                self.bg.items[t.id] = t
+                self.bg._ended(t)
+
+    def to_background(self) -> str | None:
+        """M20 (TUI-6): Ctrl+B. The foreground bash command running now
+        becomes a task -- same process group, its output so far and from now
+        on in the task's file -- and its call returns at once. None when
+        nothing movable is running (no bash, or no registry)."""
+        layer = self.layer
+        r = getattr(layer, "current", None) if layer is not None else None
+        if r is None or self.bg is None or r.detached.is_set():
+            return None
+        from .background import TaskLimit, _show
+        call_id = self._phase.call_id if self._phase.at == "tools" else ""
+        try:
+            t = self.bg.adopt(r, layer.current_cmd, call_id or "")
+        except TaskLimit:
+            return None
+        layer.moved_to = {"id": t.id, "path": _show(t.path)}
+        return t.id
+
+    async def _one_call(self, call) -> tuple[ToolResult, int]:
+        """One call of a segment: the runner, timed. M19's body, moved."""
+        t1 = time.perf_counter()
+        if call.args is None:
+            # The adapter could not parse the arguments. Hand the failure
+            # back as tool output so the model can retry.
+            return ToolResult(
+                output=("Error: arguments were not valid JSON. Re-issue "
+                        "the call with a valid JSON object. Got: "
+                        f"{call.raw_args[:200]}"),
+                ok=False, error_kind="bad_args"), 0
+        result = await self.tool_runner(call, self.workspace)
+        return result, round((time.perf_counter() - t1) * 1000)
+
+    def _together(self, call) -> bool:
+        """M20 (A2). A foreground agent whose tools only read. A writer runs
+        alone; a background start returns at once, so it gains nothing from
+        company. Decided from the recorded entries, so replay agrees."""
+        if call.name != "agent" or not isinstance(call.args, dict) or call.args.get("background"):
+            return False
+        d = self.agent_defs.get(str(call.args.get("type", "")))
+        if d is None:
+            return False
+        from ext.agents import READ_ONLY
+        return d.get("tools") is not None and set(d["tools"]) <= READ_ONLY
+
+    def _cost_stop(self, turn: int) -> dict | None:
+        """M20 (A1). None, or the extra fields of the cost_stop to record."""
+        if self.max_cost_usd is None:
+            return None
+        if self.owns_spend:
+            # The parent: its own responses and what its children's reports
+            # brought back -- every term of it is in the parent's own record.
+            if self.spend.settled >= self.max_cost_usd:
+                kids = round(self.spend.settled - self.cost_usd, 6)
+                return {"children_usd": kids} if kids > 0 else {}
+            return None
+        # A child: its own spending, recomputed by replay ...
+        if self.cost_usd >= self.max_cost_usd:
+            return {"scope": "own"}
+        # ... or its siblings', which is outside this trace: served from the
+        # record in replay, like an interrupt.
+        if self.shared_stops is not None:
+            return {"scope": "shared"} if (self.branch, turn) in self.shared_stops else None
+        if self.spend.exhausted():
+            return {"scope": "shared", "total_usd": round(self.spend.total, 6)}
+        return None
+
+    def _deliver_notices(self, x: "_Exchange", turn: int) -> None:
+        """M20 (A8). Live, the registry's finished tasks; in replay, the
+        recorded task_notice events. This code runs in both."""
+        if self.notices is None:
+            return
+        from .background import notice_text
+        for n in self.notices.take(turn):
+            n = {**n, "tail": self.trace.as_recorded(n.get("tail") or ""),
+                 "report": self.trace.as_recorded(n.get("report") or "")}
+            self.trace.emit("task_notice", exchange=x.n, turn=turn, **n,
+                            tail_sha=digest(n["tail"]))
+            if n.get("cost_usd"):
+                self.spend.arrived(n["cost_usd"])        # A1: a background agent's cost
+            sec = self.security
+            msg = notice_text(n, nonce=sec.nonce if sec is not None else None)
+            self.history.append(UserStep(msg))
+            self.appended.append(msg)
 
     # ---------- interrupt ------------------------------------------------------
 
@@ -1549,12 +1773,16 @@ class Session:
                 task.uncancel()
             p, why = self._phase, self._why
         else:
-            p, why = _Phase(recorded["at"], recorded.get("in_flight")), recorded["why"]
+            p, why = (_Phase(recorded["at"], recorded.get("in_flight"),
+                             calls=tuple(recorded.get("in_flight_all") or ())),
+                      recorded["why"])
         repaired: list[str] = []
         if p.at == "tools":
+            # M20: every call of a segment was in flight, and has a start.
+            flying = set(p.calls or (p.call_id,))
             for c in unanswered(self.history):
-                text = INTERRUPTED_CALL if c.id == p.call_id else NOT_RUN
-                if c.id == p.call_id:             # it has a tool_call_start: give it an end
+                text = INTERRUPTED_CALL if c.id in flying else NOT_RUN
+                if c.id in flying:                # it has a tool_call_start: give it an end
                     self.trace.emit("tool_call_end", turn=self.turn, id=c.id,
                                     output=text, output_chars=len(text), ok=False,
                                     error_kind="interrupted", exit_code=None,
@@ -1572,6 +1800,8 @@ class Session:
             shown = p.previews.shown or None
         self.trace.emit("interrupted", exchange=x.n, turn=self.turn, at=p.at,
                         in_flight=p.call_id if p.at == "tools" else None,
+                        **({"in_flight_all": list(p.calls)}
+                           if p.at == "tools" and len(p.calls) > 1 else {}),
                         repaired=repaired, why=why,
                         # M14: how much of the dropped reply a person SAW. A number,
                         # never the text: the history keeps M11's placeholder.
@@ -1613,6 +1843,10 @@ class Session:
         if self.closed:
             return self._summary(stop_reason)
         self.closed = True
+        if self.bg is not None:
+            # M20 (A6, NFR-2): nothing outlives the session -- every task
+            # stopped, each with its task_end, before session_end.
+            await self.bg.close("session_closed")
         if self.checkpoints is not None and self.started:
             # M17 (section 08): close the open stretch and keep the fingerprint,
             # so a resumed session knows what changed while hx was not running.
@@ -1643,6 +1877,8 @@ class Session:
         """M7's path: a foreign cancellation still ends the trace, or this
         session's tokens and cost vanish from every rollup."""
         self.closed = True
+        if self.bg is not None:
+            await self.bg.close("session_closed")
         self.trace.emit("session_end", stop_reason=stop_reason, turns=self.turn,
                         input_tokens=self.tok_in, output_tokens=self.tok_out,
                         compactions=self.n_compactions,
@@ -1775,6 +2011,7 @@ class Session:
             names = {e.get("restore_point") for e in self.trace_rewinds}
             self.unfinished_restore = self.checkpoints.interrupted_restore(names)
         self.tool_runner = self._runner_stack()
+        self._bg_live(trace)                       # M20: replay's RecordedNotices, swapped out
         self.steers = Steers(self)                 # M15: replay's RecordedSteers, swapped out
         # M18: replay's RecordedNotes, swapped out. read_at starts empty (M11),
         # so there is nothing to remind about until the agent reads again.
