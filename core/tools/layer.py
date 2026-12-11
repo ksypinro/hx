@@ -16,8 +16,11 @@ import difflib
 import fnmatch
 import hashlib
 import re
+import os
+import threading
 import time
-from pathlib import Path
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 
 from .. import components
 from ..protocol import ToolCall
@@ -133,6 +136,26 @@ def _truncate(text: str) -> str:
 
 
 
+GREP_CAP_S = 10.0           # a search longer than this stops, and says so
+GREP_MAX_FILE = 8 << 20     # bigger files are not read: a log, a dump, a bundle
+
+
+@dataclass
+class _Scan:
+    hits: list = field(default_factory=list)
+    scanned: int = 0
+    refused: int = 0
+    binary: int = 0
+    large: int = 0
+    more: bool = False
+    stopped: bool = False
+
+    def notes(self) -> str:
+        skipped = [f"{n} {what}" for n, what in ((self.binary, "binary"),
+                                                  (self.large, "over 8 MiB")) if n]
+        return f"\n[{', '.join(skipped)} file(s) skipped]" if skipped else ""
+
+
 def _refused_note(n: int) -> str:
     return (f"\n[{n} file(s) not searched: credentials, or outside the readable scope]"
             if n else "")
@@ -209,6 +232,9 @@ class ToolLayer:
         # existing file needs a current read, as edit_file does. Off for the
         # Gym, whose tools do not move (D1); the CLI profile turns it on.
         self.overwrite_needs_read = False
+        # Deny rules for reads (permissions.read_denied): grep applies them to
+        # each file it opens, as read_file's call would be judged. None: no rules.
+        self.read_denied = None
         # M21 (TOOL-8): where an output over its cap goes whole (core/outputs.py).
         # None: M0's head-and-tail cut, as before (tests, a layer on its own).
         self.outputs = None
@@ -625,46 +651,104 @@ class ToolLayer:
         # -- 230 recorded times, and all 31 of G4's no_match results at M8-M9.
         # The parameter is documented as a directory; a model handing it a
         # file is a reasonable reading of an interface that should accept one.
-        if root.is_file():
-            files = [root] if glob == "*" or fnmatch.fnmatch(root.name, glob) else []
-        else:
-            files = [f for f in sorted(root.rglob(glob))
-                     if f.is_file() and not self._ignored(f)]
-        hits, scanned, refused = [], 0, 0
-        for f in files:
-            # A directory that may be read says nothing about each file under
-            # it: a credential file, or a symlink to somewhere outside. Every
-            # file passes the check read_file makes -- or grep is a way round it.
-            if self._resolve(str(f))[1] is not None:
-                refused += 1
-                continue
-            scanned += 1
-            try:
-                body = f.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for i, line in enumerate(body.splitlines(), 1):
-                if rx.search(line):
-                    hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
-
-        if not hits:
+        #
+        # The scan runs in a worker thread: a large tree must not hold the
+        # event loop the person's keys arrive on. Cancelling the call sets
+        # `stop`, which the scan checks between files.
+        stop = threading.Event()
+        try:
+            sc = await asyncio.to_thread(self._scan, root, rx, glob, stop)
+        except asyncio.CancelledError:
+            stop.set()
+            raise
+        notes = _refused_note(sc.refused) + sc.notes()
+        if not sc.hits:
+            if sc.stopped:
+                return ToolResult(output=f"[no match in {sc.scanned} file(s) before the "
+                                         f"{GREP_CAP_S:g} s limit: narrow the path or glob]"
+                                         + notes, truncated=True)
             return self._fail(
                 "no_match",
                 "Error: no matches.",
-                f"No matches for {pattern!r} in {scanned} file(s) under "
+                f"No matches for {pattern!r} in {sc.scanned} file(s) under "
                 f"{self._where(root)} matching glob {glob!r}.\n"
                 "Things that usually explain this: the glob excluded the file "
                 '(try glob="*"), the case differs (try ignore_case=true), or '
                 "the symbol is spelled differently than you expect (search a "
-                "shorter distinctive substring)." + _refused_note(refused))
+                "shorter distinctive substring)." + notes)
 
-        capped = len(hits) > MAX_HITS
-        body = "\n".join(hits[:MAX_HITS])
-        if capped:
-            body += (f"\n\n[{len(hits)} matches, showing the first {MAX_HITS}. "
+        body = "\n".join(sc.hits[:MAX_HITS])
+        if sc.more:
+            # The scan stopped at the first match past the page: the total is
+            # not known, and finding it would be the work the cap is for.
+            body += (f"\n\n[more than {MAX_HITS} matches, showing the first {MAX_HITS}. "
                      "Narrow with a longer pattern, a tighter glob, or a "
                      "subdirectory path.]")
-        return ToolResult(output=body + _refused_note(refused), truncated=capped)
+        if sc.stopped:
+            body += (f"\n\n[stopped after {GREP_CAP_S:g} s and {sc.scanned} file(s): "
+                     "there may be more; narrow the path or glob]")
+        return ToolResult(output=body + notes, truncated=sc.more or sc.stopped)
+
+    def _candidates(self, root: Path, glob: str):
+        """Files to search, in a stable order. Inside a git work tree, what git
+        lists (tracked, and untracked but not ignored) -- an ignored build/
+        is never opened. Outside one, a walk that never enters IGNORED_DIRS."""
+        if root.is_file():
+            if glob == "*" or fnmatch.fnmatch(root.name, glob):
+                yield root
+            return
+        if "**" in glob:                      # PurePath.match has no **: rglob's meaning
+            yield from (f for f in sorted(root.rglob(glob)) if not self._ignored(f))
+            return
+        allowed, _ = _git_candidates(root)
+        if allowed:                           # empty: an ignored path asked for by name -- walk it
+            for rel in sorted(allowed):
+                if PurePosixPath(rel).match(glob):
+                    f = root / rel
+                    if not self._ignored(f):
+                        yield f
+            return
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if x not in IGNORED_DIRS)
+            for name in sorted(files):
+                f = Path(d) / name
+                if PurePosixPath(f.relative_to(root).as_posix()).match(glob):
+                    yield f
+
+    def _scan(self, root: Path, rx, glob: str, stop: threading.Event) -> "_Scan":
+        sc = _Scan()
+        deadline = time.monotonic() + GREP_CAP_S
+        for f in self._candidates(root, glob):
+            if stop.is_set() or time.monotonic() > deadline:
+                sc.stopped = True
+                break
+            if not f.is_file():
+                continue
+            # A directory that may be read says nothing about each file under
+            # it: a credential file, a symlink to somewhere outside, a path a
+            # deny rule names. Every file passes the checks read_file's would.
+            real, refusal = self._resolve(str(f))
+            if refusal is not None or (self.read_denied is not None and self.read_denied(real)):
+                sc.refused += 1
+                continue
+            try:
+                if f.stat().st_size > GREP_MAX_FILE:
+                    sc.large += 1
+                    continue
+                data = f.read_bytes()
+            except OSError:
+                continue
+            if b"\0" in data[:8192]:
+                sc.binary += 1
+                continue
+            sc.scanned += 1
+            for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                if rx.search(line):
+                    if len(sc.hits) == MAX_HITS:
+                        sc.more = True
+                        return sc
+                    sc.hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
+        return sc
 
     async def list_dir(self, path: str = ".", glob: str | None = None) -> ToolResult:
         p, bad = self._resolve(path)
@@ -790,15 +874,31 @@ class ToolLayer:
             # M20 (TUI-6): Ctrl+B. The task owns the command now; where its
             # shell ends up is not known yet, so the directory does not move.
             info, self.moved_to = self.moved_to or {"id": "?", "path": "?"}, None
-            return ToolResult(output=MOVED.format(**info), ok=True, changed=True)
+            return ToolResult(output=MOVED.format(**info), ok=True, changed=True,
+                              changed_known=False)
         if done.killed:
-            return self._fail(
-                "nonzero_exit",
+            # Its own kind, and what it printed before it was stopped: the
+            # partial output is usually where the hang shows (a prompt, the
+            # last test that started).
+            r = self._fail(
+                "timeout",
                 f"Error: timed out after {t}s.",
                 f"Error: {done.reason}. If the command was waiting for input, "
                 "add a flag to make it non-interactive; if it is genuinely "
                 f"long, pass a larger timeout (up to {BASH_TIMEOUT_MAX}) or run "
                 "a smaller part of it.")
+            partial = done.output.rstrip()
+            if not partial:
+                return replace(r, changed=True, changed_known=False)
+            full = f"{r.output}\n\nOutput before it was stopped:\n{partial}"
+            spilled = None
+            if self.outputs is not None:
+                text, spilled = self.outputs.spill(self.call_id, "bash", full, cap=MAX_OUTPUT,
+                                                   mark=TRUNCATION_MARK, omitted=done.omitted)
+            else:
+                text = _truncate(full)
+            return replace(r, output=text, truncated=TRUNCATION_MARK in text,
+                           changed=True, changed_known=False, spilled=spilled)
         body, where = _split_cwd(done.output)
         note = self._move_to(where)
         proc_returncode = done.exit_code
@@ -814,7 +914,7 @@ class ToolLayer:
         if self.outputs is not None:
             # M21 (TOOL-8): the same head and tail; the middle is in a file.
             text, spilled = self.outputs.spill(self.call_id, "bash", full, cap=MAX_OUTPUT,
-                                               mark=TRUNCATION_MARK)
+                                               mark=TRUNCATION_MARK, omitted=done.omitted)
         else:
             text = _truncate(full)
         # A shell command can modify anything and the layer cannot know
@@ -824,7 +924,7 @@ class ToolLayer:
                           error_kind=None if proc_returncode == 0 else "nonzero_exit",
                           exit_code=proc_returncode,
                           truncated=TRUNCATION_MARK in text,
-                          changed=True, spilled=spilled)
+                          changed=True, changed_known=False, spilled=spilled)
 
 
 def _split_cwd(output: str) -> tuple[str, str | None]:

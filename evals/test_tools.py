@@ -189,6 +189,85 @@ def test_grep_reads_only_what_read_file_may():
             assert r.error_kind == "credential", r.output
     go(body)
 
+
+def test_grep_stops_at_the_page_and_skips_what_it_should():
+    """It used to read every file, gather every match, then cap the reply --
+    ignored build output and binaries included."""
+    import subprocess
+    from core.tools import layer as L
+    async def body(ws):
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        (ws / ".gitignore").write_text("build/\n")
+        (ws / "build").mkdir()
+        (ws / "build" / "gen.py").write_text("hit generated\n")
+        (ws / "blob.bin").write_bytes(b"hit\0\1\2")
+        for i in range(30):
+            (ws / f"m{i:02}.py").write_text("hit\n" * 10)
+        layer = ToolLayer(ws)
+        r = await layer.run(call("c", "grep", pattern="hit"))
+        assert r.truncated and f"more than {L.MAX_HITS} matches" in r.output, r.output[-300:]
+        assert "build/gen.py" not in r.output and "blob.bin" not in r.output
+        assert r.output.count("\n") < L.MAX_HITS + 6
+        r = await layer.run(call("c", "grep", pattern="generated", path="build"))
+        assert "gen.py:1" in r.output, r.output          # an ignored path, asked for by name
+        r = await layer.run(call("c", "grep", pattern="hit", glob="*.bin"))
+        assert not r.ok and "1 binary file(s) skipped" in r.output, r.output
+    go(body)
+
+
+def test_grep_holds_each_file_to_the_read_deny_rules():
+    from core.permissions import Permissions
+    from core.settings import Effective
+    from core.rules import parse
+    async def body(ws):
+        (ws / "secrets").mkdir()
+        (ws / "secrets" / "k.py").write_text("KEY = 'deny-me'\n")
+        (ws / "a.py").write_text("KEY = None\n")
+        p = Permissions(Effective(mode="default", mode_from="user", rules={
+            "deny": [parse("Read(secrets/**)", source="user", anchor=ws)], "ask": [], "allow": []}))
+        layer = ToolLayer(ws)
+        layer.read_denied = p.read_denied
+        r = await layer.run(call("c", "grep", pattern="KEY"))
+        assert "a.py:1" in r.output and "deny-me" not in r.output, r.output
+        assert "1 file(s) not searched" in r.output
+    go(body)
+
+
+def test_a_timeout_keeps_what_the_command_printed():
+    async def body(ws):
+        r = await ToolLayer(ws).run(call("c", "bash", cmd="echo PARTIAL-LINE; sleep 5", timeout=1))
+        assert r.error_kind == "timeout" and "PARTIAL-LINE" in r.output, r.output
+        assert r.changed and not r.changed_known
+        r = await ToolLayer(ws).run(call("c", "bash", cmd="true"))
+        assert r.changed and not r.changed_known          # an estimate, and said to be
+    go(body)
+
+
+def test_captured_output_is_bounded():
+    from core.sandbox import MemorySink
+    s = MemorySink(head=10, tail=5)
+    s.write(b"H" * 10 + b"m" * 80)
+    s.write(b"TTTTT")
+    assert len(s.buf) == 10 and bytes(s.tail) == b"TTTTT" and s.omitted == 80
+    assert s.text().startswith("H" * 10) and s.text().endswith("TTTTT") and "80 bytes" in s.text()
+    small = MemorySink(head=10, tail=5)
+    small.write(b"abc")
+    assert small.text() == "abc" and not small.omitted
+
+
+def test_mcp_keeps_structured_content_beside_a_summary():
+    import json
+    from ext.mcp import render
+    sc = {"issues": [{"id": 101}, {"id": 102}]}
+    text, ok = render({"content": [{"type": "text", "text": "2 issues found"}],
+                       "structuredContent": sc})
+    assert ok and "2 issues found" in text and '"id": 101' in text
+    same = json.dumps(sc)
+    text, _ = render({"content": [{"type": "text", "text": same}], "structuredContent": sc})
+    assert text == same                                   # said once
+    text, _ = render({"content": [], "structuredContent": sc})
+    assert text == json.dumps(sc, indent=1)
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

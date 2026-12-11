@@ -66,7 +66,9 @@ class Outputs:
         return cls(root.resolve(), box, limit_bytes=limit)
 
     def spill(self, call_id: str, tool: str, text: str, *, cap: int | None = None,
-              mark: str = "chars truncated") -> tuple[str, dict | None]:
+              mark: str = "chars truncated", omitted: int = 0) -> tuple[str, dict | None]:
+        """`omitted`: bytes the capture itself did not keep (sandbox.MemorySink),
+        so the note never calls the file the whole output when it is not."""
         cap = cap if cap is not None else cap_for(tool)
         if cap is None or len(text) <= cap:
             return text, None
@@ -78,9 +80,14 @@ class Outputs:
         shown = _show(path)
         half = cap // 2
         whole = len(text.encode(errors="replace"))
-        kept = (f"The whole output, {len(data):,} bytes, is" if len(data) == whole else
-                f"The first {len(data):,} of {whole:,} bytes (the rest was over the file "
-                "limit; the end is shown below) are")
+        if len(data) == whole and not omitted:
+            kept = f"The whole output, {len(data):,} bytes, is"
+        elif len(data) == whole:
+            kept = (f"The output, {len(data):,} bytes with {omitted:,} more from its middle "
+                    "not kept (marked in the file), is")
+        else:
+            kept = (f"The first {len(data):,} of {whole + omitted:,} bytes (the rest was over "
+                    "the file limit; the end is shown below) are")
         note = (f"\n\n... [{len(text) - 2 * half:,} {mark}. {kept} in {shown}: "
                 "read_file it with offset and limit] ...\n\n")
         return (text[:half] + note + text[-half:],

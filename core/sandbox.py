@@ -89,21 +89,52 @@ class Completed:
     reason: str = ""
     swept: int = 0          # M20 (A7): processes the end-of-call sweep stopped
     detached: bool = False  # M20: moved to the background (Ctrl+B) before it ended
+    omitted: int = 0        # M22: bytes from the middle the capture did not keep
 
 
 DRAIN_S = 0.2               # M20: after the shell exits, the last bytes in the pipe
 
 
-class MemorySink:
-    """A foreground call's output, in memory."""
+CAPTURE_HEAD = 8 << 20      # a foreground call keeps its first 8 MiB...
+CAPTURE_TAIL = 256 << 10    # ...and its last 256 KiB; the middle is counted
 
-    def __init__(self):
-        self.buf = bytearray()
+
+class MemorySink:
+    """A foreground call's output, in memory -- bounded. A noisy build used
+    to grow this without limit before the spill's cap applied. The head and
+    the tail are what anything downstream uses (the preview is head and tail;
+    the saved file is capped well under the head), and a marker says how much
+    of the middle was not kept."""
+
+    def __init__(self, head: int = CAPTURE_HEAD, tail: int = CAPTURE_TAIL):
+        self.buf = bytearray()          # the head
+        self.tail = bytearray()
+        self.head_cap, self.tail_cap = head, tail
         self.n = 0
 
     def write(self, b: bytes) -> None:
-        self.buf += b
         self.n += len(b)
+        room = self.head_cap - len(self.buf)
+        if room > 0:
+            self.buf += b[:room]
+            b = b[room:]
+        if b:
+            self.tail += b
+            if len(self.tail) > self.tail_cap:
+                del self.tail[:len(self.tail) - self.tail_cap]
+
+    @property
+    def omitted(self) -> int:
+        return self.n - len(self.buf) - len(self.tail)
+
+    def bytes(self) -> bytes:
+        if not self.omitted:
+            return bytes(self.buf) + bytes(self.tail)
+        return (bytes(self.buf) + f"\n[hx: {self.omitted:,} bytes of output here were not "
+                "kept -- over hx's capture limit]\n".encode() + bytes(self.tail))
+
+    def text(self) -> str:
+        return self.bytes().decode("utf-8", errors="replace")
 
 
 class FileSink:
@@ -176,7 +207,7 @@ class Running:
 
     def to_file(self, path: Path, cap: int) -> None:
         """Ctrl+B: what was read so far goes first, then output goes on there."""
-        self.proto.sink = FileSink(path, cap, head=bytes(self.proto.sink.buf))
+        self.proto.sink = FileSink(path, cap, head=self.proto.sink.bytes())
         self.detached.set()
 
     def close(self) -> None:
@@ -455,7 +486,7 @@ class Sandbox:
             r.close()
             shutil.rmtree(r.tmp, ignore_errors=True)
             return Completed(
-                output=r.sink.buf.decode("utf-8", errors="replace"),
+                output=r.sink.text(), omitted=r.sink.omitted,
                 exit_code=-1, killed=True,
                 reason=(f"exceeded {wall}s wall clock; the whole "
                         f"process group ({r.pgid}) was killed"))
@@ -471,8 +502,8 @@ class Sandbox:
             await asyncio.to_thread(kill_group, r.pgid)
         r.close()
         shutil.rmtree(r.tmp, ignore_errors=True)
-        return Completed(output=r.sink.buf.decode("utf-8", errors="replace"),
-                         exit_code=r.returncode or 0, swept=left)
+        return Completed(output=r.sink.text(), exit_code=r.returncode or 0, swept=left,
+                         omitted=r.sink.omitted)
 
     async def _start_host(self, cmd: str, cwd: Path | None, tmp: Path, limits: "Limits",
                           env_extra: dict, proto: _Proto):
@@ -559,8 +590,17 @@ class Sandbox:
             pgid_docker = os.getpgid(proc.pid)
         except (ProcessLookupError, PermissionError):
             pgid_docker = proc.pid
+        sink = MemorySink()
+
+        async def pump() -> None:
+            # Read as it comes, into the bounded sink: communicate() held the
+            # whole output in memory, and lost all of it on a timeout.
+            while chunk := await proc.stdout.read(65536):
+                sink.write(chunk)
+            await proc.wait()
+
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=wall)
+            await asyncio.wait_for(pump(), timeout=wall)
         except asyncio.CancelledError:
             # M7: see _run_host. The client group AND the container: the
             # client alone was the leak. Off the loop, like kill_group, since
@@ -569,10 +609,10 @@ class Sandbox:
             raise
         except asyncio.TimeoutError:
             await asyncio.to_thread(_kill_container, pgid_docker, name)
-            return Completed(output="", exit_code=-1, killed=True,
-                             reason=f"container exceeded {wall}s")
-        return Completed(output=out.decode("utf-8", errors="replace"),
-                         exit_code=proc.returncode or 0)
+            return Completed(output=sink.text(), exit_code=-1, killed=True,
+                             reason=f"container exceeded {wall}s", omitted=sink.omitted)
+        return Completed(output=sink.text(), exit_code=proc.returncode or 0,
+                         omitted=sink.omitted)
 
 
 SANDBOX_LABEL = "hx.sandbox"

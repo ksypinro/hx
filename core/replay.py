@@ -645,7 +645,8 @@ class StubTools:
             output=self.output.get(key, "") if output is None else output,
             ok=e.get("ok", True), error_kind=e.get("error_kind"),
             exit_code=e.get("exit_code"), truncated=e.get("truncated", False),
-            changed=e.get("changed", False), cost_usd=e.get("cost_usd"))
+            changed=e.get("changed", False), cost_usd=e.get("cost_usd"),
+            changed_known=e.get("changed_known", True))
 
     async def __call__(self, call: ToolCall, cwd: Path) -> ToolResult:
         got = canonical(call.name, call.args, self.ws)

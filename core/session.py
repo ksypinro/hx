@@ -887,6 +887,9 @@ class Session:
             self.box.warm = WarmContainer(self.box, self.trace.session_id, emit=self._warm_emit)
             self.box.warm.start()
         self.layer = tools.ToolLayer(self.workspace, sandbox=self.box)
+        # M22: grep holds each file it opens to the read deny rules NOW in force.
+        self.layer.read_denied = (lambda p: getattr(self, "permissions", None) is not None
+                                  and self.permissions.read_denied(p))
         # M21 (TOOL-8): over the cap goes to a file the model can read.
         from .outputs import Outputs
         self.outputs = Outputs.for_session(self.trace, self.box)
@@ -1792,6 +1795,8 @@ class Session:
                            exit_code=result.exit_code,
                            truncated=result.truncated or seen is not None,
                            changed=result.changed,
+                           # M22: only when `changed` is the shell's estimate
+                           **({"changed_known": False} if not result.changed_known else {}),
                            # M14: recorded for the screen, never seen by the model
                            **({"diff": result.diff, "diff_stat": list(result.diff_stat)}
                               if result.diff else {}),

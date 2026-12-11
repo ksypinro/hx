@@ -90,8 +90,21 @@ def render(r: dict) -> tuple[str, bool]:
                          + str(res.get("text", "[binary, not shown]")))
         else:
             parts.append(f"[{t} content, not shown]")
-    if not parts and r.get("structuredContent") is not None:
-        parts.append(json.dumps(r["structuredContent"], ensure_ascii=False, indent=1))
+    sc = r.get("structuredContent")
+    if sc is not None:
+        # MCP asks servers to repeat structured content as text, and most do;
+        # then it is said once. When the text is only a summary ("2 issues
+        # found"), the structure holds what the next call needs (the IDs).
+        def same(t: str) -> bool:
+            try:
+                return json.loads(t) == sc
+            except ValueError:
+                return False
+        body = json.dumps(sc, ensure_ascii=False, indent=1)
+        if not parts:
+            parts.append(body)
+        elif not any(same(t) for t in parts):
+            parts.append(f"[structured content]\n{body}")
     return "\n".join(parts) or "(no content)", not r.get("isError")
 
 

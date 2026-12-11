@@ -25,7 +25,8 @@ class ToolResult:
     error_kind: str | None = None
     """A taxonomy slug: not_found | is_dir | unread | stale | no_match |
     ambiguous | bad_offset | bad_pattern | outside_root | nonzero_exit |
-    unknown_tool | bad_args. The recovery experiment groups by this, so a weak
+    unknown_tool | bad_args | timeout | encoding | mixed_newlines | os_error.
+    The recovery experiment groups by this, so a weak
     error message is attributable to a specific failure mode rather than to
     vibes. M3's policy gate adds `denied`."""
 
@@ -40,6 +41,12 @@ class ToolResult:
     """Did this call mutate the workspace? Curriculum 1.5 lists this under
     industry practice, and M6's no-progress detector is its consumer: a run of
     turns with changed=False everywhere is an agent spinning."""
+
+    changed_known: bool = True
+    """M22: `changed` is an observation (edit_file saw the bytes change, or
+    saw they did not). False: it is an estimate -- a shell command may have
+    changed anything, so `changed` stays True, the safe side, and says so.
+    Recorded on tool_call_end only when False."""
 
     diff: str | None = None
     """M14: a unified diff of what edit_file / write_file did, for the screen
