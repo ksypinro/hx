@@ -15,7 +15,6 @@ Book: 1.3 (context assembly: the git snapshot in the opening).
 """
 from __future__ import annotations
 
-import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -34,20 +33,16 @@ class GitSnapshot:
     @classmethod
     def capture(cls, ws) -> "GitSnapshot | None":
         """None when ws is not inside a repository, or git is missing or slow."""
-        def git(*a):
-            return subprocess.run(["git", "-C", str(ws), *a], capture_output=True, text=True,
-                                  timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
-        try:
-            st = git("status", "--porcelain=v1", "-b", "--untracked-files=normal")
-            if st.returncode != 0:
-                return None
-            lg = git("log", f"-{MAX_LOG}", "--format=%h %s")
-        except (OSError, subprocess.TimeoutExpired):
+        from . import gitrun          # M22: contained, no repository-chosen program
+        st = gitrun.out(ws, "status", "--porcelain=v1", "-b", "--untracked-files=normal",
+                        timeout=TIMEOUT_S)
+        if st is None:
             return None
-        lines = st.stdout.splitlines()
+        lg = gitrun.out(ws, "log", f"-{MAX_LOG}", "--format=%h %s", timeout=TIMEOUT_S)
+        lines = st.splitlines()
         head = lines[0][3:] if lines and lines[0].startswith("## ") else "?"
         body = [x for x in lines[1:] if x.strip()]
-        log = tuple(lg.stdout.splitlines()) if lg.returncode == 0 else ()
+        log = tuple(lg.splitlines()) if lg is not None else ()
         return cls(head, tuple(body[:MAX_STATUS]), max(0, len(body) - MAX_STATUS), log)
 
     def to_json(self) -> dict:

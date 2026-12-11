@@ -58,11 +58,20 @@ def test_the_banner_names_what_runs_and_warns_on_host_without_egress():
             warned = banner.lines(s, provider="script", version="hx test")
             s.box.egress = "seatbelt"
             calm = banner.lines(s, provider="script", version="hx test")
+            config.SANDBOX, s.box.egress = "docker", "docker"
+            docker = banner.lines(s, provider="script", version="hx test")
         finally:
             config.SANDBOX, s.box.egress = saved, eg
             await s.close()
-        return s, warned, calm
-    s, warned, calm = asyncio.run(go())
+        return s, warned, calm, docker
+    s, warned, calm, docker = asyncio.run(go())
+    # M22 (security review, finding 3): what each part runs inside; docker
+    # covers bash only, and the banner says what stays on this machine.
+    from core import egress
+    host = egress.backend()
+    assert f"contain  bash, project hooks, MCP servers, hx's git: {host}" in calm, calm
+    assert (f"contain  bash in docker · project hooks, MCP servers, hx's git: {host} "
+            "on this machine") in docker, docker
     text = "\n".join(warned)
     assert warned[0].startswith("hx test · ") and s.workspace.name in warned[0], warned[0]
     assert f"model    {s.model.name} via script" in text

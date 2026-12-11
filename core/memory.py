@@ -126,22 +126,61 @@ def compact_instructions(text: str) -> str:
     return (rest[: nxt.start()] if nxt else rest).strip()
 
 
-def load_memory(paths: list[Path]) -> Memory:
+class Guard:
+    """M22 (security review, finding 1). Memory is read by hx, before any
+    tool call, into the opening message -- so it is held to what read_file
+    may read. An HX.md that imports @leak.md, a symlink to ~/.ssh/config,
+    sent the key to the provider before the person saw a single call. Each
+    file, top or imported, is checked AFTER its links are followed:
+    credentials (sandbox.credential_refusal), the read deny rules, and its
+    root -- a project's memory stays in the repository, the person's own
+    in ~/.hx. A refused file leaves a note, never its text."""
+
+    def __init__(self, project_root: Path, user_roots=(), read_denied=None, deny=None):
+        from .sandbox import DEFAULT_DENY
+        self.project_root = Path(project_root).resolve()
+        self.user_roots = tuple(Path(r).resolve() for r in user_roots)
+        self.read_denied, self.deny = read_denied, deny if deny is not None else DEFAULT_DENY
+
+    def refuse(self, top: Path, p: Path) -> str | None:
+        """Why `p`, reached from the memory file `top`, may not be read."""
+        from .sandbox import credential_refusal
+        real = Path(p).resolve()
+        if credential_refusal(real, self.deny) is not None:
+            return "it is a credential file"
+        here = Path(top).absolute().parent.resolve()
+        # The deepest root the memory file is in: a workspace that happens to
+        # sit under ~/.hx is still a repository.
+        roots = [r for r in (self.project_root, *self.user_roots) if here == r or r in here.parents]
+        root = max(roots, key=lambda r: len(r.parts)) if roots else self.project_root
+        if not (real == root or root in real.parents):
+            return "it is outside " + ("the repository" if root == self.project_root else "~/.hx")
+        if self.read_denied is not None and self.read_denied(real):
+            return "a deny rule names it"
+        return None
+
+
+def load_memory(paths: list[Path], guard: Guard | None = None) -> Memory:
     from .output import tilde
-    text = load(paths)
+    text = load(paths, guard)
+    ok = [p for p in paths if p.exists() and (guard is None or guard.refuse(p, p) is None)]
     files = tuple({"path": tilde(p), "chars": len(p.read_text(encoding="utf-8")),
                    "sha": hashlib.sha256(p.read_bytes()).hexdigest()[:12]}
-                  for p in paths if p.exists())
+                  for p in ok)
     # Per FILE: a section ends where its file ends, not at the next file's text.
     instr = "\n\n".join(x for x in (compact_instructions(p.read_text(encoding="utf-8"))
-                                     for p in paths if p.exists()) if x)
+                                     for p in ok) if x)
     return Memory(text, files, instr)
 
 
-def load(paths: list[Path]) -> str:
+def load(paths: list[Path], guard: Guard | None = None) -> str:
     seen: set[Path] = set()
 
-    def expand(p: Path, depth: int, chain: tuple[Path, ...]) -> str:
+    def expand(p: Path, depth: int, chain: tuple[Path, ...], top: Path, name: str) -> str:
+        if guard is not None:
+            why = guard.refuse(top, p)
+            if why is not None:
+                return f"[hx: {name} not loaded: {why}]"
         p = p.resolve()
         if p in chain:
             raise MemoryCycle(" -> ".join(str(x) for x in (*chain, p)))
@@ -157,26 +196,37 @@ def load(paths: list[Path]) -> str:
         for line in text.splitlines():
             target = line[1:].strip()
             if line.startswith("@") and target.endswith(".md"):
-                out.append(expand(p.parent / target, depth + 1, (*chain, p)))
+                out.append(expand(p.parent / target, depth + 1, (*chain, p), top,
+                                  "@" + target))
             else:
                 out.append(line)
         return "\n".join(out).strip()
 
-    return "\n\n".join(t for t in (expand(p, 0, ()) for p in paths if p.exists()) if t)
+    def name(p: Path) -> str:
+        from .output import tilde
+        return tilde(p)
+
+    return "\n\n".join(t for t in (expand(p, 0, (), p, name(p)) for p in paths if p.exists())
+                       if t)
 
 
 # ---------- M19: memory below the workspace, on demand (CTX-2) -----------------------
 
-def delivery(f: Path, ws: Path, why: str) -> dict:
+def delivery(f: Path, ws: Path, why: str, guard: Guard | None = None) -> dict:
     """{path, chars, sha, text, why[, cut]}: M4's load() -- @imports, the depth
     limit, cycle detection -- except that a file over the cap is CUT here and
     says so. Halfway through a session the person cannot fix it first, and a
     long file in a subdirectory must not stop the session."""
     rel = f.relative_to(ws).as_posix()
+    refused = guard.refuse(f, f) if guard is not None else None
+    if refused is not None:
+        text = f"[hx: {rel} not loaded: {refused}]"
+        return {"path": rel, "chars": len(text), "why": why,
+                "sha": hashlib.sha256(text.encode()).hexdigest()[:12], "text": text}
     raw = f.read_text(encoding="utf-8", errors="replace")
     cut = None
     try:
-        text = load([f])
+        text = load([f], guard)
     except MemoryTooLarge:
         text, cut = raw[:MAX_CHARS_PER_FILE], len(raw)
         text += f"\n[hx: {rel} is {len(raw)} chars; cut at {MAX_CHARS_PER_FILE}]"
@@ -198,8 +248,8 @@ class Nested:
     Live only: replay serves the same deliveries from memory_loaded
     (core/replay.RecordedNested)."""
 
-    def __init__(self, ws: Path, agents_md: bool = True):
-        self.ws, self.agents_md = Path(ws).resolve(), agents_md
+    def __init__(self, ws: Path, agents_md: bool = True, guard: Guard | None = None):
+        self.ws, self.agents_md, self.guard = Path(ws).resolve(), agents_md, guard
         self.settled: set[str] = set()       # directories looked at; ConversationState
 
     def _chain(self, call) -> list[Path]:
@@ -233,7 +283,7 @@ class Nested:
             if d.relative_to(self.ws).as_posix() in self.settled:
                 continue
             f = memory_file(d, self.agents_md)
-            if f is not None:
+            if f is not None and (self.guard is None or self.guard.refuse(f, f) is None):
                 out.append(f.relative_to(self.ws).as_posix())
         return out
 
@@ -247,7 +297,7 @@ class Nested:
             self.settled.add(rel)            # a directory without a file is settled too
             f = memory_file(d, self.agents_md)
             if f is not None:
-                out.append(delivery(f, self.ws, why=args["path"]))
+                out.append(delivery(f, self.ws, why=args["path"], guard=self.guard))
         return out
 
     def reset(self) -> None:

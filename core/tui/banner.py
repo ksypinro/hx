@@ -15,6 +15,30 @@ from pathlib import Path
 from ..output import tilde
 
 
+def contain_line(s, eg: str) -> str:
+    """M22 (security review, finding 3): what each part runs inside. Choosing
+    docker moves bash into a container; project hooks, local MCP servers and
+    hx's own git stay on this machine under the host profile -- said here,
+    where the person choosing the backend looks."""
+    from .. import config, egress
+    try:
+        host = egress.backend()
+    except egress.EgressUnavailable:
+        host = "off"
+    host = "unconfined (HX_EGRESS=off)" if host == "off" else host
+    others = "project hooks, MCP servers, hx's git"
+    if config.SANDBOX == "docker":
+        line = f"bash in docker · {others}: {host} on this machine"
+    elif eg == host or (eg == "off" and host.startswith("unconfined")):
+        line = f"bash, {others}: {host}"
+    else:
+        line = f"bash: {eg} · {others}: {host}"
+    if any(getattr(h, "source", None) in ("user", "operator")
+           for h in getattr(s, "hook_specs", ()) or ()):
+        line += " · your own hooks: unconfined, as your programs"
+    return line
+
+
 def lines(s, *, provider: str, version: str, resumed: str | None = None) -> list[str]:
     from .. import config, memory
     out = [f"{version} · {tilde(s.workspace)}"]
@@ -34,6 +58,7 @@ def lines(s, *, provider: str, version: str, resumed: str | None = None) -> list
     else:
         net = "egress: no network (no allowlist, nobody to ask)"
     out.append(f"sandbox  {config.SANDBOX} · {eg} · {net}")
+    out.append(f"contain  {contain_line(s, eg)}")
     e = s.permissions.eff
     trust = e.trust
     detail = {"none": "no workspace configuration", "untrusted": "workspace settings NOT loaded",

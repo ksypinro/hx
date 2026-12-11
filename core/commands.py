@@ -788,9 +788,8 @@ def session_events(s) -> list[dict]:
 
 
 def _git(ws: str, *a) -> str | None:
-    r = subprocess.run(["git", "-C", ws, *a], capture_output=True, text=True, timeout=10,
-                       stdin=subprocess.DEVNULL)
-    return r.stdout if r.returncode == 0 else None
+    from . import gitrun          # M22: contained; diff.external and textconv never run
+    return gitrun.out(ws, *a, timeout=10)
 
 
 def local_not_ignored(ws) -> str | None:
@@ -798,8 +797,10 @@ def local_not_ignored(ws) -> str | None:
     if not p.exists():
         return None
     try:
-        r = subprocess.run(["git", "-C", str(ws), "check-ignore", "-q", "HX.local.md"],
-                           capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+        from . import gitrun
+        r = gitrun.run(ws, "check-ignore", "-q", "HX.local.md")
+        if r is None:
+            raise OSError("git did not run")
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode == 1:

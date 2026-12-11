@@ -66,34 +66,12 @@ WALK_CAP_S = 2.0            # M22: a glob outside git stops here, and says so
 # the repository's configuration). The person's own global excludes file is
 # passed explicitly.
 
-def _git_env() -> dict:
-    import os
-    import tempfile
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_") and k not in ("HOME", "XDG_CONFIG_HOME")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
-               HOME=tempfile.gettempdir(), GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
-    return env
-
-
-def _excludes_file() -> list[str]:
-    import os
-    xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    for f in (Path(xdg) / "git" / "ignore",):
-        if f.is_file():
-            return ["-c", f"core.excludesFile={f}"]
-    return []
-
-
 def _git(root: Path, *args: str):
-    import subprocess
-    try:
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-                            *_excludes_file(), "-C", str(root), *args],
-                           capture_output=True, timeout=5, env=_git_env(), stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return r.stdout if r.returncode == 0 else None
+    """M22: through core/gitrun -- contained, and with every program-running
+    key off (the snapshot and /diff ran a repository's core.fsmonitor)."""
+    from .. import gitrun
+    r = gitrun.run(root, *args)
+    return r.stdout if r is not None and r.returncode == 0 else None
 
 
 def _git_candidates(root: Path) -> tuple[set[str] | None, str]:

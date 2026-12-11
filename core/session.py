@@ -691,7 +691,7 @@ class Session:
             # file included; everyone else keeps M4's discovery (K8).
             paths = (memory.hierarchy(workspace, user=True, agents_md=agents_md) if user_memory
                      else memory.discover(workspace))
-            mem = memory.load_memory(paths)
+            mem = memory.load_memory(paths, s._memory_guard(workspace))
             project_memory, memory_files = mem.text, mem.files
             s.compact_instructions = mem.compact_instructions
         else:
@@ -752,7 +752,8 @@ class Session:
         # M19 (CTX-2): memory below the workspace, on demand -- the CLI's
         # Nested, replay's RecordedNested, or nothing (the Gym, K8).
         if nested is True:
-            s.nested = memory.Nested(workspace, agents_md=agents_md)
+            s.nested = memory.Nested(workspace, agents_md=agents_md,
+                                     guard=s._memory_guard(workspace))
         else:
             s.nested = nested or None
         s.summarize = summarize if summarize is not None else Summarizer(model)
@@ -1875,6 +1876,16 @@ class Session:
         layer.moved_to = {"id": t.id, "path": _show(t.path)}
         return t.id
 
+    def _memory_guard(self, workspace) -> "memory.Guard":
+        """M22: memory is read as read_file reads -- with the read deny rules
+        in force when it is read (the permissions object, looked up then)."""
+        from .store import hx_home
+        ws = Path(workspace).resolve()
+        return memory.Guard(memory.repo_root(ws) or ws,
+                            user_roots=(hx_home(), Path.home() / ".hx"),
+                            read_denied=lambda p: getattr(self, "permissions", None) is not None
+                            and self.permissions.read_denied(p))
+
     async def _one_call(self, call) -> tuple[ToolResult, int]:
         """One call of a segment: the runner, timed. M19's body, moved."""
         t1 = time.perf_counter()
@@ -2241,7 +2252,8 @@ class Session:
                 while p not in ("", "."):
                     settled.add(p)
                     p = Path(p).parent.as_posix()
-            n = memory.Nested(workspace, agents_md=getattr(self.permissions.eff, "agents_md", True))
+            n = memory.Nested(workspace, agents_md=getattr(self.permissions.eff, "agents_md", True),
+                              guard=self._memory_guard(workspace))
             n.restore(settled | set(getattr(self.nested, "settled", ()) or ()))
             self.nested = n
         self.closed = False

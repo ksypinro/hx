@@ -23,10 +23,10 @@ AT = re.compile(r"@([\w./\-]*)$")
 
 def workspace_paths(ws: Path) -> list[str]:
     try:
-        out = subprocess.run(["git", "ls-files"], cwd=ws, capture_output=True, text=True,
-                             timeout=5, stdin=subprocess.DEVNULL)
-        if out.returncode == 0 and out.stdout.strip():
-            files = out.stdout.split("\n")[:MAX]
+        from .. import gitrun        # M22: contained, like every git hx runs itself
+        out = gitrun.out(ws, "ls-files")
+        if out is not None and out.strip():
+            files = out.split("\n")[:MAX]
             dirs = sorted({str(Path(f).parent) + "/" for f in files if "/" in f})
             return [f for f in files if f] + dirs[: max(0, MAX - len(files))]
     except (OSError, subprocess.TimeoutExpired):

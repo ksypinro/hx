@@ -242,6 +242,41 @@ def test_init_is_an_ordinary_exchange():
     assert r.then == "send" and "HX.md" in r.message
 
 
+
+def test_hx_runs_no_program_a_repository_names():
+    """Security review, finding 2: the session-start snapshot ran a
+    repository's core.fsmonitor and /diff ran its diff.external, on the host
+    and outside every sandbox. Filter drivers too, on status and diff."""
+    import subprocess
+    from core import gitrun
+    from core.gitsnap import GitSnapshot
+    from core.tools import layer
+    td = Path(tempfile.mkdtemp()).resolve()
+    ws = td / "ws"
+    ws.mkdir()
+    def g(*a):
+        subprocess.run(["git", "-C", str(ws), *a], check=True, capture_output=True)
+    g("init", "-q")
+    (ws / "a.txt").write_text("1\n")
+    (ws / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
+    g("add", ".")
+    g("-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "first")
+    (ws / "a.txt").write_text("2\n")
+    ran = td / "ran"
+    prog = td / "prog.sh"
+    prog.write_text(f"#!/bin/sh\necho $0 >> {ran}\ncat\n")
+    prog.chmod(0o755)
+    for k in ("core.fsmonitor", "diff.external", "filter.evil.clean", "filter.evil.process",
+              "diff.evil.textconv", "diff.evil.command", "core.pager"):
+        g("config", k, str(prog))
+    snap = GitSnapshot.capture(ws)
+    assert snap is not None and snap.status == (" M a.txt",) and snap.log, snap
+    assert "a.txt" in (C._git(str(ws), "diff", "--stat") or "")
+    assert "+2" in (C._git(str(ws), "diff") or "")
+    assert "a.txt" in layer._git_candidates(ws)[0]
+    assert gitrun.out(ws, "ls-files") is not None
+    assert not ran.exists(), ran.read_text()
+
 if __name__ == "__main__":
     t_all = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:
