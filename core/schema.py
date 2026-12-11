@@ -8,6 +8,8 @@ type (a name or a list of names), enum, required, properties,
 additionalProperties (true, false or a schema), items. That is all the
 committed schemas use; they stay standard JSON Schema, so a consumer in any
 language can validate with a real library (NFR-5: no undeclared dependency).
+
+Book: 1.8 (the observability plane: shapes that are checked).
 """
 from __future__ import annotations
 

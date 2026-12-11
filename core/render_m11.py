@@ -5,6 +5,8 @@ committed fixture's replay and compares it with a committed text file: spec
 SES-2's "a renderer consumes a recorded stream and produces a stable
 rendering". It reads only events -- never the session -- so whatever it shows,
 the trace holds. M14 replaces it with the real renderer; the test stays.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

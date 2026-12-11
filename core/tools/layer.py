@@ -16,6 +16,7 @@ import difflib
 import fnmatch
 import hashlib
 import re
+import time
 from pathlib import Path
 
 from .. import components
@@ -43,6 +44,65 @@ DEFAULT_LIMIT = components.param("DEFAULT_LIMIT")
 MAX_LINE = 500          # a minified bundle must not eat the whole window
 MAX_HITS = components.param("MAX_HITS")
 IGNORED_DIRS = {".git", "__pycache__", ".venv", "node_modules", ".pytest_cache"}
+WALK_CAP_S = 2.0            # M22: a glob outside git stops here, and says so
+
+
+# ---- M22 (TOOL-3): .gitignore, by asking git -----------------------------------
+# Re-implementing gitignore (negation, anchoring, nested files, info/exclude,
+# the person's global excludes) gets one rule wrong and then disagrees with
+# `git status`. Git answers exactly. It runs as a harness process with a clean
+# environment: no system config, an empty HOME, fsmonitor off -- a cloned
+# repository's config must not run a command (M9: the harness never executes
+# the repository's configuration). The person's own global excludes file is
+# passed explicitly.
+
+def _git_env() -> dict:
+    import os
+    import tempfile
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") and k not in ("HOME", "XDG_CONFIG_HOME")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+               HOME=tempfile.gettempdir(), GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    return env
+
+
+def _excludes_file() -> list[str]:
+    import os
+    xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    for f in (Path(xdg) / "git" / "ignore",):
+        if f.is_file():
+            return ["-c", f"core.excludesFile={f}"]
+    return []
+
+
+def _git(root: Path, *args: str):
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+                            *_excludes_file(), "-C", str(root), *args],
+                           capture_output=True, timeout=5, env=_git_env(), stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _git_candidates(root: Path) -> tuple[set[str] | None, str]:
+    """Files a glob may match, relative to root: tracked plus untracked but
+    not ignored. None outside a git work tree (M2's walk applies)."""
+    out = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
+    if out is None:
+        return None, "walk"
+    return {n for n in out.decode("utf-8", "replace").split("\0") if n}, "git"
+
+
+def _git_ignored_here(root: Path) -> int:
+    """How many entries directly in root git ignores (0 outside git)."""
+    out = _git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+               "--directory", "--", ".")
+    if not out:
+        return 0
+    here = [n.rstrip("/") for n in out.decode("utf-8", "replace").split("\0") if n]
+    return len({n for n in here if n and "/" not in n and n not in IGNORED_DIRS})
 
 # M0 built this phrase inline. Naming it made truncation detectable by
 # something other than the model reading it -- which M1 needed and M2 no
@@ -110,6 +170,10 @@ class ToolLayer:
         self.current_cmd = ""
         self.moved_to: dict | None = None
         self.background_ok = False
+        # M22 (TOOL-1; the audit found it missing since M2): write_file over an
+        # existing file needs a current read, as edit_file does. Off for the
+        # Gym, whose tools do not move (D1); the CLI profile turns it on.
+        self.overwrite_needs_read = False
         # M21 (TOOL-8): where an output over its cap goes whole (core/outputs.py).
         # None: M0's head-and-tail cut, as before (tests, a layer on its own).
         self.outputs = None
@@ -388,6 +452,16 @@ class ToolLayer:
             return bad
         existed = p.exists()
         before = p.read_text(encoding="utf-8", errors="replace") if existed else None
+        if existed and self.overwrite_needs_read and self.read_at.get(p) != _sha(before):
+            stale = p in self.read_at
+            return self._fail(
+                "stale" if stale else "unread",
+                "Error: file changed." if stale else "Error: file not read.",
+                f"Error: {self._rel(p)} already exists and "
+                + ("has changed since you read it" if stale else "you have not read it in this session")
+                + ", so overwriting it would throw away content you have not seen. "
+                f'Call read_file(path="{self._rel(p)}") first, then write -- or use '
+                "edit_file for a change to part of it.")
         if (bad := self._checkpoint(p)) is not None:   # M17: before mkdir, so it sees new dirs
             return bad
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -495,8 +569,29 @@ class ToolLayer:
         # misbehaviour by the model, and it is why bash stayed the most-used
         # tool after a milestone spent trying to displace it.
         if glob:
-            hits = [q for q in sorted(p.rglob(glob))
-                    if not self._ignored(q)]
+            allowed, how = _git_candidates(p)
+            dirs = ({"/".join(f.split("/")[:k]) for f in allowed for k in range(1, f.count("/") + 1)}
+                    if allowed is not None else set())
+            hits, stopped = [], None
+            deadline = time.monotonic() + WALK_CAP_S
+            for i, q in enumerate(p.rglob(glob)):
+                if allowed is None and i and i % 256 == 0 and time.monotonic() > deadline:
+                    stopped = i
+                    break
+                if self._ignored(q):
+                    continue
+                if allowed is not None:
+                    rel = q.relative_to(p).as_posix()
+                    # M22 (TOOL-3): a file git lists, or a directory holding one
+                    if not (rel in allowed or (rel in dirs and q.is_dir())):
+                        continue
+                if q.is_file() and self._resolve(self._rel(q))[1] is not None:
+                    continue                    # the deny list still bounds a search
+                hits.append(q)
+            hits.sort()
+            if not hits and stopped is not None:
+                return ToolResult(output=f"[stopped after {WALK_CAP_S:g} s and {stopped} files, "
+                                         "no match yet: narrow the path]", truncated=True)
             if not hits:
                 return self._fail(
                     "no_match",
@@ -513,7 +608,10 @@ class ToolLayer:
             if capped:
                 body += (f"\n\n[{len(rows)} matches, showing {MAX_HITS}. "
                          "Narrow the glob or give a subdirectory path.]")
-            return ToolResult(output=body, truncated=capped)
+            if stopped is not None:
+                body += (f"\n\n[stopped after {WALK_CAP_S:g} s and {stopped} files: "
+                         "narrow the path]")
+            return ToolResult(output=body, truncated=capped or stopped is not None)
 
         rows = []
         for q in sorted(p.iterdir(), key=lambda x: (x.is_file(), x.name)):
@@ -521,7 +619,13 @@ class ToolLayer:
                 continue
             rows.append(f"{'dir ':>6}  {q.name}/" if q.is_dir()
                         else f"{q.stat().st_size:>6}  {q.name}")
-        return ToolResult(output="\n".join(rows) or "[empty directory]")
+        # M22: an explicit path is not a search -- ignored entries are listed,
+        # and counted, so neither the model nor the person is surprised.
+        n = _git_ignored_here(p)
+        out = "\n".join(rows) or "[empty directory]"
+        if n:
+            out += f"\n[{n} entr{'y' if n == 1 else 'ies'} here {'is' if n == 1 else 'are'} ignored by .gitignore]"
+        return ToolResult(output=out)
 
     def _move_to(self, where: str | None) -> str | None:
         """Track the shell's directory, never outside the workspace. No marker

@@ -11,6 +11,8 @@ Session, and denials are read off the event stream (core/output.py).
          stop_rejected, tool_budget, model_error, interrupted, bad_input
     2    usage error, found before the session opened; nothing on stdout
     130  SIGINT       143  SIGTERM   (128 + the signal number)
+
+Book: 2.8 (the agent SDK: hx as a headless, scriptable program).
 """
 from __future__ import annotations
 
@@ -90,6 +92,10 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--bare", action="store_true",
                     help="no hooks, skills or HX.md; every protection stays on")
     ap.add_argument("--sandbox", choices=("host", "docker"))
+    # M22 (HDL-9): the Gym's session through the CLI -- `hx eval --via-cli`'s
+    # driver, never a person's. Hidden: a checkout only, print mode only.
+    ap.add_argument("--profile", choices=("gym",), help=argparse.SUPPRESS)
+    ap.add_argument("--gym-task", type=Path, help=argparse.SUPPRESS)
     # M13: permissions (walkthrough section 17)
     ap.add_argument("--permission-mode", choices=MODES)
     ap.add_argument("--allowedTools", "--allowed-tools", dest="allowed", nargs="+",
@@ -112,13 +118,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 def version() -> str:
+    """M22: the version from pyproject.toml only (core/buildinfo.py) -- the
+    literal fallback that had to be edited by hand at every release is gone."""
+    from .buildinfo import version as v
     from .trace import harness_sha
-    try:
-        from importlib.metadata import version as pkg_version
-        v = pkg_version("hx-agent")
-    except Exception:
-        v = "1.4.0"
-    return f"hx {v} ({harness_sha()})"
+    return f"hx {v()} ({harness_sha()})"
 
 
 def _reap() -> None:
@@ -202,6 +206,14 @@ def prepare(args) -> dict:
         raise UsageError("a resumed session keeps the configuration it was started "
                          "with (its limits, profile and prompt are recorded)")
     check_session_flags(args)
+    if getattr(args, "profile", None) == "gym":
+        from .buildinfo import is_checkout
+        if not is_checkout():
+            raise UsageError("--profile gym needs a checkout of hx")
+        if not args.print or resuming:
+            raise UsageError("--profile gym runs one print-mode session")
+        if args.gym_task is None or not (args.gym_task / "task.txt").is_file():
+            raise UsageError("--profile gym needs --gym-task DIR (a Gym task)")
     append = args.append_system_prompt or ""
     if args.append_system_prompt_file:
         try:
@@ -641,6 +653,19 @@ async def _open(args, plan, bus):
             s.rename(args.name)                 # M17: -r ID --name NAME renames it
         return s, True
     from . import config
+    if getattr(args, "profile", None) == "gym":
+        # M22 (HDL-9, D2): exactly the Gym's session -- evals/run.py's own
+        # function builds the arguments, so the two drivers cannot drift.
+        # No Permissions, no front-end tools, the task's budget and hooks.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from evals.run import gym_kwargs
+        task_dir = args.gym_task.resolve()
+        trace = Trace(root=store.project_dir(ws), lock=True, provider=plan["provider"],
+                      model=model.name, task_id=task_dir.name)
+        s = await Session.open(ws, model, trace, bus=bus,
+                               **gym_kwargs(task_dir, ws, trace, model))
+        s.provider = plan["provider"]
+        return s, False
     from dataclasses import replace as _replace
     rounds = plan["perms"].eff.scalars.get("maxToolRounds")
     profile = _replace(plan["profile"], max_turns=args.max_turns or rounds or config.MAX_ROUNDS,
@@ -652,6 +677,9 @@ async def _open(args, plan, bus):
                            approve_network=plan.get("approve_network"),
                            name=getattr(args, "name", None), ask=plan.get("ask"),
                            approve_mcp=plan.get("approve_mcp"),   # M21: None in print mode (X3)
+                           # M22 (D7): interactive only -- print mode's init event
+                           # lists the servers' states, so it waits for them.
+                           defer_mcp=plan.get("defer_mcp", False),
                            **session_kwargs(profile, ws, trace, model, perms=plan["perms"],
                                             can_ask=plan.get("ask") is not None))
     s.provider = plan["provider"]

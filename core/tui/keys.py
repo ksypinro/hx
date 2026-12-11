@@ -5,6 +5,8 @@ then the idle prompt. Esc is EAGER where it acts -- it does not wait to see
 whether Esc starts an Alt chord (section 05, measurement 6: 1,511 ms -> 61 ms
 with ttimeoutlen 0.05). The price, written down: while hx works an Alt chord
 reads as Esc, so the newline keys that work everywhere are Ctrl+J and \\ Enter.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 
@@ -127,6 +129,10 @@ def bindings(ui) -> KeyBindings:
     @kb.add("up", filter=typing & empty & queued)
     def _(e):
         ui.take_back_queued()
+
+    @kb.add("c-r", filter=typing)                      # M22 (TUI-1): history search
+    def _(e):
+        ui.history_search()
 
     @kb.add("c-g", filter=typing)
     def _(e):

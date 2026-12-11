@@ -11,6 +11,8 @@ application by run_in_terminal (an erase, a print, a redraw). Two details:
   no gap     a committed line stays drawn at the top of the live region until
              it is printed, and is removed INSIDE the function that prints it,
              so the redraw after the print no longer has it
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

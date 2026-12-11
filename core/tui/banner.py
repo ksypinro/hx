@@ -4,6 +4,8 @@ Printed once, in cooked mode, before the application starts, from the opened
 session's own attributes. Every line has a source that already exists. The
 warning line is the point of TUI-9: a host sandbox with egress off is the
 configuration in which hx's protections are policy only (M3's HOST_GAPS).
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 
@@ -59,7 +61,8 @@ def lines(s, *, provider: str, version: str, resumed: str | None = None) -> list
         parts = []
         for name, c in sorted(m.by_server.items()):
             n = sum(1 for tl in m.tools.values() if tl["server"] == name)
-            bit = f"{name} {n}" if c.status == "connected" else f"{name} {c.status}"
+            bit = (f"{name} {n}" if c.status == "connected" else
+                   f"{name} connecting" if c.status == "pending" else f"{name} {c.status}")
             if c.quarantined:
                 bit += f" ({len(c.quarantined)} held)"
             parts.append(bit)

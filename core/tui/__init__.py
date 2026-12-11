@@ -8,6 +8,8 @@ The flags are print mode's wherever they make sense, through the same M12/M13
 checks, so a flag cannot mean one thing here and another there. The first-run
 trust question stays a plain line question, asked before anything takes raw
 mode: it happens once per folder and content.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 
@@ -65,7 +67,8 @@ async def _tui(args, plan, ws: Path) -> int:
     ui = Tui(ws)
     plan.update(approve=ui.approve_tool, approve_network=ui.approve_network,
                 ask=ui.ask,                            # M18: plans and questions
-                approve_mcp=ui.approve_mcp)            # M21: a server's two steps
+                approve_mcp=ui.approve_mcp,            # M21: a server's two steps
+                defer_mcp=True)                        # M22: handshakes behind the prompt
     s, resumed = await cli._open(args, plan, Events())
     ui.s = s
 

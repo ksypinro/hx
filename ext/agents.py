@@ -11,6 +11,8 @@ something else. Tools are cut to the parent's, `agent` is never granted (depth
 stays 1, as in M7), the mode is the stricter of the definition's and the
 parent's, turns are capped, and a project's `model` is recorded, not applied.
 What a source could not grant is kept in `dropped` and shown by /agents.
+
+Book: 2.4 (subagents).
 """
 from __future__ import annotations
 

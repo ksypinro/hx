@@ -6,6 +6,8 @@ web rule) when it reaches this runner. Here: the URL, the secret check, the
 proxy, one hop at a time, the type and size caps, the text, the answer, the
 record. Replay: no wrapper; StubTools serves the recorded answer and no
 model is called.
+
+Book: 1.5 (the tool layer: web_fetch).
 """
 from __future__ import annotations
 

@@ -110,6 +110,12 @@ def harness_sha() -> str:
         r = subprocess.run(["git", *a], cwd=ROOT, capture_output=True,
                            text=True, timeout=5)
         return r.stdout.strip()
+    from .buildinfo import build_info, is_checkout
+    if not is_checkout():
+        # M22: an install has no git to ask; the release script recorded the
+        # sha in the wheel (evals/release.py). Without it, say so.
+        info = build_info()
+        return info["sha"] if info else "unknown"
     try:
         sha = git("rev-parse", "--short", "HEAD") or "unknown"
         # Outputs are not code. A snapshot one arm writes while another arm

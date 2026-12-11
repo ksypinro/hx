@@ -252,7 +252,7 @@ class Sandbox:
                  backend: str = "host", image: str = PINNED_IMAGE,
                  ro_mounts: tuple[tuple[Path, str], ...] = (),
                  egress: str | None = None, protect: tuple[str, ...] = (),
-                 proxy_port: int | None = None):
+                 proxy_port: int | None = None, env: dict | None = None):
         self.workspace = Path(workspace).resolve()
         # Write scope is the workspace and nothing else. Read scope may be
         # wider -- a pinned toolchain, a read-only fixture dir -- and keeping
@@ -280,11 +280,32 @@ class Sandbox:
         from .trust import CONFIG_FILES
         self.protect = tuple(dict.fromkeys((*protect, *PROTECTED, *CONFIG_FILES)))
         self.proxy_port = proxy_port            # §10: the one allowed route out
+        # M22 (SBX-3): the session's warm container (core/warm.py), or None --
+        # a container per command, as since M3. Children (M20) share the
+        # parent's Sandbox, and with it this container.
+        self.warm = None
+        # M22 (CFG-3): the settings' `env`, already checked by core/settings.py
+        # (no name hx owns; a project's code-loading names dropped). Every
+        # command gets it, on every path (D5): the host's environment, and in
+        # docker `-e NAME` with the value in the docker CLIENT's environment --
+        # never on a command line `ps` shows. The warm container takes it once,
+        # at `docker run -d`; its shells inherit it.
+        self.env = dict(env or {})
+
+    def client_env(self) -> dict[str, str] | None:
+        """The docker client's environment: hx's own, plus the values `-e NAME`
+        forwards. None (inherit) when there is nothing to forward."""
+        return (dict(os.environ) | self.env) if self.env else None
 
     def egress_json(self) -> dict:
-        return {"backend": self.egress, "protect": list(self.protect) or None,
-                "dirs": [str(d) for d in self.write_roots[1:]] or None,
-                "proxy": bool(self.proxy_port)}
+        d = {"backend": self.egress, "protect": list(self.protect) or None,
+             "dirs": [str(d) for d in self.write_roots[1:]] or None,
+             "proxy": bool(self.proxy_port)}
+        if self.env:
+            d["env"] = sorted(self.env)         # M22 (CFG-3): names only, never values
+        if self.warm is not None:
+            d.update(self.warm.to_json())       # M22: warm, and the image by ID
+        return d
 
     def proxy_env(self) -> dict[str, str]:
         if not self.proxy_port:
@@ -447,8 +468,9 @@ class Sandbox:
 
     async def _start_host(self, cmd: str, cwd: Path | None, tmp: Path, limits: "Limits",
                           env_extra: dict, proto: _Proto):
-        env = (safe_env(self.workspace) | {"TMPDIR": str(tmp)} | self.proxy_env()
-               | env_extra)
+        # The settings' env first: nothing it names can displace what hx sets.
+        env = (safe_env(self.workspace) | self.env | {"TMPDIR": str(tmp)}
+               | self.proxy_env() | env_extra)
         kw = dict(cwd=str(cwd or self.workspace), env=env,     # see SAFE_ENV_KEYS
                   # M15: never hx's own stdin. A child in a new session has no
                   # controlling terminal, so nothing stops it reading an
@@ -500,6 +522,7 @@ class Sandbox:
               for a in ("-v", f"/dev/null:/ws/{f.relative_to(self.workspace).as_posix()}:ro")),
             *(a for p in self.protect if (self.workspace / p.rstrip("/")).exists()
               for a in ("-v", f"{self.workspace / p.rstrip('/')}:/ws/{p.rstrip('/')}:ro")),
+            *(a for k in sorted(self.env) for a in ("-e", k)),   # M22: values via client_env
             "-w", workdir,
             self.image, "bash", "-lc",
         ]
@@ -507,14 +530,23 @@ class Sandbox:
     async def _run_docker(self, cmd: str, cwd: Path | None = None,
                           wall: int | None = None) -> Completed:
         wall = wall or self.limits.wall_s
-        name = container_name()
         rel = (Path(cwd).resolve().relative_to(self.workspace.resolve()).as_posix()
                if cwd is not None else ".")
         workdir = "/ws" if rel in (".", "") else f"/ws/{rel}"      # M12: bash's cwd
+        if self.warm is not None and self.warm.usable:
+            # M22: the session's container. If it cannot serve, the command
+            # takes the per-command path below -- slower, still contained,
+            # never the host (PR-4).
+            from .warm import WarmUnavailable
+            try:
+                return await self.warm.run(cmd, workdir, wall)
+            except WarmUnavailable:
+                pass
+        name = container_name()
         argv = ["docker", *self.docker_args(name, workdir), cmd]
         proc = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+            stderr=asyncio.subprocess.STDOUT, start_new_session=True, env=self.client_env())
         try:
             pgid_docker = os.getpgid(proc.pid)
         except (ProcessLookupError, PermissionError):

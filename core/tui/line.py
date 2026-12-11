@@ -4,6 +4,8 @@ M11's loop, moved here from hx.py and given M15's engine: plain lines through
 M14's renderer (no escape codes on a pipe), a reader task instead of a blocked
 input(), so a line typed while hx works is STEERED into the running exchange
 (H2), and a permission question answered by the next line typed.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

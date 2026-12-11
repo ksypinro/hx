@@ -50,6 +50,7 @@ def options(argv=None):
     ap.add_argument("--list-changed", action="store_true")
     ap.add_argument("--sample", action="store_true", help="ask hx for sampling")
     ap.add_argument("--slow", type=float, default=0.0)
+    ap.add_argument("--start-delay", type=float, default=0.0, help="M22: seconds before reading")
     ap.add_argument("--describe", default="", help="tool definitions from this JSON file")
     ap.add_argument("--progress", action="store_true")
     ap.add_argument("--no-tools", action="store_true", help="offer no tools capability")

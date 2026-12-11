@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import json
 import os
 import shlex
 import shutil
@@ -247,6 +248,19 @@ class Secrets:
         legitimately type a key-shaped test fixture; it cannot legitimately
         type a secret it was never able to read."""
         return next((v for v in self.values if v in text), None)
+
+    @staticmethod
+    def looks_like(value) -> str | None:
+        """M22: one value judged alone -- M1's key shapes and the harness's own
+        live secrets, no workspace needed. hx config refuses to write a value
+        this recognises (settings files are read by tools, quoted in traces,
+        and in the project scope, committed)."""
+        from .trace import _SHAPES, live_secrets
+        text = value if isinstance(value, str) else json.dumps(value)
+        hit = next((v for v in live_secrets() if len(v) >= Secrets.MIN and v in text), None)
+        if hit:
+            return hit
+        return next((m.group(0) for rx in _SHAPES for m in [rx.search(text)] if m), None)
 
     def find(self, text: str) -> str | None:
         from .trace import _SHAPES

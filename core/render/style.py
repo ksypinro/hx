@@ -5,6 +5,8 @@ tail -- redrawing the last few rows with CR, erase-line and cursor-up -- only
 on a terminal and not TERM=dumb. NO_COLOR removes colour, never the tail: the
 convention promises no colour, nothing more. A pipe gets neither: zero escape
 bytes, so `hx chat | tee log` and a CI log are plain text.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

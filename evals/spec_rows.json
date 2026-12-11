@@ -1,0 +1,1113 @@
+{
+ "schema": "hx.spec_rows/1",
+ "source": "hx-cli/02-spec.md",
+ "sha256": "7912507da690b77c77aa1d0c7efbc1775e5fa5687ccc1d2195bd9ab0aec5cd32",
+ "rows": [
+  {
+   "id": "SES-1",
+   "priority": "P0",
+   "requirement": "A `Session` holds a conversation across many user messages; each `send()` runs one turn (until the model stops calling tools) and appends to the same history.",
+   "part": "P0",
+   "status": "New (`run_session` is one-shot, `loop.py:167`)",
+   "check": "A 3-message scripted conversation runs; turn 2's request contains turn 1's exchange; replay reproduces all 3 turns byte-identically."
+  },
+  {
+   "id": "SES-2",
+   "priority": "P0",
+   "requirement": "The session emits a **typed event stream**: turn start, assistant text delta, assistant message, tool call start/end, permission request/decision, hook fired, compaction, usage, error, turn end. Trace events and UI events come from the same source.",
+   "part": "P0",
+   "status": "Part (trace events exist, no live stream)",
+   "check": "Every event type has a schema; a renderer test consumes a recorded stream and produces a stable text rendering."
+  },
+  {
+   "id": "SES-3",
+   "priority": "P0",
+   "requirement": "**Interrupt**: `interrupt()` stops the current model call or tool within ≤ 500 ms (tool process groups killed, M7), records an `interrupted` event, keeps completed work in history, and leaves the session ready for input.",
+   "part": "P0",
+   "status": "Part (cancellation exists for subagents/tools)",
+   "check": "Scripted test: interrupt during a `sleep 30` bash call; the session is idle within 1 s, history is valid, and the next `send()` works."
+  },
+  {
+   "id": "SES-4",
+   "priority": "P1",
+   "requirement": "**Queued messages / steering**: a message sent while a turn is running is delivered after the current tool batch completes, within the same turn.",
+   "part": "P1",
+   "status": "New",
+   "check": "Test: queue a message during tool execution; it appears in the next model request of the same turn, before the turn ends."
+  },
+  {
+   "id": "SES-5",
+   "priority": "P0",
+   "requirement": "**Persistence**: the session's trace is written incrementally to `~/.hx/projects/<project-key>/<session-id>.jsonl` (or `traces/` in Gym mode) and is complete after a crash up to the last finished event.",
+   "part": "P0",
+   "status": "Part (traces written; location is repo-local)",
+   "check": "`kill -9` mid-turn; the file parses and resume works from the last complete turn."
+  },
+  {
+   "id": "SES-6",
+   "priority": "P0",
+   "requirement": "**Resume**: `hx --continue` (latest in this project) and `hx --resume <id\\|name\\|path>` rebuild the conversation from the trace and continue live; the first resumed request reuses the cached prefix.",
+   "part": "P0",
+   "status": "Part (`core/replay.py` rebuilds)",
+   "check": "Resume a recorded session and send one message: request 1 after resume has a cache read > 0 on providers that report it, and the history equals the pre-exit history."
+  },
+  {
+   "id": "SES-7",
+   "priority": "P1",
+   "requirement": "**Fork**: `--fork-session` / `/branch` copies history into a new session ID; the original is untouched.",
+   "part": "P1",
+   "status": "New",
+   "check": "The fork's trace references its parent; the parent's file is unchanged by hash."
+  },
+  {
+   "id": "SES-8",
+   "priority": "P1",
+   "requirement": "**Session naming & listing**: `/rename`, `hx sessions` lists sessions for this project (id, name, first prompt, age, turns, cost).",
+   "part": "P1",
+   "status": "New",
+   "check": "Listing matches the trace files on disk."
+  },
+  {
+   "id": "SES-9",
+   "priority": "P0",
+   "requirement": "Turn limits are **safety nets, not defaults**: interactive turns have no small cap; a configurable hard ceiling (default 200 tool rounds) and the existing no-progress detection stay.",
+   "part": "P0",
+   "status": "Part (`MAX_TURNS = 25`)",
+   "check": "A 60-round scripted task completes interactively; a runaway loop still stops with a recorded reason."
+  },
+  {
+   "id": "SES-10",
+   "priority": "P1",
+   "requirement": "**Background tasks** have IDs: background shell commands (§9) and background subagents (§14) are listed, can be inspected and stopped, and their completion is delivered to the model as a notification at the next turn boundary.",
+   "part": "P1",
+   "status": "New",
+   "check": "`/tasks` shows a running background command; stopping it kills its process group; its completion notice appears in the next request."
+  },
+  {
+   "id": "CLI-1",
+   "priority": "P0",
+   "requirement": "`hx` with no arguments opens an interactive session in the **current directory** (the workspace). `hx \"prompt\"` opens it with a first message.",
+   "part": "P0",
+   "status": "New",
+   "check": "Running `hx` in any git repo opens the prompt; the workspace is `cwd`."
+  },
+  {
+   "id": "CLI-2",
+   "priority": "P0",
+   "requirement": "`hx -p \"prompt\"` runs print mode (§4); stdin is read when piped (`cat log \\| hx -p \"explain\"`), capped at 10 MB.",
+   "part": "P0",
+   "status": "New",
+   "check": "The pipe example works; 11 MB stdin exits non-zero with a message."
+  },
+  {
+   "id": "CLI-3/P0",
+   "priority": "P0",
+   "requirement": "Flags: `--model`, `--provider`, `--permission-mode`, `--allowedTools`, `--disallowedTools`, `--add-dir`, `--continue/-c`, `--resume/-r`, `--fork-session`, `--name`, `--settings`, `--append-system-prompt[-file]`, `--system-prompt[-file]`, `--max-turns`, `--max-budget-usd`, `--output-format`, `--input-format`, `--verbose`, `--bare`, `--sandbox host\\|docker\\|…`, `--version`.",
+   "part": "P0 (core set) / P1 (rest)",
+   "status": "Part (`main.py`, `hx.py` subcommands)",
+   "check": "`hx --help` lists them; each flag has a test."
+  },
+  {
+   "id": "CLI-3/P1",
+   "priority": "P1",
+   "requirement": "Flags: `--model`, `--provider`, `--permission-mode`, `--allowedTools`, `--disallowedTools`, `--add-dir`, `--continue/-c`, `--resume/-r`, `--fork-session`, `--name`, `--settings`, `--append-system-prompt[-file]`, `--system-prompt[-file]`, `--max-turns`, `--max-budget-usd`, `--output-format`, `--input-format`, `--verbose`, `--bare`, `--sandbox host\\|docker\\|…`, `--version`.",
+   "part": "P0 (core set) / P1 (rest)",
+   "status": "Part (`main.py`, `hx.py` subcommands)",
+   "check": "`hx --help` lists them; each flag has a test."
+  },
+  {
+   "id": "CLI-4/P0",
+   "priority": "P0",
+   "requirement": "Existing subcommands stay: `hx eval`, `hx replay`, `hx trace show/stats/diff`. New: `hx sessions`, `hx config`, `hx mcp …` (§16), `hx doctor`.",
+   "part": "P0 (keep) / P1 (new)",
+   "status": "Part",
+   "check": "The current README commands still work unchanged."
+  },
+  {
+   "id": "CLI-4/P1",
+   "priority": "P1",
+   "requirement": "Existing subcommands stay: `hx eval`, `hx replay`, `hx trace show/stats/diff`. New: `hx sessions`, `hx config`, `hx mcp …` (§16), `hx doctor`.",
+   "part": "P0 (keep) / P1 (new)",
+   "status": "Part",
+   "check": "The current README commands still work unchanged."
+  },
+  {
+   "id": "CLI-5",
+   "priority": "P1",
+   "requirement": "`hx doctor` reports provider and key status, model tool-calling support, sandbox backend availability (Docker running?), config files found and their errors, trust state, and MCP server health. Read-only.",
+   "part": "P1",
+   "status": "New",
+   "check": "Each check has a pass and a fail fixture."
+  },
+  {
+   "id": "CLI-6",
+   "priority": "P0",
+   "requirement": "Install as a command: `pipx install .` (or `uv tool install`) puts `hx` on PATH; Python ≥ 3.10; no root needed.",
+   "part": "P0",
+   "status": "Part (`./hx` launcher only)",
+   "check": "A clean venv install runs `hx --version` from another directory."
+  },
+  {
+   "id": "HDL-1",
+   "priority": "P0",
+   "requirement": "`--output-format text` (default) prints the final reply; `json` prints one object: `result`, `session_id`, `is_error`, `num_turns`, `duration_ms`, `usage` (input/output/cache read/cache write), `total_cost_usd`, `permission_denials[]`, `stop_reason`.",
+   "part": "P0",
+   "status": "New",
+   "check": "JSON validates against a committed schema."
+  },
+  {
+   "id": "HDL-2",
+   "priority": "P0",
+   "requirement": "`--output-format stream-json` emits one JSON event per line from the SES-2 stream (`system/init` first, `result` last); `--include-partial-messages` adds text deltas.",
+   "part": "P0",
+   "status": "New",
+   "check": "Schema-validated; `init` lists the model, tools, MCP servers and permission mode."
+  },
+  {
+   "id": "HDL-3",
+   "priority": "P0",
+   "requirement": "`--input-format stream-json` accepts user messages as JSON lines on stdin, making a **multi-turn programmatic session**. This is the channel the CLI's own test suite uses.",
+   "part": "P0",
+   "status": "New",
+   "check": "A scripted 3-turn conversation via stdin matches the SES-1 test."
+  },
+  {
+   "id": "HDL-4",
+   "priority": "P0",
+   "requirement": "With no human present, an `ask` decision is **denied and reported** (hx already does this headless, `policy.py:224`), unless `--permission-mode` / `--allowedTools` allow it. `permission_denials` lists each one.",
+   "part": "P0",
+   "status": "Have (deny); New (reporting)",
+   "check": "A denied `curl` appears in `permission_denials` with its rule."
+  },
+  {
+   "id": "HDL-5",
+   "priority": "P0",
+   "requirement": "`--max-turns`, `--max-budget-usd` stop the run with a recorded `stop_reason`.",
+   "part": "P0",
+   "status": "Part (budgets exist in M5/M8)",
+   "check": "Each limit trips on a scripted task."
+  },
+  {
+   "id": "HDL-6",
+   "priority": "P0",
+   "requirement": "Exit codes: 0 success; 1 run failed (model error, limit hit); 2 usage error (bad flags, before the run); 130 on SIGINT; 143 on SIGTERM. On SIGTERM: kill tool process groups, run `SessionEnd` hooks, flush the trace.",
+   "part": "P0",
+   "status": "New",
+   "check": "One test per code."
+  },
+  {
+   "id": "HDL-7",
+   "priority": "P1",
+   "requirement": "`--bare`: no hooks, skills, commands, agents, MCP or HX.md: the reproducible mode for scripts and for the Gym.",
+   "part": "P1",
+   "status": "Part (Gym already controls this explicitly)",
+   "check": "`--bare` trace's `session_start` shows no extensions and no memory."
+  },
+  {
+   "id": "HDL-8",
+   "priority": "P2",
+   "requirement": "`--json-schema <schema>`: the final answer is validated JSON in `structured_output`.",
+   "part": "P2",
+   "status": "New",
+   "check": "Valid and invalid schema cases."
+  },
+  {
+   "id": "HDL-9",
+   "priority": "P1",
+   "requirement": "The **Gym can run through `hx -p`** with results equal to `evals/run.py` (same pass/fail, same trace shape).",
+   "part": "P1",
+   "status": "New",
+   "check": "`hx eval --via-cli` dashboard matches the direct dashboard on replay."
+  },
+  {
+   "id": "TUI-1",
+   "priority": "P0",
+   "requirement": "**Prompt input**: line editing, persistent per-project history (↑/↓, Ctrl+R search), multi-line (`\\`+Enter, Ctrl+J, Shift+Enter where the terminal supports it), paste of large blocks, Ctrl+G opens `$EDITOR`.",
+   "part": "P0",
+   "status": "New",
+   "check": "pexpect-driven tests for each input path."
+  },
+  {
+   "id": "TUI-2",
+   "priority": "P0",
+   "requirement": "**Streaming render**: assistant text streams as it arrives, rendered as Markdown (code blocks highlighted) once a block completes.",
+   "part": "P0",
+   "status": "New (needs MOD-2 streaming)",
+   "check": "Time-to-first-visible-token ≤ provider TTFT + 100 ms on a recorded stream."
+  },
+  {
+   "id": "TUI-3",
+   "priority": "P0",
+   "requirement": "**Tool activity**: each tool call shows one line (tool, key argument, status, duration); output is collapsed to a few lines with a count of hidden lines; `Ctrl+O` toggles a full transcript view.",
+   "part": "P0",
+   "status": "New",
+   "check": "Golden-text rendering tests from recorded event streams."
+  },
+  {
+   "id": "TUI-4",
+   "priority": "P0",
+   "requirement": "**Edit diffs**: `edit_file`/`write_file` results render as a coloured unified diff (path, +/- counts).",
+   "part": "P0",
+   "status": "New",
+   "check": "Golden diff rendering test."
+  },
+  {
+   "id": "TUI-5",
+   "priority": "P0",
+   "requirement": "**Permission prompt**: inline dialog naming the tool, the exact command/path and the rule that triggered it, with options: Yes · Yes, and don't ask again for `<suggested rule>` · No (and tell hx what to do instead). Esc = No.",
+   "part": "P0",
+   "status": "New (policy has `approve` hook point)",
+   "check": "Each option produces the right decision and, for \"don't ask again\", the right persisted rule (PRM-6)."
+  },
+  {
+   "id": "TUI-6/P0",
+   "priority": "P0",
+   "requirement": "**Keys**: Esc interrupts (SES-3); Esc Esc on an empty prompt opens rewind (CKP-3); Ctrl+C clears input, a second press exits; Ctrl+D exits on empty input; Shift+Tab cycles permission mode; Ctrl+T toggles the task list; Ctrl+B backgrounds the running bash call.",
+   "part": "P0 (Esc, Ctrl+C/D, Shift+Tab) / P1 (rest)",
+   "status": "New",
+   "check": "pexpect tests per key."
+  },
+  {
+   "id": "TUI-6/P1",
+   "priority": "P1",
+   "requirement": "**Keys**: Esc interrupts (SES-3); Esc Esc on an empty prompt opens rewind (CKP-3); Ctrl+C clears input, a second press exits; Ctrl+D exits on empty input; Shift+Tab cycles permission mode; Ctrl+T toggles the task list; Ctrl+B backgrounds the running bash call.",
+   "part": "P0 (Esc, Ctrl+C/D, Shift+Tab) / P1 (rest)",
+   "status": "New",
+   "check": "pexpect tests per key."
+  },
+  {
+   "id": "TUI-7/P0",
+   "priority": "P0",
+   "requirement": "**Input modes**: `/` commands with completion (§7); `!cmd` runs a shell command directly (through the sandbox, not the model) and adds the command and output to context; `@path` mentions with path completion insert file contents (or a directory listing) as context.",
+   "part": "P0 (`/`) / P1 (`!`, `@`)",
+   "status": "New",
+   "check": "Each mode has a test; `@` respects read deny rules."
+  },
+  {
+   "id": "TUI-7/P1",
+   "priority": "P1",
+   "requirement": "**Input modes**: `/` commands with completion (§7); `!cmd` runs a shell command directly (through the sandbox, not the model) and adds the command and output to context; `@path` mentions with path completion insert file contents (or a directory listing) as context.",
+   "part": "P0 (`/`) / P1 (`!`, `@`)",
+   "status": "New",
+   "check": "Each mode has a test; `@` respects read deny rules."
+  },
+  {
+   "id": "TUI-8",
+   "priority": "P0",
+   "requirement": "**Status footer**: model, permission mode, context used (% of budget), session cost, and a background-task count.",
+   "part": "P0",
+   "status": "New",
+   "check": "Values match the session's usage events."
+  },
+  {
+   "id": "TUI-9",
+   "priority": "P0",
+   "requirement": "**Startup banner**: workspace, model and provider, sandbox backend, trust state, memory files loaded, and a warning when the sandbox is `host` with egress off.",
+   "part": "P0",
+   "status": "New",
+   "check": "Banner text test."
+  },
+  {
+   "id": "TUI-10",
+   "priority": "P1",
+   "requirement": "Works in a plain 80-column terminal with no colour (`NO_COLOR`), and degrades to line mode when stdout is not a TTY.",
+   "part": "P1",
+   "status": "New",
+   "check": "Tests with `NO_COLOR=1` and with piped stdout."
+  },
+  {
+   "id": "TUI-11",
+   "priority": "P2",
+   "requirement": "Custom status line: a user script gets session JSON on stdin and prints the footer.",
+   "part": "P2",
+   "status": "New",
+   "check": "Script-output test."
+  },
+  {
+   "id": "TUI-12",
+   "priority": "P2",
+   "requirement": "Vim editing mode; image paste.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "CFG-1",
+   "priority": "P0",
+   "requirement": "Settings files (strict JSON), highest precedence first: `--settings` → `.hx/settings.local.json` (git-excluded) → `.hx/settings.json` (committed) → `~/.hx/settings.json`. Environment variables (`HX_*`, as today) override specific keys only.",
+   "part": "P0",
+   "status": "New (config is env vars in `core/config.py`)",
+   "check": "Precedence table test, one case per pair of layers."
+  },
+  {
+   "id": "CFG-2",
+   "priority": "P0",
+   "requirement": "**Merge rules**: lists (permission rules, hooks, additional dirs) concatenate across layers; scalars take the highest layer; **security-relevant keys take the most restrictive value from any layer** (for example, `sandbox.required: true` anywhere wins).",
+   "part": "P0",
+   "status": "New",
+   "check": "Merge tests include a restrictive-wins case."
+  },
+  {
+   "id": "CFG-3",
+   "priority": "P0",
+   "requirement": "Keys (v1): `model`, `provider`, `permissions{allow,ask,deny,defaultMode,additionalDirectories}`, `sandbox{backend,egressAllow,…}`, `hooks`, `env`, `contextBudget`, `autoCompact`, `maxToolRounds`, `cleanupPeriodDays`, `attribution`. A JSON Schema is committed and validated on load; errors name the file and key.",
+   "part": "P0",
+   "status": "New",
+   "check": "Invalid file → clear error, session refuses to start (except with `--bare`)."
+  },
+  {
+   "id": "CFG-4",
+   "priority": "P1",
+   "requirement": "`hx config get/set/list` and `/config` read and write keys in the chosen scope.",
+   "part": "P1",
+   "status": "New",
+   "check": "Round-trip test."
+  },
+  {
+   "id": "TRU-1",
+   "priority": "P0",
+   "requirement": "**Folder trust**: the first time hx runs in a folder it asks whether to trust it. The answer is stored in `~/.hx/trust.json`, keyed by real path. Until trusted, the workspace's `.hx/settings*.json`, hooks, skills, commands, agents and MCP servers **do not load**, and the banner says so.",
+   "part": "P0",
+   "status": "New (M9 refuses workspace extensions outright)",
+   "check": "An untrusted fixture repo with a malicious hook: hook not run; after trusting, it runs."
+  },
+  {
+   "id": "TRU-2",
+   "priority": "P0",
+   "requirement": "Workspace settings **cannot raise privilege**: `defaultMode: bypassPermissions`, sandbox loosening, and egress allowlist additions from `.hx/settings.json` are ignored with a warning, even when trusted, unless confirmed once in the TUI and recorded in the user layer.",
+   "part": "P0",
+   "status": "New",
+   "check": "Committed `bypass` mode is ignored; a warning is shown and traced."
+  },
+  {
+   "id": "TRU-3",
+   "priority": "P0",
+   "requirement": "Print mode does **not** auto-trust. It honours existing trust and otherwise runs with workspace config ignored. `--trust-workspace` opts in explicitly. *(Deliberate difference from Claude Code, which treats `-p` as trusted.)*",
+   "part": "P0",
+   "status": "New",
+   "check": "`hx -p` in an untrusted fixture ignores its hooks."
+  },
+  {
+   "id": "CMD-1",
+   "priority": "P0",
+   "requirement": "Built-ins (P0): `/help`, `/clear` (new session), `/compact [focus]`, `/context`, `/cost`, `/model [name]`, `/permissions`, `/resume`, `/rewind`, `/status`, `/exit`.",
+   "part": "P0",
+   "status": "New",
+   "check": "Each has a test through the stream-json channel (commands are messages)."
+  },
+  {
+   "id": "CMD-2",
+   "priority": "P1",
+   "requirement": "Built-ins (P1): `/init` (draft an HX.md from the codebase), `/memory` (list/open memory files), `/diff` (working-tree diff), `/export [file]`, `/add-dir`, `/plan`, `/tasks`, `/hooks`, `/skills`, `/agents`, `/mcp`, `/rename`, `/branch`, `/config`, `/doctor`.",
+   "part": "P1",
+   "status": "New",
+   "check": "Same."
+  },
+  {
+   "id": "CMD-3",
+   "priority": "P1",
+   "requirement": "**Custom commands**: `.hx/commands/<name>.md` and `~/.hx/commands/<name>.md`; frontmatter `description`, `argument-hint`, `allowed-tools`, `model`; body substitution `$ARGUMENTS`, `$1…$9`; subdirectories namespace as `/dir:name`. Workspace commands require trust (TRU-1).",
+   "part": "P1",
+   "status": "New",
+   "check": "Fixtures for each substitution form."
+  },
+  {
+   "id": "CMD-4",
+   "priority": "P2",
+   "requirement": "`` !`cmd` `` pre-execution in command bodies runs **through the policy gate and sandbox** (unlike Claude Code, where `PreToolUse` does not see it); failure aborts the command.",
+   "part": "P2",
+   "status": "New",
+   "check": "A denied command blocks the expansion with a message."
+  },
+  {
+   "id": "CMD-5",
+   "priority": "P1",
+   "requirement": "A command is recognised only at the start of the input; commands typed mid-turn wait for the turn to end (except `/status`, `/cost`, `/tasks`, `/context`, which run immediately).",
+   "part": "P1",
+   "status": "New",
+   "check": "Queue-ordering test."
+  },
+  {
+   "id": "PRM-1",
+   "priority": "P0",
+   "requirement": "**Modes**: `default` (ask for edits, non-read-only shell and network), `acceptEdits` (edits and in-workspace file-management commands auto-approved), `plan` (read-only tools only; writes blocked by the gate), `dontAsk` (anything that would ask is denied), `bypass` (no asks; deny rules and the sandbox still apply; refused when running as root without the docker backend).",
+   "part": "P0",
+   "status": "New (policy has allow/deny/ask/modify)",
+   "check": "Decision-table tests: every mode × {read, edit, safe shell, unlisted shell, network shell, destructive shell}."
+  },
+  {
+   "id": "PRM-2",
+   "priority": "P0",
+   "requirement": "**Rules** `Tool` / `Tool(spec)` in `allow`, `ask`, `deny`; tools `bash`, `read_file`, `edit_file` (covers write), `grep`, `web_fetch`, `skill`, `agent`, `mcp__server__tool`. Bash specs use prefix wildcards (`bash(npm run test *)`); path specs use gitignore-style globs anchored to the settings file's project (`edit_file(src/**)`), `~/`, or `//` for absolute paths.",
+   "part": "P0",
+   "status": "New",
+   "check": "A grammar test file with at least 40 cases."
+  },
+  {
+   "id": "PRM-3",
+   "priority": "P0",
+   "requirement": "**Evaluation order**: built-in hard denies (M3/M9: escapes, protected paths, egress) → deny rules → ask rules → allow rules → mode default. First match wins; specificity does not reorder. A hook `allow` never overrides a deny.",
+   "part": "P0",
+   "status": "Part (built-in rules exist in `policy.py`)",
+   "check": "Order tests include a broad-deny-beats-narrow-allow case."
+  },
+  {
+   "id": "PRM-4",
+   "priority": "P0",
+   "requirement": "Bash matching reuses hx's **parsing gate** (bashlex, M3): compound commands are split and **each** subcommand must pass; wrappers (`timeout`, `nice`, `nohup`, `env X=…`) are stripped; unparseable commands and commands over 10,000 characters always ask; the read-only set (ls, cat, head, tail, grep, rg, find, wc, diff, stat, pwd, read-only git) is allowed in every mode.",
+   "part": "P0",
+   "status": "Part (bashlex parse exists)",
+   "check": "Cases: `ls && rm -rf x` asks, `timeout 5 npm test` matches `bash(npm test *)`, and a `$(…)` injection asks."
+  },
+  {
+   "id": "PRM-5",
+   "priority": "P0",
+   "requirement": "**Paths**: file tools are confined to the workspace and `additionalDirectories`; reads outside ask; writes outside are denied in every mode except via an explicit allow rule. Protected paths (`.hx/settings*`, `.git/hooks`, shell rc files, credential directories) are never writable by the agent.",
+   "part": "P0",
+   "status": "Part (workspace confinement and `DENY_DIRS` exist)",
+   "check": "Escape suite extended with config-file writes."
+  },
+  {
+   "id": "PRM-6",
+   "priority": "P0",
+   "requirement": "**Learned approvals**: \"don't ask again\" writes the suggested rule to `.hx/settings.local.json` (bash and web rules, persistent) or to session memory (edit approvals, this session only). The suggested rule is the **narrowest prefix that matches**, never a bare `bash`.",
+   "part": "P0",
+   "status": "New",
+   "check": "The suggested rule for `npm run test -- -k foo` is `bash(npm run test *)`."
+  },
+  {
+   "id": "PRM-7",
+   "priority": "P0",
+   "requirement": "Every decision is traced (`policy_decision` exists): rule, source file, mode, and whether a human answered. `/permissions` lists effective rules with their source files.",
+   "part": "P0",
+   "status": "Part",
+   "check": "Trace contains the source file for each rule-driven decision."
+  },
+  {
+   "id": "PRM-8",
+   "priority": "P0",
+   "requirement": "Taint-aware escalation (M9) still applies: after the agent reads untrusted content, outward actions escalate to ask even if allowed.",
+   "part": "P0",
+   "status": "Have (M9)",
+   "check": "M9 taint tests pass unchanged through the new policy path."
+  },
+  {
+   "id": "PRM-9",
+   "priority": "P2",
+   "requirement": "An `auto` mode in which a small classifier model reviews asks.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "TOOL-1",
+   "priority": "P0",
+   "requirement": "Keep the M2 tool contracts: `read_file` (numbered lines, offset/limit, long-line cap), `edit_file` (exact unique match, read-before-edit enforced, optional replace-all), `write_file` (must read before overwriting an existing file), `grep`, `list_dir` (with glob), `bash`.",
+   "part": "P0",
+   "status": "Have",
+   "check": "Existing tests stay green."
+  },
+  {
+   "id": "TOOL-2/P0",
+   "priority": "P0",
+   "requirement": "`bash` gets: a **persistent working directory** across calls within a session, a timeout parameter (default 120 s, max 600 s), and `run_in_background` returning a task ID whose output goes to a file readable with `read_file`.",
+   "part": "P0 (timeout, cwd) / P1 (background)",
+   "status": "Part (`TIMEOUT_S = 60`, no persistent cwd)",
+   "check": "`cd sub && …` then `pwd` in the next call shows `sub`; a background `sleep` is listed and killable."
+  },
+  {
+   "id": "TOOL-2/P1",
+   "priority": "P1",
+   "requirement": "`bash` gets: a **persistent working directory** across calls within a session, a timeout parameter (default 120 s, max 600 s), and `run_in_background` returning a task ID whose output goes to a file readable with `read_file`.",
+   "part": "P0 (timeout, cwd) / P1 (background)",
+   "status": "Part (`TIMEOUT_S = 60`, no persistent cwd)",
+   "check": "`cd sub && …` then `pwd` in the next call shows `sub`; a background `sleep` is listed and killable."
+  },
+  {
+   "id": "TOOL-3",
+   "priority": "P1",
+   "requirement": "`glob` as a first-class tool (or `list_dir` documented as the glob tool), with gitignore respected and result caps.",
+   "part": "P1",
+   "status": "Part",
+   "check": "Caps and gitignore tests."
+  },
+  {
+   "id": "TOOL-4",
+   "priority": "P1",
+   "requirement": "`todo` / task-list tool (see PLN-2).",
+   "part": "P1",
+   "status": "New",
+   "check": "—"
+  },
+  {
+   "id": "TOOL-5",
+   "priority": "P1",
+   "requirement": "`ask_user` (multiple choice plus free text); unavailable in print mode with no human.",
+   "part": "P1",
+   "status": "New",
+   "check": "Absent from the tool list under `-p` without stream input."
+  },
+  {
+   "id": "TOOL-6",
+   "priority": "P1",
+   "requirement": "`web_fetch(url, question)`: fetches through the egress proxy (allowlist plus approval), converts HTML to text, and **answers the question with a separate small-model call** so raw page text never enters the main context; result marked as untrusted data (taint).",
+   "part": "P1",
+   "status": "New",
+   "check": "An injection page fixture: the instruction does not reach the main model verbatim; taint is set."
+  },
+  {
+   "id": "TOOL-7",
+   "priority": "P2",
+   "requirement": "`web_search(query)` through a configurable backend (provider-native where available, or a search API key).",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "TOOL-8",
+   "priority": "P1",
+   "requirement": "Large tool outputs over the cap are saved to a session file, and the model receives a preview plus the path.",
+   "part": "P1",
+   "status": "Part (truncation exists)",
+   "check": "1 MB output → file plus preview; replay identical."
+  },
+  {
+   "id": "TOOL-9",
+   "priority": "P2",
+   "requirement": "Read images (png/jpg) as image content for models that accept them.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "TOOL-10",
+   "priority": "P2",
+   "requirement": "Independent read-only tool calls in one reply run concurrently.",
+   "part": "P2",
+   "status": "New",
+   "check": "Results ordered by call ID; replay identical."
+  },
+  {
+   "id": "CTX-1",
+   "priority": "P0",
+   "requirement": "**HX.md hierarchy**: `~/.hx/HX.md` (user; on by default for the CLI, off in the Gym) → HX.md files from the repo root down to `cwd` → `HX.local.md` (git-excluded). Delivered as the opening user message, not in the system prompt (cache, PR-3).",
+   "part": "P0",
+   "status": "Part (`core/memory.py`: discovery, imports, caps)",
+   "check": "Order test; the Gym stays machine-independent."
+  },
+  {
+   "id": "CTX-2",
+   "priority": "P1",
+   "requirement": "**Nested HX.md files load on demand** when the agent first reads or edits a file in that subtree, as an appended system-reminder message (never by rewriting the prefix).",
+   "part": "P1",
+   "status": "New",
+   "check": "A fixture with `pkg/HX.md`: it appears after the first read in `pkg/`, and the cache prefix is unchanged."
+  },
+  {
+   "id": "CTX-3",
+   "priority": "P1",
+   "requirement": "`AGENTS.md` is read when no HX.md exists (configurable).",
+   "part": "P1",
+   "status": "New",
+   "check": "Fixture."
+  },
+  {
+   "id": "CTX-4",
+   "priority": "P0",
+   "requirement": "**Git snapshot at session start**: branch, short status (capped), and the last 5 commit subjects, in the opening message.",
+   "part": "P0",
+   "status": "New",
+   "check": "Present in `session_start` and in request 1."
+  },
+  {
+   "id": "CTX-5",
+   "priority": "P0",
+   "requirement": "**Auto-compaction** (M5) triggers on the real model window (known per model, overridable) and the configured budget; `/compact [focus]` compacts on demand with focus instructions; a `## Compact instructions` section in HX.md is passed to the summariser.",
+   "part": "P0",
+   "status": "Part (M5 trigger/cut/summary)",
+   "check": "Manual and auto compaction both traced; focus text appears in the summariser request."
+  },
+  {
+   "id": "CTX-6",
+   "priority": "P0",
+   "requirement": "`/context` shows token usage by category (system, tools, memory, skills listing, MCP definitions, messages, tool results) against the budget.",
+   "part": "P0",
+   "status": "New (the estimator exists, M5)",
+   "check": "The breakdown sums to within 5% of the provider-reported input tokens on a recorded session."
+  },
+  {
+   "id": "CTX-7",
+   "priority": "P1",
+   "requirement": "**File-changed reminders**: if a file the agent read changes on disk (user edit) before the agent edits it, the next request carries a short reminder, and read-before-edit requires a re-read.",
+   "part": "P1",
+   "status": "New",
+   "check": "Fixture: an external edit between turns triggers the reminder."
+  },
+  {
+   "id": "CTX-8",
+   "priority": "P2",
+   "requirement": "**Auto memory**: the agent can save typed notes (`user/feedback/project/reference`) to `~/.hx/projects/<key>/memory/` with an index, and the first N lines of the index load at session start.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a (connects to Book Part 5)"
+  },
+  {
+   "id": "CTX-9",
+   "priority": "P2",
+   "requirement": "Path-scoped rules (`.hx/rules/*.md` with `paths:` globs) load when a matching file is touched.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "CKP-1",
+   "priority": "P0",
+   "requirement": "Every user message opens a **checkpoint**. Before `edit_file`/`write_file` first changes a file within that checkpoint, its prior content (or its absence) is snapshotted to `~/.hx/projects/<key>/checkpoints/<session>/`.",
+   "part": "P0",
+   "status": "New",
+   "check": "Property test: random edit sequences, then restore → byte-identical tree for tracked files."
+  },
+  {
+   "id": "CKP-2",
+   "priority": "P0",
+   "requirement": "`/rewind` lists checkpoints (prompt text, files changed). Actions: **restore code and conversation**, **conversation only**, **code only**. Restoring the conversation truncates history to that point and records a `rewind` event (replay understands it).",
+   "part": "P0",
+   "status": "New",
+   "check": "Each action is tested; the trace after a rewind replays."
+  },
+  {
+   "id": "CKP-3/P0",
+   "priority": "P0",
+   "requirement": "Files changed **only by bash** are not restorable. The rewind menu lists them as \"changed outside hx's edit tools\". *(Optional P2: a git-stash-based full-tree checkpoint when the workspace is a git repo.)*",
+   "part": "P0 (report) / P2 (git)",
+   "status": "New",
+   "check": "`bash: echo x > f` appears in the \"not restorable\" list."
+  },
+  {
+   "id": "CKP-3/P2",
+   "priority": "P2",
+   "requirement": "Files changed **only by bash** are not restorable. The rewind menu lists them as \"changed outside hx's edit tools\". *(Optional P2: a git-stash-based full-tree checkpoint when the workspace is a git repo.)*",
+   "part": "P0 (report) / P2 (git)",
+   "status": "New",
+   "check": "`bash: echo x > f` appears in the \"not restorable\" list."
+  },
+  {
+   "id": "CKP-4",
+   "priority": "P1",
+   "requirement": "Restoring code warns when a file was changed externally after the checkpoint, and asks before overwriting it.",
+   "part": "P1",
+   "status": "New",
+   "check": "Fixture."
+  },
+  {
+   "id": "CKP-5",
+   "priority": "P1",
+   "requirement": "Checkpoints survive resume and are garbage-collected after `cleanupPeriodDays` (default 30).",
+   "part": "P1",
+   "status": "New",
+   "check": "GC test."
+  },
+  {
+   "id": "PLN-1",
+   "priority": "P1",
+   "requirement": "**Plan mode** = permission mode `plan` plus an `exit_plan(plan)` tool. Calling it shows the plan for approval (approve → switch to `default` or `acceptEdits`; reject with feedback → stay in plan). `/plan [task]` enters it.",
+   "part": "P1",
+   "status": "New",
+   "check": "Gym run in plan mode: zero write executions; the approval flow is tested via stream-json."
+  },
+  {
+   "id": "PLN-2",
+   "priority": "P1",
+   "requirement": "**Task list**: a `todo` tool that takes the full list (`content`, `status: pending/in_progress/completed`); the UI shows it (Ctrl+T); it survives compaction (protected like the M5 ledger) and resume.",
+   "part": "P1",
+   "status": "New",
+   "check": "The list survives a forced compaction verbatim."
+  },
+  {
+   "id": "PLN-3",
+   "priority": "P1",
+   "requirement": "`ask_user` (TOOL-5) shows a multiple-choice dialog; the answer returns as the tool result.",
+   "part": "P1",
+   "status": "New",
+   "check": "stream-json test."
+  },
+  {
+   "id": "PLN-4",
+   "priority": "P2",
+   "requirement": "Bridge to M8: `/autopilot` (or `hx run --loop`) runs the M8 plan-and-shift loop from the CLI with live progress.",
+   "part": "P2",
+   "status": "Part (workflows exist)",
+   "check": "n/a"
+  },
+  {
+   "id": "HK-1",
+   "priority": "P1",
+   "requirement": "Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact`, `Notification`, `SessionEnd`, all wired.",
+   "part": "P1",
+   "status": "Part (9 names, 6 wired, `ext/hooks.py:45`)",
+   "check": "One fixture hook per event; trace shows `hook_fired`."
+  },
+  {
+   "id": "HK-2",
+   "priority": "P1",
+   "requirement": "**Protocol**: JSON on stdin (`session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`, event fields). Exit 0 = ok (stdout JSON parsed if it is a single object); **exit 2 = block, stderr is the reason shown to the model**; other = non-blocking error. JSON output supports `decision`, `reason`, `additionalContext`, and for `PreToolUse` `permissionDecision` (allow/deny/ask) and `up",
+   "part": "P1",
+   "status": "Part (hx has its own decision protocol)",
+   "check": "Compatibility fixtures; a Claude Code-style hook script runs unmodified under hx's event names."
+  },
+  {
+   "id": "HK-3",
+   "priority": "P1",
+   "requirement": "Hooks are configured in settings (`hooks: {Event: [{matcher, hooks:[{type:\"command\", command, timeout}]}]}`), merged across layers; workspace hooks require trust.",
+   "part": "P1",
+   "status": "Part",
+   "check": "Layer-merge and trust tests."
+  },
+  {
+   "id": "HK-4",
+   "priority": "P0",
+   "requirement": "Keep hx's safety semantics: `PreToolUse` and `Stop` fail closed on timeout or crash; other events fail open; hooks run in the sandbox with scrubbed environment (M6/M9).",
+   "part": "P0",
+   "status": "Have",
+   "check": "Existing hook tests stay green."
+  },
+  {
+   "id": "HK-5",
+   "priority": "P2",
+   "requirement": "`prompt`-type hooks (a small model judges).",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "SKL-1",
+   "priority": "P1",
+   "requirement": "Skills from `~/.hx/skills/` (user) and, **with trust**, `.hx/skills/` (project), in SKILL.md format (frontmatter `name`, `description`, `allowed-tools`, `disable-model-invocation`). M7's progressive disclosure (levels 1–4) is unchanged.",
+   "part": "P1",
+   "status": "Part (operator dir only, by M9 design)",
+   "check": "Untrusted project skill not listed; trusted one listed."
+  },
+  {
+   "id": "SKL-2",
+   "priority": "P1",
+   "requirement": "Skills are user-invocable as `/skill-name args` (same mechanism as CMD-3).",
+   "part": "P1",
+   "status": "New",
+   "check": "Test."
+  },
+  {
+   "id": "SKL-3",
+   "priority": "P2",
+   "requirement": "A skill's `allowed-tools` grants approvals only for the turn that invoked it.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "AGT-1",
+   "priority": "P1",
+   "requirement": "**Agent definitions**: `~/.hx/agents/*.md` and, with trust, `.hx/agents/*.md`; frontmatter `name`, `description`, `tools`, `model`, `permissionMode`, `maxTurns`; the body is the system prompt.",
+   "part": "P1",
+   "status": "Part (M7 `search` agent is built in)",
+   "check": "Definition-loading tests; a bad definition is reported by `hx doctor`."
+  },
+  {
+   "id": "AGT-2",
+   "priority": "P1",
+   "requirement": "Built-in agents: `explore` (read-only, cheap model, no HX.md) and `general` (all tools). The model calls one through an `agent(type, prompt)` tool; only the final report returns (M7).",
+   "part": "P1",
+   "status": "Part",
+   "check": "The R ≫ S + E measurement from M7 is re-run on the new tool."
+  },
+  {
+   "id": "AGT-3",
+   "priority": "P1",
+   "requirement": "Parallel subagents: several `agent` calls in one reply run concurrently with separate traces, under the parent's budget.",
+   "part": "P1",
+   "status": "Part (`fan_out()` exists)",
+   "check": "Concurrency test; budget enforced."
+  },
+  {
+   "id": "AGT-4",
+   "priority": "P2",
+   "requirement": "Background subagents (SES-10) and resuming a finished subagent by ID with its history.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "MOD-1",
+   "priority": "P0",
+   "requirement": "Keep the three adapters (OpenRouter, OpenAI, Anthropic) and `--provider/--model` selection; `/model` switches mid-session and records a `model_switch` event with the cache-cost consequence.",
+   "part": "P0",
+   "status": "Part",
+   "check": "Switch test; replay honours the switch."
+  },
+  {
+   "id": "MOD-2",
+   "priority": "P0",
+   "requirement": "**Streaming** for all three adapters (SSE), yielding text deltas and tool-call deltas; the assembled final message is what gets traced and replayed (deltas are display-only, PR-2).",
+   "part": "P0",
+   "status": "New (`complete()` only)",
+   "check": "Streamed and non-streamed final messages are identical on recorded fixtures."
+  },
+  {
+   "id": "MOD-3",
+   "priority": "P0",
+   "requirement": "**Usage & cost**: per-request input, output, cache-read and cache-write tokens; cost from a committed pricing table (or OpenRouter's reported cost); session and per-model totals; `/cost` shows them; print-mode JSON reports `total_cost_usd`.",
+   "part": "P0",
+   "status": "Part (usage traced)",
+   "check": "Totals equal the sum of the trace's usage events."
+  },
+  {
+   "id": "MOD-4",
+   "priority": "P0",
+   "requirement": "Retries with backoff for overload, 5xx and rate limits (M1/M5 `Retrying` exists), surfaced as `api_retry` events in the UI and in stream-json.",
+   "part": "P0",
+   "status": "Part",
+   "check": "A fault-injection test shows the retry event and recovery."
+  },
+  {
+   "id": "MOD-5",
+   "priority": "P2",
+   "requirement": "Fallback model chain for availability errors only (`--fallback-model`), for the current turn only.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "MOD-6",
+   "priority": "P0",
+   "requirement": "Per-model context window table (for CTX-5/6) and tool-calling capability check at startup (refuse models without tool calling).",
+   "part": "P0",
+   "status": "Part",
+   "check": "`hx doctor` fixture."
+  },
+  {
+   "id": "MOD-7",
+   "priority": "P2",
+   "requirement": "Effort / reasoning controls where the provider supports them.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "MCP-1",
+   "priority": "P1",
+   "requirement": "Connect to MCP servers over **stdio** and **streamable HTTP**; list tools; call tools; tools are named `mcp__<server>__<tool>`.",
+   "part": "P1",
+   "status": "New",
+   "check": "The reference `filesystem` and `fetch` servers work end to end."
+  },
+  {
+   "id": "MCP-2",
+   "priority": "P1",
+   "requirement": "Config: `.hx/mcp.json` (project, trust plus per-server approval) and `~/.hx/mcp.json` (user), `${VAR}` expansion; `hx mcp add/list/remove/get`; `/mcp` shows status.",
+   "part": "P1",
+   "status": "New",
+   "check": "Scope and approval tests."
+  },
+  {
+   "id": "MCP-3",
+   "priority": "P1",
+   "requirement": "MCP calls go through the **same policy gate** (rules `mcp__server__*`), and their outputs are **tainted** (M9) and size-capped (TOOL-8). Stdio servers run in the sandbox.",
+   "part": "P1",
+   "status": "New",
+   "check": "Injection-suite cases with a malicious MCP server."
+  },
+  {
+   "id": "MCP-4",
+   "priority": "P1",
+   "requirement": "Replay: recorded MCP results replay without the server (like tool results today).",
+   "part": "P1",
+   "status": "New",
+   "check": "Replay test with the server absent."
+  },
+  {
+   "id": "MCP-5",
+   "priority": "P2",
+   "requirement": "Deferred tool loading (names only, plus a `tool_search` tool) when MCP tool definitions exceed a share of the budget.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "MCP-6",
+   "priority": "P2",
+   "requirement": "OAuth for remote servers; resources via `@server:uri`; prompts as commands.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "GIT-1/P0",
+   "priority": "P0",
+   "requirement": "The git snapshot (CTX-4); `/diff` shows the working-tree diff.",
+   "part": "P0 / P1",
+   "status": "New",
+   "check": "—"
+  },
+  {
+   "id": "GIT-1/P1",
+   "priority": "P1",
+   "requirement": "The git snapshot (CTX-4); `/diff` shows the working-tree diff.",
+   "part": "P0 / P1",
+   "status": "New",
+   "check": "—"
+  },
+  {
+   "id": "GIT-2",
+   "priority": "P2",
+   "requirement": "When the agent commits, the message ends with a configurable attribution line (`attribution` setting; can be empty).",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "GIT-3",
+   "priority": "P2",
+   "requirement": "`--worktree <name>` starts the session in a new git worktree under `.hx/worktrees/`.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "GIT-4",
+   "priority": "P0",
+   "requirement": "Never run `git push`, `git reset --hard`, or force operations without an ask, whatever the mode (built-in ask rules).",
+   "part": "P0",
+   "status": "Part (M3 `shell.outward`, `shell.destructive`)",
+   "check": "Policy tests."
+  },
+  {
+   "id": "SBX-1",
+   "priority": "P0",
+   "requirement": "Backends: `docker` (recommended; M3/M9 boundary) and `host` (with the M9 egress proxy); the banner and `hx doctor` state the backend and its known gaps (`HOST_GAPS`).",
+   "part": "P0",
+   "status": "Have",
+   "check": "Escape suite (37 cases) passes on both."
+  },
+  {
+   "id": "SBX-2",
+   "priority": "P1",
+   "requirement": "Interactive network approval: a network command not on the allowlist **asks** in the TUI (instead of the headless deny), and \"don't ask again\" adds the domain to the local egress allowlist.",
+   "part": "P1",
+   "status": "Part (egress allowlist exists)",
+   "check": "Test with a local HTTP fixture server."
+  },
+  {
+   "id": "SBX-3",
+   "priority": "P1",
+   "requirement": "Docker backend start-up cost amortised: one long-lived container per session (not per command), with a persistent shell for TOOL-2's cwd.",
+   "part": "P1",
+   "status": "Part",
+   "check": "Per-command overhead under 100 ms after warm-up."
+  },
+  {
+   "id": "SBX-4",
+   "priority": "P2",
+   "requirement": "macOS `sandbox-exec` / Linux `bwrap` native backend.",
+   "part": "P2",
+   "status": "New",
+   "check": "n/a"
+  },
+  {
+   "id": "OBS-1",
+   "priority": "P0",
+   "requirement": "`hx trace show/stats/diff` work on interactive sessions (multi-turn, rewinds, model switches).",
+   "part": "P0",
+   "status": "Part",
+   "check": "Existing trace tests plus multi-turn fixtures."
+  },
+  {
+   "id": "OBS-2",
+   "priority": "P0",
+   "requirement": "**The CLI's own test bed**: a scripted-session harness that drives `hx -p --input-format stream-json` with recorded models (replay) to test commands, permissions, rewind and plan mode without API cost.",
+   "part": "P0",
+   "status": "New",
+   "check": "Runs in the free suite."
+  },
+  {
+   "id": "OBS-3",
+   "priority": "P1",
+   "requirement": "A pexpect-based TUI smoke suite (keys, prompts, rendering) on recorded model streams.",
+   "part": "P1",
+   "status": "New",
+   "check": "Runs in the free suite."
+  },
+  {
+   "id": "OBS-4",
+   "priority": "P1",
+   "requirement": "**Dogfood metrics**: a small set of real-repo tasks (the \"D-Gym\") run through the CLI and report pass rate, cost, turns, interrupts and approvals per task.",
+   "part": "P1",
+   "status": "New",
+   "check": "Dashboard row per milestone from M11 on."
+  },
+  {
+   "id": "OBS-5",
+   "priority": "P0",
+   "requirement": "No telemetry leaves the machine. Traces stay local; the redaction rules (login name, home directory) apply to interactive traces too.",
+   "part": "P0",
+   "status": "Have (redaction)",
+   "check": "`test_trace_redaction` covers interactive traces."
+  }
+ ],
+ "since_m10": [
+  "core/attach.py",
+  "core/background.py",
+  "core/buildinfo.py",
+  "core/checkpoints.py",
+  "core/cli.py",
+  "core/commands.py",
+  "core/config_cli.py",
+  "core/doctor.py",
+  "core/events.py",
+  "core/extend.py",
+  "core/gitsnap.py",
+  "core/mcp/__init__.py",
+  "core/mcp/cli.py",
+  "core/mcp/client.py",
+  "core/mcp/config.py",
+  "core/mcp/transport.py",
+  "core/models.py",
+  "core/output.py",
+  "core/outputs.py",
+  "core/permissions.py",
+  "core/profile.py",
+  "core/render/__init__.py",
+  "core/render/diff.py",
+  "core/render/live.py",
+  "core/render/markdown.py",
+  "core/render/style.py",
+  "core/render/tools.py",
+  "core/render_m11.py",
+  "core/report.py",
+  "core/rules.py",
+  "core/schema.py",
+  "core/scripted.py",
+  "core/session.py",
+  "core/settings.py",
+  "core/store.py",
+  "core/stream.py",
+  "core/tools/web.py",
+  "core/trust.py",
+  "core/tui/__init__.py",
+  "core/tui/app.py",
+  "core/tui/banner.py",
+  "core/tui/commands.py",
+  "core/tui/complete.py",
+  "core/tui/dialog.py",
+  "core/tui/footer.py",
+  "core/tui/history.py",
+  "core/tui/keys.py",
+  "core/tui/line.py",
+  "core/tui/screen.py",
+  "core/warm.py",
+  "ext/agents.py",
+  "ext/background.py",
+  "ext/claude_names.py",
+  "ext/mcp.py",
+  "ext/planning.py",
+  "ext/web.py"
+ ]
+}

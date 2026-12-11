@@ -1,4 +1,4 @@
-"""Enforce the conventions in specs.py. Cheap, and it fails loudly in CI.
+"""M2 -- enforce the conventions in specs.py. Cheap, and it fails loudly in CI.
 
 Every rule here encodes a mistake that is invisible at review time and
 expensive at run time. Conventions that are not enforced decay, and this file

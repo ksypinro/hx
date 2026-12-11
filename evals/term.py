@@ -44,8 +44,11 @@ class Tty:
 
     @classmethod
     def start(cls, script: list | None = None, flags=(), files: dict | None = None,
-              provider: str = "script", env: dict | None = None, prompt: str | None = None):
+              provider: str = "script", env: dict | None = None, prompt: str | None = None,
+              _home_setup=None):
         td = Path(tempfile.mkdtemp(prefix="hx-tty-"))
+        if _home_setup is not None:
+            _home_setup(td / "home")
         ws = td / "ws"
         ws.mkdir()
         for rel, text in (files or {}).items():

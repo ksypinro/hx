@@ -17,6 +17,8 @@ A rule matches what will RUN: a bash command node after the parser and with
 its wrappers removed, or a path after symlinks and `..` are resolved. Matching
 a rule against the raw string would be M3's original mistake again -- a check
 about the string, not about what executes.
+
+Book: 1.7 (the policy engine: permission rules).
 """
 from __future__ import annotations
 

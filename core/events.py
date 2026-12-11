@@ -8,6 +8,8 @@ a crash could still take back.
 Display-only events (M14's text deltas, a spinner's tick) are published and
 never written. KINDS says which is which; evals/test_events.py fails on any
 emitted type it does not know, and on any registered kind nothing emits.
+
+Book: 1.8 (the observability plane: one typed event stream).
 """
 from __future__ import annotations
 
@@ -130,6 +132,11 @@ KINDS: dict[str, Kind] = {
     "mcp_notice": Kind(True, ("server", "method"), "M21"),
     "mcp_progress": Kind(False, ("server",), "M21"),
     "web_fetch": Kind(True, ("call_id", "url", "status"), "M21"),
+    # M22: the warm container's shell died and was started again; or the
+    # warm path could not serve and the session uses a container per
+    # command from here on (never the host). WHEN, never compared.
+    "sandbox_shell_restarted": Kind(True, ("reason", "restarts"), "M22"),
+    "sandbox_fallback": Kind(True, ("reason", "to"), "M22"),
 }
 
 

@@ -15,6 +15,8 @@ equal (the normal case), the tail is finalised where it stands; different
 
 It reads events only (M11's rule): whatever it shows, the trace holds or a
 display-only event previewed.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 
@@ -352,6 +354,11 @@ class LiveRenderer:
         from ..checkpoints import describe_rewind
         self._finish_text()
         self._commit([self.s.paint(x, "dim") for x in describe_rewind(ev).splitlines()])
+
+    def _on_model_switch(self, ev):
+        # M22 (OBS-1; the audit found it undrawn): which model answers from here.
+        self._finish_text()
+        self._dim(f"~ model {ev.get('old')} -> {ev.get('new')}")
 
     def _on_session_renamed(self, ev):
         self._dim(f"~ named {ev.get('name')}")

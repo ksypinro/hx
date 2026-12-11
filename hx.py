@@ -4,6 +4,7 @@
     hx [PROMPT] / hx chat [-c | -r ID]      the interactive session in this directory (M15)
     hx run    --task T --workspace W        one session against a live model
     hx eval   all [--seeds N] [--compare M] replay gate, then the Gym
+    hx eval   --via-cli [TASK...]          M22: the Gym direct and through hx -p, compared
     hx replay <session|fixture>             re-execute, report divergences
     hx trace  show  <session> [--turn N]    a session as a transcript
     hx trace  stats [<session> ...]         derived metrics
@@ -300,7 +301,7 @@ def cleanup_days(ws) -> int:
 
 
 SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace", "trust", "permissions", "sessions",
-               "mcp"}
+               "mcp", "config", "doctor"}
 
 
 def entry() -> None:
@@ -318,6 +319,14 @@ def main() -> None:
         # M21 (CMD-2): its own parser, because "--" hands the rest to the server.
         from core.mcp import cli as mcp_cli
         raise SystemExit(mcp_cli.main(sys.argv[2:]))
+    if sys.argv[1] == "config":
+        # M22 (CFG-4): one key, one scope, validated as a session validates it.
+        from core import config_cli
+        raise SystemExit(config_cli.main(sys.argv[2:]))
+    if sys.argv[1] == "doctor":
+        # M22 (CLI-5): what is wrong before a session starts. Read-only.
+        from core import doctor
+        raise SystemExit(doctor.main(sys.argv[2:]))
     ap = argparse.ArgumentParser(prog="hx")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -373,7 +382,18 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] in ("run", "eval"):
         rest = sys.argv[2:]
         if sys.argv[1] == "eval":
+            from core.buildinfo import is_checkout
+            if not is_checkout():
+                # M22: the Gym, its fixtures and the dashboard are the author's
+                # tools and are not packaged (pyproject.toml).
+                print("hx eval needs a checkout of hx: git clone https://github.com/ksypinro/hx",
+                      file=sys.stderr)
+                raise SystemExit(2)
             rest = [a for a in rest if a != "all"]
+            if "--via-cli" in rest:
+                # M22 (HDL-9): G1-G5 direct and through hx -p, compared
+                rest = [a for a in rest if a != "--via-cli"]
+                raise SystemExit(cmd_delegate(rest, "evals/via_cli.py"))
             raise SystemExit(cmd_delegate(rest, "evals/run.py"))
         raise SystemExit(cmd_delegate(rest, "main.py"))
 

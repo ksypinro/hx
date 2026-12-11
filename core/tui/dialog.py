@@ -14,6 +14,8 @@ something else:
 
 Esc is No, at once (H4). The network dialog (SBX-2, section 16) is the same
 machinery with host:port in place of a command.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

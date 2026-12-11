@@ -477,6 +477,7 @@ class Agents:
                      call_id=call_id, mode=mode, **({"background": True} if background else {}),
                      tools=list(tools_now), question=prompt[:500])
         layer = tools.ToolLayer(s.workspace, sandbox=s.box)          # its OWN read state
+        layer.overwrite_needs_read = s.layer.overwrite_needs_read    # M22 (TOOL-1)
         if s.checkpoints is not None:                                # M17: undo covers it
             layer.before_write = s.checkpoints.before_write
             layer.after_write = s.checkpoints.after_write

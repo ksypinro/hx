@@ -4,6 +4,8 @@ The diff is computed by the tool layer, which alone holds both versions, and
 recorded on tool_call_end (never shown to the model). Measured: an edit is 10
 lines at the median and 42 at p99, so an edit's diff is shown whole up to 40
 lines; a new file is 29 lines at the median and 142 at p90, so it shows 8.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

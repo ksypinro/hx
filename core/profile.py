@@ -8,6 +8,8 @@ prompt now all ask this module, and the Gym's Arm uses the same sources.
 --bare is the same profile with every CUSTOMISATION removed: operator hooks,
 skills, HX.md. Security is not a customisation: the boundary nonce, taint, the
 policy gate, the sandbox and egress default-deny stay on in a bare session.
+
+Book: 1.7 (the policy engine: one configuration for every front end).
 """
 from __future__ import annotations
 
@@ -96,6 +98,18 @@ def planning_tools(can_ask: bool) -> tuple[str, ...]:
     return ("exit_plan", "todo", "ask_user") if can_ask else ("exit_plan", "todo")
 
 
+def attribution_text(attribution: dict) -> str:
+    """M22 (CFG-3): the sentence the `attribution` setting puts after the
+    system prompt -- "" when nothing is set, so a session without it opens
+    byte-identical to one from before it existed."""
+    parts = []
+    for key, what in (("commit", "a git commit message"), ("pr", "a pull request description")):
+        text = (attribution.get(key) or "").strip()
+        if text:
+            parts.append(f"When you write {what}, end it with these lines, exactly:\n{text}")
+    return "\n\n".join(parts)
+
+
 def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
                    can_ask: bool = False) -> dict:
     """Session.open keyword arguments for this profile in this workspace."""
@@ -116,8 +130,13 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     from ext import web
     web_ext = web.extension(live=True)
     kw0 = dict(tool_shapes=3, specs=build(shapes=3))
+    # M22 (CFG-3): attribution after --append-system-prompt; both recorded
+    # as system_append, so replay rebuilds the prefix (not a component: the
+    # person's own text, like the flag's, never evolution's).
+    attr = attribution_text(getattr(perms.eff, "attribution", {}) if perms is not None else {})
+    append = "\n\n".join(t for t in (p.system_append, attr) if t)
     kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd, **kw0,
-              system_append=p.system_append, profile=p.name,
+              system_append=append, profile=p.name,
               # M17 (CKP-1): the CLI keeps checkpoints, --bare included: undo
               # is a protection, and --bare keeps every protection on.
               checkpoints=True)

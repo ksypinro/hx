@@ -10,6 +10,8 @@ file (X10).
 Measured before the build (walkthrough section 05, measurement 10): bash's
 head-and-tail cut threw away 3.0 million characters across 315 outputs, and
 35 of those were followed by the same command re-run with a filter.
+
+Book: 1.5 (the tool layer: output over the cap goes to a file).
 """
 from __future__ import annotations
 

@@ -15,6 +15,8 @@ dialect (walkthrough section 05, measurement 5):
     OpenAI dialect     raw_args are the model's bytes, never re-encoded
     Anthropic dialect  raw_args = json.dumps(input), the default encoder --
                        ensure_ascii included, or non-ASCII arguments differ
+
+Book: 1.2 (the model interface: streaming).
 """
 from __future__ import annotations
 

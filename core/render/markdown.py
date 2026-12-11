@@ -3,6 +3,8 @@
 Measured over 685 final replies (walkthrough section 05): inline code in 94%,
 bold in 75%, lists in 44%, fences in 27%, headings in 9%, tables in 2.6%. So:
 a line-local subset, one bit of state for fences, tables printed as written.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

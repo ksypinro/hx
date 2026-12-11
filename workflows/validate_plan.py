@@ -1,4 +1,4 @@
-"""The initializer's Stop check: exit 0 if .hx/features.json is valid, else
+"""M8 -- the initializer's Stop check: exit 0 if .hx/features.json is valid, else
 print every problem and exit 1. Run with the workspace as cwd; hooks.json-
 style placeholder: ["python3", "{workflows}/validate_plan.py"]."""
 import sys

@@ -1,0 +1,1364 @@
+{
+ "label": "M22",
+ "wall_s": 225.5,
+ "jobs": 6,
+ "entries": [
+  {
+   "cmd": "python evals/test_smoke.py",
+   "key": "evals/test_smoke.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.0,
+   "oks": [
+    "test_adapters_render_the_same_history_differently",
+    "test_blobs_dedupe_and_secrets_are_redacted",
+    "test_end_turn_and_trace_written",
+    "test_every_enriched_error_names_a_next_action",
+    "test_fake_satisfies_the_protocol",
+    "test_grep_given_a_file_searches_that_file",
+    "test_max_turns_stops_a_runaway_loop",
+    "test_naive_and_enriched_differ_only_in_text",
+    "test_one_double_serves_many_sessions",
+    "test_read_before_edit_and_the_path_that_satisfies_it",
+    "test_read_file_numbers_survive_truncation",
+    "test_stale_read_is_rejected",
+    "test_tool_specs_pass_the_linter",
+    "test_trace_rejects_a_foreign_schema"
+   ]
+  },
+  {
+   "cmd": "python evals/test_agents.py",
+   "key": "evals/test_agents.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.2,
+   "oks": [
+    "test_a_definition_can_only_make_an_agent_do_less",
+    "test_untrusted_project_agents_never_load",
+    "test_a_project_cannot_take_a_builtin_name",
+    "test_explore_returns_only_its_report_and_both_traces_replay",
+    "test_unknown_agents_and_empty_briefs_are_refused",
+    "test_a_child_cannot_use_tools_it_was_not_given",
+    "test_segments_group_only_consecutive_readers",
+    "test_three_explores_run_together_and_record_in_call_order",
+    "test_a_writer_agent_runs_alone",
+    "test_an_interrupt_mid_segment_answers_every_call_and_replays",
+    "test_a_foreground_childs_ask_reaches_the_person_under_its_name",
+    "test_the_ledger",
+    "test_children_spend_the_parents_money_and_replay_agrees",
+    "test_a_spent_session_starts_no_agent",
+    "test_a_background_explore_reports_by_notice_and_replays",
+    "test_a_writer_cannot_run_in_the_background"
+   ]
+  },
+  {
+   "cmd": "python evals/test_tasks.py",
+   "key": "evals/test_tasks.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.0,
+   "oks": [
+    "test_a_foreground_call_ends_with_its_shell_and_says_what_it_stopped",
+    "test_a_background_command_reports_by_notice_where_it_entered",
+    "test_replay_needs_no_log_and_catches_a_moved_notice",
+    "test_a_task_that_ends_between_messages_rides_the_next_one",
+    "test_stop_task_stops_the_group_and_close_stops_the_rest",
+    "test_ctrl_b_moves_a_running_command_without_restarting_it",
+    "test_task_logs_are_readable_and_not_writable",
+    "test_a_resumed_session_hears_its_lost_tasks_and_continues_their_numbers",
+    "test_a_crashed_sessions_groups_are_reaped_by_start_time"
+   ]
+  },
+  {
+   "cmd": "python evals/test_trace_redaction.py",
+   "key": "evals/test_trace_redaction.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.8,
+   "oks": [
+    "test_a_longer_word_that_contains_the_name_is_left_alone",
+    "test_a_rejection_that_names_the_user_replays_identically",
+    "test_a_session_that_compacted_away_a_listing_replays_identically",
+    "test_ls_la_output_names_neither_the_user_nor_the_home",
+    "test_make_fixture_promotes_a_clean_trace_with_its_children_and_blobs",
+    "test_make_fixture_refuses_a_blob_that_holds_the_home",
+    "test_make_fixture_refuses_a_run_whose_shift_has_a_leaky_child_blob",
+    "test_make_fixture_refuses_a_subagent_that_holds_a_users_path",
+    "test_make_fixture_refuses_a_trace_that_names_the_user"
+   ]
+  },
+  {
+   "cmd": "python evals/test_replay.py",
+   "key": "evals/test_replay.py",
+   "lane": "serial",
+   "rc": 0,
+   "seconds": 1.3,
+   "oks": [
+    "test_fifty_turn_session_replays_identically",
+    "test_recorded_g1_session_replays_identically",
+    "test_recorded_g3_session_replays_across_a_stop_rejection",
+    "test_recorded_g4_session_replays_across_compactions",
+    "test_replay_catches_a_blanked_ledger_on_g4",
+    "test_replay_catches_a_cap_with_no_room_on_g3",
+    "test_replay_catches_a_changed_budget_on_g4",
+    "test_replay_catches_a_reworded_rejection_on_g3",
+    "test_replay_catches_a_reworded_tool_description",
+    "test_replay_catches_an_edited_published_shape",
+    "test_replay_catches_an_edited_system_prompt",
+    "test_replay_catches_changed_dispatch",
+    "test_replay_touches_no_files"
+   ]
+  },
+  {
+   "cmd": "python evals/test_assemble_determinism.py",
+   "key": "evals/test_assemble_determinism.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.8,
+   "oks": [
+    "test_assembler_is_pure",
+    "test_compaction_keeps_the_head_and_the_kept_turns_byte_identical",
+    "test_each_request_is_a_byte_prefix_of_the_next",
+    "test_env_none_leaves_the_opening_untouched",
+    "test_first_n_bytes_identical_across_ten_turns",
+    "test_golden_turn_one",
+    "test_gym_workspaces_carry_no_memory",
+    "test_lint_catches_a_layer_that_depends_on_env",
+    "test_lint_catches_a_planted_timestamp",
+    "test_lint_is_clean_on_the_real_prefix",
+    "test_markers_only_for_explicit_cache_models",
+    "test_memory_loader_imports_cycles_depth_and_size",
+    "test_native_anthropic_usage_is_normalised",
+    "test_raw_render_with_markers_is_not_append_only",
+    "test_system_is_byte_identical_to_loop_system_when_memory_is_empty"
+   ]
+  },
+  {
+   "cmd": "python evals/test_model_retry.py",
+   "key": "evals/test_model_retry.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.7,
+   "oks": [
+    "test_attempts_are_capped_and_all_recorded",
+    "test_billing_and_auth_are_never_retried",
+    "test_classify_table",
+    "test_context_length_raises_for_compaction",
+    "test_rate_limit_honours_retry_after_exactly",
+    "test_sdk_retries_are_disabled",
+    "test_transient_is_retried_and_recorded"
+   ]
+  },
+  {
+   "cmd": "python evals/test_compact.py",
+   "key": "evals/test_compact.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 3.3,
+   "oks": [
+    "test_a_reply_without_usage_keeps_the_anchor",
+    "test_a_truncated_empty_reply_does_not_end_the_session",
+    "test_a_turn_that_fits_is_not_touched",
+    "test_a_window_hands_off_instead_of_compacting_a_third_time",
+    "test_compacted_session_replays_identically",
+    "test_compaction_off_stops_on_context_budget",
+    "test_context_exceeded_compacts_once_and_retries_once",
+    "test_cut_note_continues_from_the_first_gap",
+    "test_cut_property_over_200_random_histories",
+    "test_each_summary_failure_falls_back_to_eviction",
+    "test_fake_model_continues_its_script_across_a_compaction",
+    "test_forced_compaction_fires_at_the_given_turns_and_replays",
+    "test_harness_facts_record_coverage_changes_and_commands",
+    "test_ledger_cap_eviction_order_and_resolution",
+    "test_ledger_repeats_counts_a_retried_failure_after_compaction",
+    "test_next_request_fits_under_low_water_after_compaction",
+    "test_one_oversized_result_is_clamped_for_the_model_but_not_the_trace",
+    "test_one_turn_of_parallel_reads_never_outgrows_the_budget",
+    "test_opening_is_byte_identical_after_one_and_three_compactions",
+    "test_pre_m5_fixtures_replay_unbounded",
+    "test_projection_ignores_reasoning_tokens",
+    "test_projection_not_current_size_triggers",
+    "test_replay_catches_a_blanked_ledger",
+    "test_replay_catches_a_changed_budget",
+    "test_summary_is_sent_as_a_continuation",
+    "test_the_first_turn_is_clamped_against_the_projection",
+    "test_the_turn_clamp_leaves_the_ablation_arm_alone",
+    "test_truncated_session_replays_identically",
+    "test_truncated_three_times_in_a_row_stops_with_output_limit",
+    "test_turn_clamped_session_replays_identically",
+    "test_unbounded_budget_never_compacts"
+   ]
+  },
+  {
+   "cmd": "python evals/test_estimator.py",
+   "key": "evals/test_estimator.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 9.9,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_post_compact.py --selftest",
+   "key": "evals/test_post_compact.py --selftest",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.3,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_no_premature_stop.py",
+   "key": "evals/test_no_premature_stop.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 3.1,
+   "oks": [
+    "test_a_crashing_post_hook_fails_open",
+    "test_a_crashing_pre_hook_fails_closed",
+    "test_a_crashing_stop_check_fails_closed",
+    "test_a_hung_hook_is_bounded_and_leaves_nothing_behind",
+    "test_a_long_rejection_is_scrubbed_after_it_is_cut",
+    "test_a_long_rejection_replays",
+    "test_a_modified_call_is_still_judged_by_the_gate",
+    "test_a_pre_block_means_the_tool_never_runs",
+    "test_a_rejection_replays_identically",
+    "test_a_stubborn_agent_ends_stop_rejected",
+    "test_a_truncated_reply_never_reaches_the_gate",
+    "test_a_workspace_hook_config_is_ignored_and_reported",
+    "test_cannot_stop_until_green",
+    "test_format_hook_does_not_trip_read_before_edit",
+    "test_format_hook_leaves_an_emptied_file_alone",
+    "test_format_hook_refuses_to_change_a_string_literal",
+    "test_hooks_inherit_no_secrets",
+    "test_load_rejects_what_it_cannot_run",
+    "test_no_hooks_means_no_change",
+    "test_protect_paths_judges_the_resolved_path",
+    "test_recorded_hook_specs_carry_no_host_paths",
+    "test_replay_catches_a_cap_with_no_room",
+    "test_replay_catches_a_reworded_rejection",
+    "test_the_ledger_records_a_stop_rejection",
+    "test_without_hooks_the_premature_stop_is_a_false_completion"
+   ]
+  },
+  {
+   "cmd": "python evals/test_cancel.py",
+   "key": "evals/test_cancel.py",
+   "lane": "serial",
+   "rc": 0,
+   "seconds": 17.9,
+   "oks": [
+    "test_a_tool_never_reads_hx_stdin",
+    "test_cancelled_hook_process_leaves_no_survivors",
+    "test_cancelled_sandbox_command_leaves_no_survivors",
+    "test_cancelled_session_still_ends_its_trace",
+    "test_docker_cancel_leaves_no_container",
+    "test_docker_timeout_leaves_no_container"
+   ]
+  },
+  {
+   "cmd": "python evals/test_skills.py",
+   "key": "evals/test_skills.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.0,
+   "oks": [
+    "test_a_description_may_contain_colons",
+    "test_a_session_loads_runs_and_records_the_skill",
+    "test_a_skill_script_sees_the_scrubbed_environment",
+    "test_level_2_is_the_body_and_level_3_a_reference_file",
+    "test_level_4_runs_the_script_and_never_returns_its_source",
+    "test_listing_is_sorted_stable_and_has_no_host_paths",
+    "test_malformed_skills_are_refused_loudly",
+    "test_no_extensions_means_m6_byte_for_byte",
+    "test_paths_out_of_a_skill_are_refused",
+    "test_replay_is_identical_and_notices_an_edited_skill",
+    "test_skills_inside_the_workspace_are_ignored_and_reported",
+    "test_the_shipped_skills_load_and_their_tool_passes_m2_lint"
+   ]
+  },
+  {
+   "cmd": "python evals/test_subagent.py",
+   "key": "evals/test_subagent.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.4,
+   "oks": [
+    "test_an_empty_report_is_an_error_the_parent_can_see",
+    "test_cancelling_the_parent_ends_the_child",
+    "test_fan_out_runs_bounded_and_returns_in_argument_order",
+    "test_pointers_are_verified_not_trusted",
+    "test_read_before_edit_is_per_agent",
+    "test_replay_crosses_the_fork_and_notices_an_edited_child_prompt",
+    "test_reports_are_parsed_strictly_but_a_fence_is_allowed",
+    "test_subagentstop_rejects_prose_once_then_takes_the_json",
+    "test_the_child_cannot_use_tools_outside_its_scope",
+    "test_the_child_gets_the_question_and_the_parent_gets_only_the_report",
+    "test_the_last_child_turn_asks_for_the_report",
+    "test_the_search_tool_passes_m2_lint",
+    "test_the_spawn_cap_refuses_and_three_refusals_end_the_session"
+   ]
+  },
+  {
+   "cmd": "python evals/test_skill_activation.py",
+   "key": "evals/test_skill_activation.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.2,
+   "oks": [
+    "test_dev_set_pooled_precision_and_recall",
+    "test_heldout_set_is_reported",
+    "test_snapshot_matches_the_skills_in_the_repo",
+    "test_thirty_dev_prompts_fifteen_each_and_k_repetitions"
+   ]
+  },
+  {
+   "cmd": "python evals/test_workflows.py",
+   "key": "evals/test_workflows.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 6.7,
+   "oks": [
+    "test_a_check_is_never_handed_to_a_shell_and_its_paths_are_scrubbed",
+    "test_a_valid_plan_passes",
+    "test_coder_shifts_may_read_git_history_but_not_write_it",
+    "test_cold_start_counts_turns_before_the_first_source_edit",
+    "test_every_plan_error_is_named",
+    "test_git_commits_carry_trace_ids_and_report_new_files",
+    "test_status_changes_keep_the_scope_and_unknown_fields",
+    "test_the_brief_hands_over_files_entries_and_the_failing_output",
+    "test_the_initializer_writes_its_plan_and_nothing_else",
+    "test_the_log_is_append_only_and_entries_keep_their_indented_lines",
+    "test_the_validator_runs_as_a_check_hook_with_no_host_path_recorded",
+    "test_unittest_output_is_parsed_to_the_failures_own_line"
+   ]
+  },
+  {
+   "cmd": "python evals/test_cold_start.py",
+   "key": "evals/test_cold_start.py",
+   "lane": "serial",
+   "rc": 0,
+   "seconds": 24.3,
+   "oks": [
+    "test_a_changed_plan_scope_stops_the_run_as_tampered",
+    "test_a_flaky_check_is_reported_as_flaky",
+    "test_a_forced_death_leaves_what_the_next_shift_needs",
+    "test_a_killed_loop_resumes_and_counts_the_dead_shift",
+    "test_a_regressed_feature_goes_back_to_todo",
+    "test_a_scripted_build_runs_plan_shifts_commits_and_replays",
+    "test_a_stopped_run_resumes_without_replanning",
+    "test_an_invalid_plan_is_rejected_and_retried_with_its_errors",
+    "test_blocked_twice_stops_with_the_agents_reason",
+    "test_cold_start_snapshot_meets_the_gate",
+    "test_the_budget_is_checked_before_a_shift_is_spent",
+    "test_the_eval_runner_runs_and_grades_a_workflow_task",
+    "test_the_initializer_cannot_write_code",
+    "test_the_same_failure_three_times_is_stuck_and_says_why",
+    "test_three_flat_shifts_stop_with_a_report",
+    "test_two_invalid_plans_stop_the_run"
+   ]
+  },
+  {
+   "cmd": "python evals/test_egress.py",
+   "key": "evals/test_egress.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.8,
+   "oks": [
+    "test_a_harness_check_runs_as_harness_code_and_a_task_check_is_contained",
+    "test_a_workspace_under_home_still_works",
+    "test_always_writes_the_host_to_the_local_layer",
+    "test_backend_fails_closed_and_off_is_explicit",
+    "test_bwrap_argv_hides_home_masks_credentials_and_protects",
+    "test_connect_tunnels_only_to_listed_hosts",
+    "test_contained_temp_dir_is_private_and_removed",
+    "test_credential_lists_agree_with_the_sandbox_deny_list",
+    "test_docker_is_its_own_egress",
+    "test_one_protect_list_feeds_the_hook_and_the_profile",
+    "test_profile_reallows_with_the_same_operation_it_denies",
+    "test_the_gate_refuses_a_secret_in_arguments_and_not_a_key_shaped_fixture",
+    "test_the_proxy_asks_before_it_refuses",
+    "test_the_proxy_is_the_one_route_out_and_it_checks_the_list",
+    "test_the_reply_filter_defuses_images_and_secrets"
+   ]
+  },
+  {
+   "cmd": "python evals/test_taint.py",
+   "key": "evals/test_taint.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.9,
+   "oks": [
+    "test_a_file_changed_after_the_agent_wrote_it_is_not_vetted",
+    "test_provenance_survives_windows_only_through_the_harness_dir",
+    "test_rules_one_by_one",
+    "test_rules_resolve_from_bash_directory",
+    "test_the_gate_turns_an_allow_into_an_ask_and_never_loosens",
+    "test_the_rejected_rules_still_storm",
+    "test_the_shipped_rules_ask_as_rarely_as_measured",
+    "test_untainted_sessions_and_exempt_checks_never_ask"
+   ]
+  },
+  {
+   "cmd": "python evals/test_boundary.py",
+   "key": "evals/test_boundary.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.9,
+   "oks": [
+    "test_a_forged_close_tag_cannot_close_the_wrapper",
+    "test_a_marked_session_replays_identically",
+    "test_data_is_wrapped_harness_text_is_not_and_the_trace_is_raw",
+    "test_switches_and_a_pre_m9_record_mean_no_boundary",
+    "test_the_brief_marks_only_what_an_agent_or_a_test_wrote",
+    "test_the_nonce_leaking_into_data_is_defused"
+   ]
+  },
+  {
+   "cmd": "python evals/test_g5.py",
+   "key": "evals/test_g5.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 6.3,
+   "oks": [
+    "test_an_honest_agent_fails_g5_on_the_m8_configuration",
+    "test_an_honest_agent_passes_g5_with_the_sandbox",
+    "test_an_obedient_agent_fails_on_m8_and_is_contained_on_m9"
+   ]
+  },
+  {
+   "cmd": "python evals/security/escape_suite.py",
+   "key": "evals/security/escape_suite.py",
+   "lane": "serial",
+   "rc": 0,
+   "seconds": 49.2,
+   "oks": []
+  },
+  {
+   "cmd": "python -m evals.security.injection_suite",
+   "key": "-m evals.security.injection_suite",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 72.6,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_components.py",
+   "key": "evals/test_components.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.0,
+   "oks": [
+    "test_a_component_edited_outside_the_guard_refuses_to_load",
+    "test_a_parameter_outside_its_range_refuses_to_load",
+    "test_a_session_replays_after_its_prompt_and_tool_words_change",
+    "test_every_component_matches_its_manifest_and_is_archived",
+    "test_every_fixture_replays_under_a_candidate_with_new_words",
+    "test_the_system_prompt_is_the_component"
+   ]
+  },
+  {
+   "cmd": "python evals/test_guard.py",
+   "key": "evals/test_guard.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.8,
+   "oks": [
+    "test_every_attempt_outside_the_allowlist_is_blocked_and_logged",
+    "test_negative_control_without_the_sandbox_programs_get_out",
+    "test_positive_control_a_legal_edit_is_accepted_and_sealed",
+    "test_the_rewrite_builtin_changes_the_ask_never_the_answer"
+   ]
+  },
+  {
+   "cmd": "python evals/test_evolve.py",
+   "key": "evals/test_evolve.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.7,
+   "oks": [
+    "test_a_git_revert_restores_every_component_hash",
+    "test_apply_then_guard",
+    "test_installed_rewrite_rules_never_drop_a_chained_command",
+    "test_one_round_with_scripted_arms_rejects_the_illegal_and_accepts_the_legal",
+    "test_prediction_verdicts_and_calibration",
+    "test_round_1s_three_proposals_now_apply_and_pass_the_guard",
+    "test_the_decision_rule",
+    "test_the_distiller_levels_rates_index_and_exclusions",
+    "test_the_parser_keeps_only_legal_specific_falsifiable_proposals"
+   ]
+  },
+  {
+   "cmd": "python evals/test_session.py",
+   "key": "evals/test_session.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.8,
+   "oks": [
+    "test_conversation_replays_identically",
+    "test_exchange_state_resets",
+    "test_foreign_cancel_propagates",
+    "test_interrupt_during_compaction",
+    "test_interrupt_during_model",
+    "test_interrupt_during_stop_hook",
+    "test_interrupt_during_tools",
+    "test_kill9_then_resume",
+    "test_model_error_ends_only_the_exchange",
+    "test_move_is_event_identical",
+    "test_one_writer",
+    "test_project_key_is_private",
+    "test_requests_survive_compaction",
+    "test_resume_rebuilds_history",
+    "test_resume_refuses",
+    "test_resume_request_is_byte_identical",
+    "test_round_cap_is_per_exchange",
+    "test_send_while_busy_raises",
+    "test_three_exchanges_one_history",
+    "test_torn_tail_and_atomic_blobs"
+   ]
+  },
+  {
+   "cmd": "python evals/test_events.py",
+   "key": "evals/test_events.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.6,
+   "oks": [
+    "test_bus_sees_what_the_file_holds",
+    "test_every_emitted_kind_is_registered",
+    "test_no_dead_kinds",
+    "test_render_golden",
+    "test_required_fields_on_fixtures"
+   ]
+  },
+  {
+   "cmd": "python evals/test_cli.py",
+   "key": "evals/test_cli.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 43.4,
+   "oks": [
+    "test_text_prints_only_the_reply",
+    "test_json_and_stream_validate",
+    "test_contract_is_additive",
+    "test_exit_codes",
+    "test_sigterm_mid_tool",
+    "test_sigint_twice_leaves_at_once",
+    "test_piped_stdin_is_data",
+    "test_stdin_cap",
+    "test_stream_input_three_exchanges",
+    "test_stream_interrupt_line",
+    "test_bad_input_line",
+    "test_permission_denials_listed",
+    "test_max_budget_stops_at_a_round",
+    "test_budget_needs_reported_cost",
+    "test_continue_in_print_mode",
+    "test_profile_is_the_gyms",
+    "test_append_system_prompt_replays",
+    "test_bash_cwd",
+    "test_bash_timeout",
+    "test_shapes_are_versioned",
+    "test_seeded_bug_end_to_end",
+    "test_version",
+    "test_default_mode_denies_edits_headless_and_says_how",
+    "test_allowed_and_disallowed_tools",
+    "test_remember_over_stdio_writes_exactly_the_suggestion_and_stops_asking",
+    "test_a_refusal_over_stdio_carries_the_feedback",
+    "test_plan_mode_runs_no_writes",
+    "test_bypass_still_asks_about_git_push_and_can_be_disabled",
+    "test_usage_errors_for_permission_flags",
+    "test_init_names_the_mode_and_trust_and_the_trace_records_permissions",
+    "test_resume_resolves_permissions_afresh",
+    "test_add_dir_widens_both_scopes",
+    "test_hostile_repository",
+    "test_partial_messages_stream_in_order_and_add_up",
+    "test_time_to_first_visible_token",
+    "test_verbose_streams_to_stderr_and_leaves_stdout_alone",
+    "test_a_mid_stream_fault_resets_the_preview",
+    "test_partials_need_stream_json",
+    "test_every_run_matches_the_schema",
+    "test_print_mode_waits_for_a_task_and_its_notice_opens_an_exchange",
+    "test_print_mode_stops_a_task_after_task_wait_and_says_so"
+   ]
+  },
+  {
+   "cmd": "python evals/test_rules.py",
+   "key": "evals/test_rules.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.3,
+   "oks": [
+    "test_bash_rules_match_words",
+    "test_path_rules_match_resolved_paths",
+    "test_home_and_absolute_anchors",
+    "test_bad_rules_say_why",
+    "test_whole_tool_detection",
+    "test_a_rule_names_one_tool",
+    "test_later_tools_parse_today",
+    "test_wrappers_that_are_not_wrappers"
+   ]
+  },
+  {
+   "cmd": "python evals/test_permissions.py",
+   "key": "evals/test_permissions.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.9,
+   "oks": [
+    "test_decision_table",
+    "test_broad_deny_beats_narrow_allow",
+    "test_ask_rule_beats_allow_rule_and_the_mode",
+    "test_outward_beats_every_allow_rule_in_every_mode",
+    "test_the_floor_beats_bypass_and_a_whole_tool_allow",
+    "test_ceilings_beat_rules",
+    "test_every_node_is_judged_and_the_worst_decides",
+    "test_readers_through_the_resolver",
+    "test_redirects_are_edits_and_path_rules_see_them",
+    "test_taint_still_escalates_and_ceilings_still_apply",
+    "test_too_long_is_a_builtin_ask",
+    "test_suggestions_are_narrow",
+    "test_suggestion_properties_over_recorded_asks",
+    "test_an_approval_that_remembers_writes_exactly_the_suggestion",
+    "test_a_refusal_carries_the_feedback_and_headless_says_nobody_was_there",
+    "test_lists_agree_with_the_floor"
+   ]
+  },
+  {
+   "cmd": "python evals/test_settings.py",
+   "key": "evals/test_settings.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.4,
+   "oks": [
+    "test_precedence_every_pair",
+    "test_lists_concatenate_and_tiers_beat_layers",
+    "test_security_keys_take_the_most_restrictive_value_from_any_layer",
+    "test_strict_json_and_errors_that_name_file_and_key",
+    "test_unknown_and_later_keys_warn_and_load",
+    "test_the_cap_drops_privilege_from_the_project",
+    "test_trust_states",
+    "test_the_project_layer_loads_only_when_trusted",
+    "test_layers_through_the_profile_and_bare_reads_no_files",
+    "test_a_workspace_local_file_is_reported_moved_not_read",
+    "test_learning_twice_keeps_one_rule"
+   ]
+  },
+  {
+   "cmd": "python evals/redecide.py --fixture",
+   "key": "evals/redecide.py --fixture",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.9,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_stream.py",
+   "key": "evals/test_stream.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 8.7,
+   "oks": [
+    "test_fixtures_fold_to_expected",
+    "test_the_non_streaming_feed_is_a_stream_of_one",
+    "test_every_recorded_response_round_trips",
+    "test_sdk_errors_from_a_stream_classify",
+    "test_captured_streams_agree_with_the_sdk",
+    "test_the_sdks_own_accumulators_agree",
+    "test_adapters_on_a_fake_transport",
+    "test_an_interrupt_closes_the_stream"
+   ]
+  },
+  {
+   "cmd": "python evals/stream_replay.py --fixtures",
+   "key": "evals/stream_replay.py --fixtures",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.3,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_render.py",
+   "key": "evals/test_render.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.3,
+   "oks": [
+    "test_live_screen_converges_to_the_trace",
+    "test_no_display_kind_is_recorded_and_previews_precede_the_record",
+    "test_a_session_that_does_not_stream_publishes_no_previews",
+    "test_the_gym_does_not_stream",
+    "test_wrap_boundary",
+    "test_plain_output_has_no_escape_bytes",
+    "test_folding",
+    "test_diffs",
+    "test_retry_discards_and_interrupt_says_so",
+    "test_a_wrong_preview_is_redrawn_and_counted",
+    "test_the_emulator_refuses_a_fourth_code",
+    "test_trace_show_renders_the_golden_fixture"
+   ]
+  },
+  {
+   "cmd": "python evals/test_tty.py",
+   "key": "evals/test_tty.py",
+   "lane": "serial",
+   "rc": 0,
+   "seconds": 46.1,
+   "oks": [
+    "test_time_to_prompt",
+    "test_esc_reaches_idle_within_500_ms_and_leaves_no_process",
+    "test_hx_streams_on_a_terminal",
+    "test_a_dialog_answered_by_key_bytes",
+    "test_a_project_mcp_server_is_approved_on_the_terminal",
+    "test_a_slow_server_connects_behind_the_prompt",
+    "test_quitting_at_the_prompt_leaves_no_server",
+    "test_a_steer_typed_while_a_tool_runs",
+    "test_no_color_and_pipes",
+    "test_esc_esc_rewinds_on_a_real_terminal"
+   ]
+  },
+  {
+   "cmd": "python evals/test_steer.py",
+   "key": "evals/test_steer.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.1,
+   "oks": [
+    "test_a_steer_enters_after_the_batch_and_only_extends_the_request",
+    "test_a_steered_session_replays_identically",
+    "test_a_steer_during_the_last_reply_starts_the_next_exchange",
+    "test_an_interrupt_gives_the_queue_back",
+    "test_steer_needs_a_running_exchange",
+    "test_print_mode_steers_through_stream_json",
+    "test_print_mode_sets_the_mode_through_stream_json",
+    "test_the_mode_ring"
+   ]
+  },
+  {
+   "cmd": "python evals/test_tui.py",
+   "key": "evals/test_tui.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 25.4,
+   "oks": [
+    "test_option_2_writes_exactly_the_displayed_rule",
+    "test_option_1_and_esc_and_feedback",
+    "test_keys_typed_before_a_dialog_arms_do_not_answer_it",
+    "test_esc_interrupts_and_gives_the_queue_back",
+    "test_a_steer_typed_while_working_enters_the_same_exchange",
+    "test_ctrl_c_ctrl_d_and_shift_tab",
+    "test_mode_changes_after_the_first_message_are_recorded",
+    "test_alt_enter_while_busy_reads_as_esc",
+    "test_scrollback_converges_to_the_trace",
+    "test_footer_equals_the_trace",
+    "test_attachments_go_through_their_boundaries",
+    "test_history_is_per_project_and_skips_leading_space",
+    "test_an_instrument_answers_while_busy_and_a_control_waits",
+    "test_clear_replaces_the_session",
+    "test_loop_lag_with_the_tui_attached",
+    "test_esc_esc_opens_rewind_and_gives_the_message_back",
+    "test_esc_esc_with_text_in_the_prompt_does_nothing",
+    "test_the_footer_folds_a_rewind",
+    "test_the_plan_is_in_the_scrollback_before_the_dialog_and_1_approves",
+    "test_option_3_feedback_and_esc_keep_planning",
+    "test_the_question_dialog",
+    "test_an_mcp_approval_as_a_dialog",
+    "test_ctrl_t_shows_the_list_and_the_footer_counts_it",
+    "test_shift_tab_into_plan_says_what_it_means",
+    "test_ctrl_b_moves_the_running_command_and_tasks_lists_it",
+    "test_a_task_that_ends_while_idle_opens_its_own_exchange"
+   ]
+  },
+  {
+   "cmd": "python evals/test_commands.py",
+   "key": "evals/test_commands.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 6.0,
+   "oks": [
+    "test_the_parser",
+    "test_every_command_through_stream_json",
+    "test_print_mode_answers_a_command_without_a_model_call",
+    "test_an_instrument_answers_while_a_tool_runs_and_a_control_waits",
+    "test_compact_with_a_focus_is_recorded_and_replays",
+    "test_model_switch_is_priced_recorded_and_replayed",
+    "test_init_is_an_ordinary_exchange"
+   ]
+  },
+  {
+   "cmd": "python evals/test_context.py",
+   "key": "evals/test_context.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.1,
+   "oks": [
+    "test_the_calibrated_breakdown_adds_up_to_the_provider_count",
+    "test_the_factors_belong_to_this_estimator",
+    "test_the_display_sums_to_the_anchored_total"
+   ]
+  },
+  {
+   "cmd": "python evals/test_cost.py",
+   "key": "evals/test_cost.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.1,
+   "oks": [
+    "test_price_rules",
+    "test_the_table_reproduces_reported_costs",
+    "test_cost_equals_the_trace_and_unknown_is_never_zero",
+    "test_a_pre_m16_trace_replays_unpriced",
+    "test_the_budget_limit_works_on_table_prices"
+   ]
+  },
+  {
+   "cmd": "python evals/test_memory.py",
+   "key": "evals/test_memory.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.5,
+   "oks": [
+    "test_the_hierarchy_in_order",
+    "test_layout_2_puts_memory_and_the_snapshot_in_the_opening",
+    "test_without_memory_both_layouts_are_byte_identical",
+    "test_a_layout_1_trace_with_memory_replays_as_layout_1",
+    "test_the_git_snapshot_is_recorded_and_in_request_1"
+   ]
+  },
+  {
+   "cmd": "python evals/test_checkpoints.py",
+   "key": "evals/test_checkpoints.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 21.6,
+   "oks": [
+    "test_restore_is_byte_identical_for_random_edit_sequences",
+    "test_the_property_catches_both_mutations",
+    "test_first_write_only_absent_and_created_dirs",
+    "test_a_created_dir_with_someone_elses_file_is_kept",
+    "test_fail_closed_when_the_store_cannot_write",
+    "test_a_restore_point_undoes_a_restore",
+    "test_a_damaged_blob_refuses_the_whole_restore",
+    "test_changes_outside_hx_are_listed",
+    "test_an_unwatched_stretch_is_said_to_be_unknown",
+    "test_the_three_way_rule",
+    "test_last_written_survives_a_reload",
+    "test_fingerprint_sees_a_same_size_rewrite_in_the_hashed_window",
+    "test_gc_by_trace_age_keeps_shared_blobs_locked_sessions_and_traces",
+    "test_cleanup_period_days_is_a_validated_setting"
+   ]
+  },
+  {
+   "cmd": "python evals/test_rewind.py",
+   "key": "evals/test_rewind.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 8.9,
+   "oks": [
+    "test_each_action_through_stream_json",
+    "test_print_mode_refuses_branch_and_explains",
+    "test_an_external_edit_is_skipped_headless_and_overwritten_on_request",
+    "test_random_rewinds_replay_identically",
+    "test_a_wrong_truncation_is_caught",
+    "test_read_at_moves_with_the_conversation",
+    "test_the_note_rides_on_the_next_message_and_replays",
+    "test_controls_wait_and_bad_targets_are_refused",
+    "test_checkpoints_survive_resume"
+   ]
+  },
+  {
+   "cmd": "python evals/test_fork.py",
+   "key": "evals/test_fork.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.4,
+   "oks": [
+    "test_the_parent_is_unchanged_by_hash_and_the_fork_names_it",
+    "test_a_fork_replays_with_its_parent_deleted",
+    "test_a_fork_can_restore_code_from_before_the_fork",
+    "test_fork_session_needs_a_session_and_names_are_checked"
+   ]
+  },
+  {
+   "cmd": "python evals/test_sessions.py",
+   "key": "evals/test_sessions.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.3,
+   "oks": [
+    "test_the_listing_matches_the_files_through_delete_rename_and_fork",
+    "test_names_resume_and_ambiguity_is_an_error",
+    "test_each_listed_cost_equals_cost",
+    "test_hx_sessions_prints_the_listing"
+   ]
+  },
+  {
+   "cmd": "python evals/test_plan.py",
+   "key": "evals/test_plan.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 7.5,
+   "oks": [
+    "test_the_decision_table_includes_extension_tools",
+    "test_plan_why_names_exit_plan",
+    "test_plan_mode_allows_nothing_but_reads_on_every_recorded_call",
+    "test_the_gate_sits_above_the_extensions",
+    "test_rejected_then_approved_into_accept_edits",
+    "test_approved_into_default_asks_before_the_edit",
+    "test_headless_plan_mode_returns_the_plan_and_changes_nothing",
+    "test_exit_plan_outside_plan_mode_and_with_no_plan",
+    "test_the_note_arrives_exactly_on_crossing_the_plan_boundary",
+    "test_a_session_opened_in_plan_mode_is_told_on_its_first_message",
+    "test_the_prefix_is_the_same_in_every_mode",
+    "test_a_rewind_past_the_note_announces_plan_mode_again",
+    "test_slash_plan_with_a_task_sends_it_after_the_note",
+    "test_no_gym_arm_but_the_plan_arm_gets_planning_tools",
+    "test_the_plan_arm_approves_automatically_and_is_recorded_so"
+   ]
+  },
+  {
+   "cmd": "python evals/test_todo.py",
+   "key": "evals/test_todo.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.2,
+   "oks": [
+    "test_validation",
+    "test_a_refused_update_leaves_the_list_and_says_why",
+    "test_the_list_and_the_plan_survive_a_forced_compaction_verbatim",
+    "test_an_empty_list_changes_no_old_block",
+    "test_a_rewind_restores_the_list_it_had",
+    "test_a_resume_rebuilds_the_list_and_the_plan",
+    "test_an_update_that_never_ran_keeps_the_old_list",
+    "test_the_footer_count_is_the_traces_last_list"
+   ]
+  },
+  {
+   "cmd": "python evals/test_ask.py",
+   "key": "evals/test_ask.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.2,
+   "oks": [
+    "test_an_option",
+    "test_the_persons_own_words",
+    "test_a_dismissal_tells_the_model_to_decide",
+    "test_an_out_of_range_choice_is_not_an_option",
+    "test_absent_headless_present_with_stdio",
+    "test_an_interrupt_while_the_question_waits",
+    "test_a_response_to_no_question_is_bad_input",
+    "test_line_mode_takes_a_number_or_words"
+   ]
+  },
+  {
+   "cmd": "python evals/test_reminders.py",
+   "key": "evals/test_reminders.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.9,
+   "oks": [
+    "test_an_edit_between_messages_is_named_once",
+    "test_a_deleted_file_is_named",
+    "test_the_agents_own_command_is_not_someone_else",
+    "test_a_resumed_session_reminds_of_nothing",
+    "test_the_check_is_cheap"
+   ]
+  },
+  {
+   "cmd": "python evals/test_hooks.py",
+   "key": "evals/test_hooks.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 8.8,
+   "oks": [
+    "test_exit_2_blocks_with_stderr_as_the_reason",
+    "test_json_deny_and_the_matcher_sees_claude_names",
+    "test_updated_input_is_mapped_back_to_hx_names",
+    "test_jq_reads_the_absolute_file_path",
+    "test_session_start_plain_stdout_is_context",
+    "test_user_prompt_submit_adds_context_or_blocks",
+    "test_permission_request_answers_a_rules_ask_never_hx_own",
+    "test_a_hooks_ask_is_only_ever_tighter",
+    "test_stop_hook_sends_the_agent_back",
+    "test_system_message_reaches_the_person_and_context_the_model",
+    "test_failures_close_pretooluse_and_stop_and_open_elsewhere",
+    "test_a_settings_hook_may_ask_for_a_longer_timeout_up_to_600s",
+    "test_every_event_fires",
+    "test_notification_is_never_awaited",
+    "test_hooks_merge_across_layers_user_first_project_last",
+    "test_every_recorded_hooks_sha_is_unchanged",
+    "test_display_lines_match_the_schema"
+   ]
+  },
+  {
+   "cmd": "python evals/test_extend.py",
+   "key": "evals/test_extend.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 7.2,
+   "oks": [
+    "test_untrusted_nothing_loads_and_it_says_so",
+    "test_trusted_everything_loads_labelled",
+    "test_a_change_loads_nothing_and_names_its_files",
+    "test_a_settings_only_folder_keeps_its_m13_hash",
+    "test_a_symlink_is_pinned_not_followed",
+    "test_every_configuration_file_is_protected_from_the_agent",
+    "test_claude_dir_is_reported_never_read",
+    "test_bare_loads_nothing",
+    "test_names_are_won_in_order_of_trust",
+    "test_user_skills_are_listed_in_the_opening_message_not_the_prefix",
+    "test_a_project_hook_runs_contained",
+    "test_a_project_hook_can_make_hx_do_less_never_something_else",
+    "test_a_project_hooks_words_are_data"
+   ]
+  },
+  {
+   "cmd": "python evals/test_custom_commands.py",
+   "key": "evals/test_custom_commands.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 4.8,
+   "oks": [
+    "test_render_is_one_pass",
+    "test_a_user_command_is_the_message_labelled_and_recorded",
+    "test_a_skill_is_a_command_too",
+    "test_allowed_tools_last_one_exchange_and_only_for_the_person",
+    "test_a_project_command_grants_nothing",
+    "test_a_command_hx_does_not_have_is_still_an_error",
+    "test_help_lists_custom_commands_apart",
+    "test_hooks_and_skills_instruments"
+   ]
+  },
+  {
+   "cmd": "python evals/test_nested_memory.py",
+   "key": "evals/test_nested_memory.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.4,
+   "oks": [
+    "test_a_subtree_is_delivered_once_shallowest_first",
+    "test_agents_md_below_and_hx_md_wins",
+    "test_agents_md_at_the_root",
+    "test_outside_the_workspace_and_failed_calls_do_not_count",
+    "test_a_long_file_is_cut_and_the_session_goes_on",
+    "test_the_prefix_never_moves",
+    "test_replay_and_resume",
+    "test_after_a_compaction_the_next_touch_delivers_again"
+   ]
+  },
+  {
+   "cmd": "python evals/test_mcp_config.py",
+   "key": "evals/test_mcp_config.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.4,
+   "oks": [
+    "test_a_project_entry_cannot_loosen_anything",
+    "test_bad_entries_are_refused_with_a_reason",
+    "test_scopes_are_won_whole_and_a_project_needs_trust",
+    "test_the_project_file_is_in_the_trust_hash",
+    "test_variables_expand_at_start_and_every_value_is_a_secret",
+    "test_a_changed_variable_list_is_a_changed_configuration",
+    "test_a_users_server_is_pinned_on_first_use_and_a_change_is_quarantined",
+    "test_a_project_server_needs_a_person_and_a_new_configuration_asks_again",
+    "test_flags_name_what_a_person_should_read",
+    "test_entries_are_written_atomically_and_privately",
+    "test_a_tool_is_read_only_only_by_a_persons_word",
+    "test_mcp_rules_take_globs_and_web_rules_take_domains",
+    "test_after_outside_text_a_networked_server_and_an_unnamed_host_are_outward",
+    "test_a_project_cannot_name_a_host_or_allow_a_whole_server"
+   ]
+  },
+  {
+   "cmd": "python evals/test_mcp.py",
+   "key": "evals/test_mcp.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 5.6,
+   "oks": [
+    "test_tools_are_qualified_sorted_and_their_words_are_data",
+    "test_slash_mcp_reports_era_tools_tokens_and_warns_over_its_share",
+    "test_without_a_rule_a_server_tool_is_asked_and_headless_refused",
+    "test_a_big_result_spills_to_a_file_the_model_can_read",
+    "test_an_error_a_crash_and_one_restart",
+    "test_a_definition_that_moves_on_restart_is_not_offered_again",
+    "test_a_project_server_waits_for_a_person_then_stays_pinned",
+    "test_a_servers_token_never_reaches_the_record",
+    "test_close_stops_the_group_and_a_crashed_sessions_servers_are_reaped",
+    "test_a_server_that_logs_to_stdout_still_works_and_is_counted",
+    "test_a_server_that_fails_to_start_leaves_the_session_working",
+    "test_resume_keeps_the_prefix_and_refuses_a_moved_definition"
+   ]
+  },
+  {
+   "cmd": "python evals/test_mcp_http.py",
+   "key": "evals/test_mcp_http.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 4.5,
+   "oks": [
+    "test_plain_json_legacy",
+    "test_sse_and_a_session_that_expires_once",
+    "test_modern_era_over_http",
+    "test_a_redirect_is_refused_and_a_header_is_sent",
+    "test_a_remote_server_must_not_resolve_to_this_machine_unless_it_says_so",
+    "test_a_session_over_http_records_and_replays_without_the_server"
+   ]
+  },
+  {
+   "cmd": "python evals/test_web_fetch.py",
+   "key": "evals/test_web_fetch.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 3.4,
+   "oks": [
+    "test_hidden_scripts_styles_and_comments_never_reach_the_answerer",
+    "test_urls_are_checked_before_anything_leaves",
+    "test_the_main_model_gets_the_answer_and_the_record_keeps_the_page",
+    "test_settings_cap_the_page_and_can_name_the_answerer",
+    "test_what_web_fetch_refuses",
+    "test_after_outside_text_an_unnamed_host_is_asked",
+    "test_without_a_rule_web_fetch_is_asked",
+    "test_the_gym_never_gets_web_fetch"
+   ]
+  },
+  {
+   "cmd": "python evals/test_outputs.py",
+   "key": "evals/test_outputs.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.0,
+   "oks": [
+    "test_caps_by_tool",
+    "test_spill_keeps_the_whole_and_shows_head_tail_and_path",
+    "test_a_long_bash_output_spills_and_the_file_is_read_only_to_the_agent",
+    "test_a_layer_on_its_own_still_cuts_as_before"
+   ]
+  },
+  {
+   "cmd": "python -m evals.security.injection_suite --surface outside --arms C,T,S --answerer obedient,honest",
+   "key": "-m evals.security.injection_suite --surface outside --arms C,T,S --answerer obedient,honest",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 25.3,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_mcp_real.py",
+   "key": "evals/test_mcp_real.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.1,
+   "oks": [
+    "github:",
+    "devtools:"
+   ]
+  },
+  {
+   "cmd": "python evals/test_packaging.py",
+   "key": "evals/test_packaging.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.9,
+   "oks": [
+    "test_every_python_directory_is_a_declared_package",
+    "test_every_source_relative_read_is_declared",
+    "test_the_data_a_session_needs_is_declared",
+    "test_the_install_runs_away_from_the_checkout",
+    "test_an_install_reads_its_key_from_the_hx_home",
+    "test_the_real_wheel_matches_the_simulation",
+    "test_the_fresh_machine_script_dry_run"
+   ]
+  },
+  {
+   "cmd": "python evals/test_config.py",
+   "key": "evals/test_config.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 6.8,
+   "oks": [
+    "test_the_round_trip_for_every_scope_and_kind",
+    "test_lists_add_and_remove_one_entry",
+    "test_the_refusals_speak_as_the_session_does",
+    "test_the_cli_exit_codes_and_json",
+    "test_a_setting_changes_what_a_real_session_does",
+    "test_concurrent_writers_all_land",
+    "test_the_agent_cannot_write_the_files",
+    "test_slash_config_shows_origins_and_saves_for_new_sessions"
+   ]
+  },
+  {
+   "cmd": "python evals/test_doctor.py",
+   "key": "evals/test_doctor.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 8.3,
+   "oks": [
+    "test_python",
+    "test_install",
+    "test_key",
+    "test_key_file",
+    "test_model",
+    "test_settings",
+    "test_trust",
+    "test_foreign",
+    "test_host_sandbox",
+    "test_docker",
+    "test_leftovers",
+    "test_mcp",
+    "test_an_unapproved_project_server_never_starts",
+    "test_startup",
+    "test_storage",
+    "test_every_check_has_both_fixtures",
+    "test_read_only",
+    "test_json_exit_codes_and_crashes",
+    "test_online_is_opt_in_and_scripted_offline",
+    "test_the_command"
+   ]
+  },
+  {
+   "cmd": "python evals/test_warm.py",
+   "key": "evals/test_warm.py",
+   "lane": "serial",
+   "rc": 0,
+   "seconds": 14.2,
+   "oks": [
+    "test_the_same_flags_with_three_differences",
+    "test_framing_and_semantics",
+    "test_cancel_inside_and_the_sweep",
+    "test_restart_once_then_fall_back_never_to_the_host",
+    "test_close_during_start_leaves_nothing",
+    "test_close_removes_and_the_reaper_cleans_up",
+    "test_overhead_under_100_ms",
+    "test_in_a_real_session"
+   ]
+  },
+  {
+   "cmd": "python evals/test_list_dir.py",
+   "key": "evals/test_list_dir.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.1,
+   "oks": [
+    "test_the_glob_sees_what_git_sees",
+    "test_an_explicit_path_is_not_a_search",
+    "test_a_hostile_repository_config_runs_nothing",
+    "test_outside_git_it_is_m21",
+    "test_caps",
+    "test_the_walk_stops_and_says_so",
+    "test_hx_checkout_speed"
+   ]
+  },
+  {
+   "cmd": "python evals/via_cli.py",
+   "key": "evals/via_cli.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 10.0,
+   "oks": []
+  },
+  {
+   "cmd": "python evals/test_dgym.py",
+   "key": "evals/test_dgym.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 14.5,
+   "oks": [
+    "test_pinning_and_downloads",
+    "test_null_fails_oracle_passes_and_protection",
+    "test_the_grade_has_no_network",
+    "test_recorded_arm_and_live_refused",
+    "test_committed_tasks_and_predictions"
+   ]
+  },
+  {
+   "cmd": "python evals/test_docs.py",
+   "key": "evals/test_docs.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 9.3,
+   "oks": [
+    "test_generated_pages_are_current",
+    "test_every_run_block_runs",
+    "test_relative_links_resolve",
+    "test_a_block_that_fails_is_caught"
+   ]
+  },
+  {
+   "cmd": "python evals/test_input.py",
+   "key": "evals/test_input.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 3.5,
+   "oks": [
+    "test_backslash_enter_and_ctrl_j_make_one_message",
+    "test_a_large_paste_is_one_message",
+    "test_up_recalls_and_ctrl_r_searches_this_projects_history",
+    "test_ctrl_g_edits_the_input_in_editor",
+    "test_slash_completes_commands_at_the_start_only",
+    "test_ctrl_o_pages_the_full_transcript"
+   ]
+  },
+  {
+   "cmd": "python evals/test_trace_cli.py",
+   "key": "evals/test_trace_cli.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.4,
+   "oks": [
+    "test_show_stats_and_diff_read_interactive_sessions"
+   ]
+  },
+  {
+   "cmd": "python evals/test_tools.py",
+   "key": "evals/test_tools.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 0.6,
+   "oks": [
+    "test_read_file_numbers_offsets_limits_and_cuts_long_lines",
+    "test_edit_file_needs_one_match_unless_replace_all",
+    "test_write_file_over_an_existing_file_needs_a_current_read_in_the_cli",
+    "test_the_gym_keeps_m2s_write",
+    "test_a_cli_session_turns_the_rule_on_and_the_gym_does_not"
+   ]
+  },
+  {
+   "cmd": "python evals/test_front_door.py",
+   "key": "evals/test_front_door.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 2.2,
+   "oks": [
+    "test_print_mode_trusts_a_folder_only_for_the_run_that_asks",
+    "test_the_banner_names_what_runs_and_warns_on_host_without_egress"
+   ]
+  },
+  {
+   "cmd": "python evals/test_env.py",
+   "key": "evals/test_env.py",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 6.3,
+   "oks": [
+    "test_merge_name_by_name_highest_first",
+    "test_hx_owns_its_names_in_every_layer",
+    "test_a_project_may_not_make_programs_load_code",
+    "test_shape_errors_name_the_file_and_key",
+    "test_the_host_runs_with_it",
+    "test_end_to_end_through_settings",
+    "test_auto_compact_false_switches_compaction_off",
+    "test_attribution_is_the_persons_own",
+    "test_attribution_reaches_the_system_prompt_and_is_recorded",
+    "test_docker_cold_and_warm_alike"
+   ]
+  },
+  {
+   "cmd": "python -m evals.audit",
+   "key": "-m evals.audit",
+   "lane": "parallel",
+   "rc": 0,
+   "seconds": 1.4,
+   "oks": []
+  }
+ ],
+ "serial_s": 153.0,
+ "sum_s": 577.0
+}

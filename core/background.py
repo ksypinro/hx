@@ -14,6 +14,8 @@ from its recorded result, and each notice from task_notice, where it entered
 it.
 
 In code the registry is `session.bg`: `session.tasks` is M18's task list.
+
+Book: 1.6 (the execution environment: commands that outlive a call).
 """
 from __future__ import annotations
 

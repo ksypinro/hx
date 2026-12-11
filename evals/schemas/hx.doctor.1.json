@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "hx.doctor/1",
+ "title": "hx doctor --json",
+ "description": "M22 (CLI-5): one row per finding. A check may give several rows (one per settings layer, one per MCP server). Check names are stable; details and fixes are prose for people. Additive within /1.",
+ "type": "object",
+ "required": ["schema", "checks"],
+ "properties": {
+  "schema": {"enum": ["hx.doctor/1"]},
+  "checks": {"type": "array", "items": {
+   "type": "object",
+   "required": ["name", "status", "detail", "fix", "data"],
+   "properties": {
+    "name": {"type": "string"},
+    "status": {"enum": ["ok", "warn", "fail"]},
+    "detail": {"type": "string"},
+    "fix": {"type": "string"},
+    "data": {"type": "object"}
+   }
+  }}
+ }
+}

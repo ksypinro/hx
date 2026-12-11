@@ -1,18 +1,23 @@
-# M12: hx as a command on PATH (spec CLI-6).
+# hx as a package (spec CLI-6). M12 installed it editable, because hx found its
+# own files relative to its source; M22 makes a plain install work:
 #
-#     pipx install --editable .      # hx on PATH, running THIS checkout
+#     python evals/release.py               # dist/hx_agent-<version>-py3-none-any.whl, with build info
+#     pipx install dist/hx_agent-*.whl      # hx on PATH, for anyone
+#     pipx install --editable .             # still fine for working on hx itself
 #
-# Editable on purpose: hx finds its own files relative to its source --
-# evolve/components/, skills/, .env, and the git checkout harness_sha() reads.
-# A plain install copies only the Python packages and loses all of them.
-# Package data and a baked-in version are M22's packaging work.
+# The package list is explicit, and evals/test_packaging.py checks it equals
+# every directory with an __init__.py (core.mcp was missing at M21, so every
+# installed hx died on import). Explicit rather than packages.find because the
+# operator skills live at the top of the checkout and install as hx_skills via
+# package-dir, which find cannot add. Data read at run time is declared below;
+# the same test fails on any source-relative read that is not.
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=64"]            # ** globs in package-data
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "hx-agent"
-version = "1.4.0"
+version = "1.5.0"                        # the ONLY place the version is written
 description = "hx: a coding-agent harness, built one milestone at a time"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
@@ -26,9 +31,14 @@ hx = "hx:entry"
 
 [tool.setuptools]
 py-modules = ["hx", "main"]
-packages = ["core", "core.tools", "core.render", "core.tui", "ext", "workflows", "evolve", "evals",
-            "evals.security", "evals.schemas"]
+packages = ["core", "core.mcp", "core.render", "core.tools", "core.tui", "ext", "workflows",
+            "evolve", "evals", "evals.schemas", "evals.security", "hx_skills"]
+package-dir = {"hx_skills" = "skills"}     # operator skills, as data (ext/skills.py)
 
 [tool.setuptools.package-data]
-# M16: the model table is data the code reads at run time.
-core = ["models.json", "schemas/*.json"]
+# M16: the model table is data the code reads at run time. M22: so are the
+# components, the operator skills, the stream schemas and the build info.
+core = ["models.json", "schemas/*.json", "_build.json"]
+evolve = ["components/**/*"]
+"evals.schemas" = ["*.json"]
+hx_skills = ["**/*"]

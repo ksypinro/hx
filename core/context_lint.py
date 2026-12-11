@@ -1,4 +1,4 @@
-"""Fail the build if a volatile value can reach the cached prefix (Lab 1.2).
+"""M4 -- fail the build if a volatile value can reach the cached prefix (Lab 1.2).
 
 Two nets. The strong one assembles the context twice with deliberately
 different environments and tasks and asserts that no stable layer moved --

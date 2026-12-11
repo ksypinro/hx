@@ -4,6 +4,8 @@
 outside the workspace, so it is never committed with a repository. A message
 that starts with a space is not saved, as with a shell's ignorespace -- the
 trace still records it, because the trace records what the model saw.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

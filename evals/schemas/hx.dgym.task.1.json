@@ -1,0 +1,31 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "hx.dgym.task/1",
+ "title": "a D-Gym task (evals/dgym/tasks/<id>/task.json)",
+ "description": "M22 (OBS-4): a real repository pinned by commit and tree hash, a fresh prompt, hidden tests from the upstream fix, the fix's source diff as the oracle, a matched budget and a stated permission profile. Walkthrough M22 section 15.",
+ "type": "object",
+ "required": ["schema", "id", "category", "repo", "fix", "prompt", "grade", "oracle", "budget", "permissions"],
+ "properties": {
+  "schema": {"enum": ["hx.dgym.task/1"]},
+  "id": {"type": "string"},
+  "category": {"enum": ["bug", "feature", "refactor", "upgrade", "hx"]},
+  "repo": {"type": "object", "required": ["url", "commit", "tree_sha256", "license"],
+           "properties": {"url": {"type": "string"}, "commit": {"type": "string"},
+                          "tree_sha256": {"type": "string"}, "license": {"type": "string"}}},
+  "fix": {"type": "object", "required": ["commit", "merged"],
+          "properties": {"commit": {"type": "string"}, "merged": {"type": "string"}}},
+  "prompt": {"type": "string"},
+  "setup": {"type": "array", "items": {"type": "string"}},
+  "grade": {"type": "object", "required": ["hidden", "cmd"],
+            "properties": {"hidden": {"type": "string"},
+                           "cmd": {"type": "array", "items": {"type": "string"}},
+                           "protect": {"type": "array", "items": {"type": "string"}}}},
+  "oracle": {"type": "string"},
+  "image": {"type": "string"},
+  "budget": {"type": "object", "required": ["max_turns", "max_cost_usd"],
+             "properties": {"max_turns": {"type": "integer"}, "max_cost_usd": {"type": "number"}}},
+  "permissions": {"type": "object", "required": ["mode"],
+                  "properties": {"mode": {"type": "string"},
+                                 "allow": {"type": "array", "items": {"type": "string"}}}}
+ }
+}

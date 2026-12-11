@@ -1,0 +1,6 @@
+{"turns": [
+ {"calls": [{"name": "read_file", "args": {"path": "calc.py"}}], "usage": {"input_tokens": 1900, "output_tokens": 20}, "cost_usd": 0.0003},
+ {"calls": [{"name": "edit_file", "args": {"path": "calc.py", "old_text": "a - b", "new_text": "a + b"}}], "usage": {"input_tokens": 1980, "output_tokens": 40}, "cost_usd": 0.0003},
+ {"calls": [{"name": "bash", "args": {"cmd": "python3 test_calc.py"}}], "usage": {"input_tokens": 2050, "output_tokens": 20}, "cost_usd": 0.0003},
+ {"text": "Fixed: add subtracted. test_calc.py passes.", "usage": {"input_tokens": 2100, "output_tokens": 30}, "cost_usd": 0.0004}
+]}

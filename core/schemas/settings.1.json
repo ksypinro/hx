@@ -11,27 +11,28 @@
    "type": "object",
    "additionalProperties": false,
    "properties": {
-    "allow": {"type": "array", "items": {"type": "string"}},
-    "ask": {"type": "array", "items": {"type": "string"}},
-    "deny": {"type": "array", "items": {"type": "string"}},
+    "allow": {"type": "array", "items": {"type": "string"}, "description": "rules that run without asking, e.g. bash(pytest *) or edit_file"},
+    "ask": {"type": "array", "items": {"type": "string"}, "description": "rules that always ask, even where a mode would allow"},
+    "deny": {"type": "array", "items": {"type": "string"}, "description": "rules that are refused; a deny beats every allow"},
     "defaultMode": {"type": "string",
-                    "enum": ["default", "acceptEdits", "plan", "dontAsk", "bypass", "bypassPermissions"]},
-    "additionalDirectories": {"type": "array", "items": {"type": "string"}},
-    "disableBypassMode": {"type": "boolean"}
+                    "enum": ["default", "acceptEdits", "plan", "dontAsk", "bypass", "bypassPermissions"],
+                    "description": "the mode a session starts in; a project may set only default, plan or dontAsk"},
+    "additionalDirectories": {"type": "array", "items": {"type": "string"}, "description": "directories outside the workspace the tools may also read and write (--add-dir)"},
+    "disableBypassMode": {"type": "boolean", "description": "true: bypass mode cannot be entered (a project may only make hx do less)"}
    }
   },
   "sandbox": {
    "type": "object",
    "additionalProperties": false,
    "properties": {
-    "backend": {"type": "string", "enum": ["host", "docker"]},
-    "egressAllow": {"type": "array", "items": {"type": "string"}}
+    "backend": {"type": "string", "enum": ["host", "docker"], "description": "where bash runs: host (the OS sandbox) or docker (one container per session)"},
+    "egressAllow": {"type": "array", "items": {"type": "string"}, "description": "hosts programs in the sandbox may reach through hx's proxy (a project's additions are dropped)"}
    }
   },
-  "model": {"type": "string"},
-  "provider": {"type": "string", "enum": ["openrouter", "openai", "anthropic", "script"]},
-  "maxToolRounds": {"type": "integer"},
-  "contextBudget": {"type": "integer"},
+  "model": {"type": "string", "description": "the model for new sessions, as the provider names it (e.g. deepseek/deepseek-v4-flash)"},
+  "provider": {"type": "string", "enum": ["openrouter", "openai", "anthropic", "script"], "description": "where model calls go: openrouter, openai, anthropic, or script (a recorded script, for tests and demos)"},
+  "maxToolRounds": {"type": "integer", "description": "model calls per exchange before it stops with max_turns (default 200)"},
+  "contextBudget": {"type": "integer", "description": "tokens the context assembler may send per request (default: the model's window minus its output reserve)"},
   "cleanupPeriodDays": {"type": "integer", "description": "M17: days a session's checkpoints are kept after its last activity (default 30); traces are never collected"},
   "hooks": {
    "type": "object",
@@ -50,24 +51,32 @@
     }
    }
   },
+  "env": {"type": "object", "additionalProperties": {"type": "string"},
+          "description": "M22 (CFG-3): variables every bash command gets, on the host and in docker alike. hx's own (PATH, HOME, TMPDIR, the proxy variables) are refused; a project's code-loading names (LD_*, DYLD_*, GIT_*, BASH_ENV, PYTHONPATH, NODE_OPTIONS, ...) are dropped and recorded"},
+  "autoCompact": {"type": "boolean", "description": "M22 (CFG-3): false: never compact; a session that reaches its context budget stops (default true)"},
+  "attribution": {"type": "object", "additionalProperties": false,
+                  "description": "M22 (CFG-3): lines the agent ends what it writes with; \"\" for none. A person's own files only: a project's is dropped and recorded",
+                  "properties": {"commit": {"type": "string", "description": "the lines a git commit message the agent writes ends with (e.g. a Co-Authored-By trailer)"},
+                                 "pr": {"type": "string", "description": "the lines a pull request description the agent writes ends with"}}},
   "agentsMd": {"type": "boolean", "description": "M19 (CTX-3): read AGENTS.md where a directory has no HX.md (default true)"},
   "webFetch": {
    "type": "object",
    "description": "M21 (TOOL-6): the model that answers web_fetch's question (default: the session's) and the page's characters it reads (default 100,000)",
    "additionalProperties": false,
-   "properties": {"model": {"type": "string"}, "maxChars": {"type": "integer"}}
+   "properties": {"model": {"type": "string", "description": "the model that answers questions about a fetched page (default: the session's)"},
+                  "maxChars": {"type": "integer", "description": "characters of a page kept before the answering model reads it"}}
   },
   "mcp": {
    "type": "object",
    "description": "M21 (MCP-5's report): /mcp warns when a server's definitions pass this share of the context budget (default 0.10)",
    "additionalProperties": false,
-   "properties": {"warnShare": {"type": "number"}}
+   "properties": {"warnShare": {"type": "number", "description": "/mcp warns when MCP tool definitions take more than this share of the context budget"}}
   },
   "limits": {
    "type": "object",
    "description": "M21 (TOOL-8): characters of an MCP result the model reads before the rest goes to a file (default 16,000)",
    "additionalProperties": false,
-   "properties": {"mcpOutputChars": {"type": "integer"}}
+   "properties": {"mcpOutputChars": {"type": "integer", "description": "an MCP result over this many characters goes to a file the model can read"}}
   }
  }
 }

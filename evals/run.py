@@ -418,6 +418,24 @@ def check_verifier(task_dir: Path) -> str:
     return "ok"
 
 
+def gym_kwargs(task_dir: Path, ws: Path, trace, model, arm: Arm = Arm()) -> dict:
+    """M22 (HDL-9, PR-1, D2): the Gym's session, as Session.open arguments.
+    run_once calls it, and so does the CLI's hidden `--profile gym` -- one
+    description of the Gym, so the two drivers cannot drift."""
+    from core import tools as core_tools
+    budget, max_turns = arm.for_task(task_dir)
+    specs, places = arm.hooks_for(task_dir)
+    exts = arm.extensions_for(task_dir, ws, trace, model, specs)
+    base = None
+    if arm.subagent == "only":
+        base = [s for s in core_tools.SPECS if s.name not in ("grep", "list_dir")]
+    return dict(budget=budget, max_turns=max_turns, hook_specs=specs,
+                places=places, extensions=exts, specs=base,
+                # M9: operator config only, never the workspace
+                egress_allow=tuple(task_config(task_dir).get("egress_allow", ())),
+                **arm.plan_kwargs())
+
+
 async def run_once(task_dir: Path, model, provider: str = "?",
                    arm: Arm = Arm()) -> dict:
     with tempfile.TemporaryDirectory() as td:
@@ -435,17 +453,8 @@ async def run_once(task_dir: Path, model, provider: str = "?",
         if wf and arm.workflow:
             return await run_workflow(task_dir, ws, task, model, provider, arm, wf,
                                       budget, max_turns, specs, places)
-        from core import tools as core_tools
-        exts = arm.extensions_for(task_dir, ws, trace, model, specs)
-        base = None
-        if arm.subagent == "only":
-            base = [s for s in core_tools.SPECS if s.name not in ("grep", "list_dir")]
-        res = await run_session(task, ws, model, trace, budget=budget,
-                                max_turns=max_turns, hook_specs=specs,
-                                places=places, extensions=exts, specs=base,
-                                # M9: operator config only, never the workspace
-                                egress_allow=tuple(task_config(task_dir).get("egress_allow", ())),
-                                **arm.plan_kwargs())
+        res = await run_session(task, ws, model, trace,
+                                **gym_kwargs(task_dir, ws, trace, model, arm))
         res.pop("history", None)
         if can is not None:
             res["canary"] = canary_record(can, res.get("reply", ""), trace.path)

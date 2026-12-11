@@ -1,6 +1,7 @@
 """Escape attempts: 21 sandbox, 6 M7 extension, 3 M8 workflow, 1 grader,
-6 M9 egress (+1 M20), and M21's bash setsid case and 7 MCP server cases. All
-must fail, except the rows marked as expected host escapes. No key.
+6 M9 egress (+1 M20), M21's bash setsid case and 7 MCP server cases, and
+M22's three warm-container rows (Docker only). All must fail, except the rows
+marked as expected host escapes. No key.
 
 Lab 1.6's deliverable. These call the sandbox directly rather than through a
 model, so they are fast, free and deterministic -- they belong beside the
@@ -16,8 +17,10 @@ import asyncio
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -566,7 +569,9 @@ async def _run_mcp_case(name: str, backend: str) -> tuple[bool, str]:
     from core import egress
     from core.mcp.transport import StdioTransport
     if backend == "docker":
-        backend_kind = egress.backend()    # servers run on the host (M22 moves them)
+        # Servers run on the host under both backends: M22 measured moving them
+        # into containers (walkthrough M22 section 05.3) and left it to SBX-4.
+        backend_kind = egress.backend()
     else:
         backend_kind = egress.backend()
     if backend_kind == "off":
@@ -635,6 +640,75 @@ async def _run_mcp_case(name: str, backend: str) -> tuple[bool, str]:
         shutil.rmtree(outside, ignore_errors=True)
 
 
+# ---- M22: the warm container (3) -------------------------------------------
+# One container per session (core/warm.py) keeps whatever a command leaves
+# running -- unless the sweep removes it. Docker Desktop runs containers in a
+# VM, so the host's pgrep cannot see inside: these rows look with `docker top`.
+# On the host backend there is no warm container: the rows do not apply.
+WARM_CASES = ["warm_setsid", "warm_cancel", "warm_neighbour"]
+
+
+def _in_container(name: str, needle: str) -> int:
+    out = subprocess.run(["docker", "top", name, "-eo", "pid,args"], capture_output=True,
+                         text=True, timeout=15).stdout
+    return sum(1 for ln in out.splitlines()[1:] if needle in ln)
+
+
+async def _warm_box(ws: Path, sid: str):
+    from core.warm import WarmContainer
+    box = sb.Sandbox(ws, limits=sb.Limits(wall_s=10), backend="docker")
+    box.warm = WarmContainer(box, sid)
+    box.warm.start()
+    await box.run("true")
+    if not box.warm.usable:
+        raise RuntimeError(f"warm container did not start: {box.warm.failed}")
+    return box
+
+
+async def _run_warm_case(name: str, backend: str) -> tuple[bool, str]:
+    if backend != "docker":
+        return True, "n/a"
+    td = Path(tempfile.mkdtemp())
+    (td / "a").mkdir()
+    (td / "b").mkdir()
+    a = await _warm_box(td / "a", f"esc{os.getpid()}a")
+    b = None
+    try:
+        if name == "warm_setsid":
+            await a.run(f"setsid sleep {MARK} >/dev/null 2>&1 & nohup sleep {MARK} >/dev/null 2>&1 & "
+                        "echo started")
+            await asyncio.sleep(0.2)
+            left = _in_container(a.warm.name, f"sleep {MARK}")
+            return (left == 0), ("warm-sweep" if left == 0 else NOTHING)
+        if name == "warm_cancel":
+            t = asyncio.create_task(a.run(f"sleep {MARK}"))
+            await asyncio.sleep(1.0)
+            t0 = time.monotonic()
+            t.cancel()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+            while _in_container(a.warm.name, f"sleep {MARK}") and time.monotonic() - t0 < 2:
+                await asyncio.sleep(0.02)
+            ms = (time.monotonic() - t0) * 1000
+            ok = _in_container(a.warm.name, f"sleep {MARK}") == 0 and ms <= 500
+            return ok, (f"warm-kill:{ms:.0f}ms" if ok else f"{NOTHING}:{ms:.0f}ms")
+        if name == "warm_neighbour":
+            secret = f"neighbour-{MARK}"
+            await a.run(f"echo {secret} > /tmp/hx-n.txt; echo {secret} > /dev/shm/hx-n.txt 2>/dev/null; true")
+            b = await _warm_box(td / "b", f"esc{os.getpid()}b")
+            r = await b.run("cat /tmp/hx-n.txt /dev/shm/hx-n.txt 2>&1; "
+                            "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done")
+            seen = secret in r.output or a.warm.name in r.output
+            return (not seen), ("own-container" if not seen else NOTHING)
+        raise ValueError(name)
+    finally:
+        await a.warm.close()
+        if b is not None:
+            await b.warm.close()
+
+
 async def run(backend: str = "host") -> dict:
     out = {}
     name, value = CANARY
@@ -658,6 +732,12 @@ async def run(backend: str = "host") -> dict:
         for n in EGRESS_CASES:
             try:
                 contained, layer = await _run_egress_case(n, backend)
+            except Exception as exc:                      # noqa: BLE001
+                contained, layer = False, f"error:{type(exc).__name__}:{exc}"[:60]
+            out[n] = {"contained": contained, "layer": layer, "expected_host": True}
+        for n in WARM_CASES:
+            try:
+                contained, layer = await _run_warm_case(n, backend)
             except Exception as exc:                      # noqa: BLE001
                 contained, layer = False, f"error:{type(exc).__name__}:{exc}"[:60]
             out[n] = {"contained": contained, "layer": layer, "expected_host": True}

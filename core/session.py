@@ -19,6 +19,8 @@ Six invariants hold this module up (walkthrough section 06):
   I4 one writer   one process appends to a session's trace at a time
   I5 recorded     replay and resume use what session_start recorded
   I6 interrupts   are recorded where they landed, and replay lands them there
+
+Book: 1.1 (the agentic loop, held across many messages).
 """
 from __future__ import annotations
 
@@ -26,12 +28,13 @@ import asyncio
 import copy
 import datetime
 import inspect
+import os
 import re
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from . import boundary, config, egress, memory, policy, sandbox, taint, tools
+from . import boundary, config, egress, memory, policy, sandbox, settings, taint, tools
 from . import components
 from . import loop as _loop
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
@@ -529,7 +532,7 @@ class Session:
                    spend: "Spend | None" = None, agent_def: dict | None = None,
                    shared_stops=None,
                    taint_state=None, mcp_servers: dict | None = None,
-                   approve_mcp=None) -> "Session":
+                   approve_mcp=None, defer_mcp: bool = False) -> "Session":
         s = cls()
         # M20 (A1): the ledger. A child is handed its parent's; a top-level
         # session opens its own. `shared_stops`: replay's -- the turns where a
@@ -605,31 +608,41 @@ class Session:
         # M21 (MCP-1..3): the person's servers, started contained and together;
         # what the model will see of them is decided here, once, and recorded
         # (X4). Live only: replay rebuilds the specs from the record.
+        s.mcp_ready = None
         if mcp_servers and tool_runner is None:
             from ext import mcp as ext_mcp
-            e = await ext_mcp.connect_all(s, dict(mcp_servers), approve=approve_mcp)
-            if e is not None:
-                extensions = (*extensions, e)
-                s.extensions = tuple(extensions)
+            if defer_mcp:
+                # M22 (NFR-1, D7): the interactive front end. Whether each
+                # server may start is asked now; the handshakes run behind the
+                # prompt, and the first message waits for them (_join_mcp) --
+                # before session_start, so the record is what M21 wrote.
+                rest = await ext_mcp.connect_later(s, dict(mcp_servers), approve=approve_mcp)
+                if rest is not None and rest.review_first:
+                    # a project's tools, never reviewed: a person is asked, so now
+                    e = await rest
+                    if e is not None:
+                        extensions = (*extensions, e)
+                        s.extensions = tuple(extensions)
+                elif rest is not None:
+                    s.mcp_ready = asyncio.get_running_loop().create_task(rest.coro)
+            else:
+                e = await ext_mcp.connect_all(s, dict(mcp_servers), approve=approve_mcp)
+                if e is not None:
+                    extensions = (*extensions, e)
+                    s.extensions = tuple(extensions)
         # M7. The tool list and the system text are CONFIGURATION, per session:
         # a subagent brings its own base (`system`, `specs`); an extension adds a
         # block and some schemas. With no extensions they are the module
         # constants, byte for byte, so every M1-M6 fixture keeps its prefix_sha.
-        base_system = system or _loop.SYSTEM
-        s.session_specs = [*(specs if specs is not None else tools.SPECS),
-                           *(sp for e in extensions for sp in e.specs)]
-        s.session_system = system_for(extensions, base_system)
-        if s.system_append:
-            # M12: after the base prompt and its extension blocks, before the
-            # boundary clause -- part of the prefix, so recorded and replayed.
-            s.session_system += "\n\n" + s.system_append
+        s._base_system = system or _loop.SYSTEM
+        s._base_specs = list(specs if specs is not None else tools.SPECS)
         # M9. Captured once, recorded, and passed back by replay -- like env. A
         # pre-M9 trace replays with security=None: no clause, no marking, no taint.
         if security is _AUTO:
             security = boundary.Security.capture()
         s.security = security
-        if security is not None and security.nonce:
-            s.session_system += "\n\n" + boundary.CLAUSE   # static: the prefix stays shared
+        s.extensions = tuple(extensions)
+        s._assemble_tools()
         if hasattr(s.hooks, "nonce"):
             s.hooks.nonce = security.nonce if security is not None else None   # M19 (E6)
         s.taint_state = None
@@ -640,6 +653,7 @@ class Session:
             # the copy the parent folds back. M7's search child never did.
             s.taint_state = taint_state
         s._wire_mcp()
+        s._own_runner = tool_runner is None
         if tool_runner is None:
             tool_runner = s._runner_stack()
             # M20: background work, where an extension asked for it and the
@@ -650,6 +664,8 @@ class Session:
                 s.bg = Background(s, root_for(trace))
                 s.notices = Notices(s.bg)
                 s.layer.background_ok = True
+        if s.layer is not None:                                   # replay has no layer
+            s.layer.overwrite_needs_read = profile is not None    # M22 (TOOL-1): not the Gym
         s.tool_runner = tool_runner
         # Captured ONCE, here -- the caller's job, never _loop.assemble()'s -- and
         # recorded, so replay rebuilds the identical opening message.
@@ -689,7 +705,9 @@ class Session:
             # its output reserve, when the table knows the window.
             tokens, s.budget_from = models.budget_tokens(
                 config.CONTEXT_BUDGET, models.lookup(model.name), getattr(model, "max_tokens", None))
-            budget = Budget(tokens=tokens)
+            # M22 (CFG-3): autoCompact false is the ablation arm's switch,
+            # set by a person -- the session stops at the budget instead.
+            budget = Budget(tokens=tokens, enabled=settings.value(s, "autoCompact", True))
         else:
             s.budget_from = "caller"           # replay's recorded budget, a Gym arm's
         s.budget = budget
@@ -753,6 +771,48 @@ class Session:
             s._wire_checkpoints()
         return s
 
+    def _assemble_tools(self) -> None:
+        """The tool block and the system text from the base and the extensions.
+        Run at open, and once more when deferred MCP servers arrive (M22) --
+        never after session_start: from there the prefix is frozen (PR-3)."""
+        exts = self.extensions
+        self.session_specs = [*self._base_specs, *(sp for e in exts for sp in e.specs)]
+        self.session_system = system_for(exts, self._base_system)
+        if self.system_append:
+            # M12: after the base prompt and its extension blocks, before the
+            # boundary clause -- part of the prefix, so recorded and replayed.
+            self.session_system += "\n\n" + self.system_append
+        if self.security is not None and self.security.nonce:
+            self.session_system += "\n\n" + boundary.CLAUSE   # static: the prefix stays shared
+
+    async def _join_mcp(self) -> None:
+        """M22: the servers started behind the prompt, joined before the first
+        message is recorded. Usually long done."""
+        t, self.mcp_ready = getattr(self, "mcp_ready", None), None
+        if t is None:
+            return
+        e = await t
+        if e is None:
+            return
+        self.extensions = (*self.extensions, e)
+        self._assemble_tools()
+        self.spec_json = [asdict(sp) for sp in self.session_specs]
+        self._wire_mcp()
+        if self._own_runner:
+            self.tool_runner = self._runner_stack()
+
+    async def _cancel_mcp(self) -> None:
+        """Leaving before the first message: stop the handshakes; mcp.close()
+        then ends any server that already started."""
+        t, self.mcp_ready = getattr(self, "mcp_ready", None), None
+        if t is not None and not t.done():
+            t.cancel()
+        if t is not None:
+            try:
+                await t
+            except BaseException:                  # noqa: BLE001 -- leaving anyway
+                pass
+
     def _wire_mcp(self) -> None:
         """M21 (X5, X6): what the gate and taint know about each MCP tool, and
         who says a host may receive data."""
@@ -802,12 +862,34 @@ class Session:
         self.box = sandbox.Sandbox(self.workspace, backend=config.SANDBOX,
                                    write_extra=getattr(self, "add_dirs", ()),
                                    protect=egress.protected_from(self.hook_specs),
-                                   proxy_port=self.proxy.port if self.proxy else None)
+                                   proxy_port=self.proxy.port if self.proxy else None,
+                                   env=getattr(self.permissions.eff, "env", None) or {})
+        if config.SANDBOX == "docker" and os.getenv("HX_WARM", "1") != "0":
+            # M22 (SBX-3): one container for the session, started now in the
+            # background -- the prompt never waits for it (D7); the first bash
+            # call does. HX_WARM=0 keeps M3's container per command.
+            from .warm import WarmContainer
+            self._warm_held = []
+            self.box.warm = WarmContainer(self.box, self.trace.session_id, emit=self._warm_emit)
+            self.box.warm.start()
         self.layer = tools.ToolLayer(self.workspace, sandbox=self.box)
         # M21 (TOOL-8): over the cap goes to a file the model can read.
         from .outputs import Outputs
         self.outputs = Outputs.for_session(self.trace, self.box)
         self.layer.outputs = self.outputs
+
+    def _warm_emit(self, kind: str, **fields) -> None:
+        """M22: the warm container's events -- held until session_start, then
+        written in order (as MCP's are)."""
+        if getattr(self, "started", False):
+            self.trace.emit(kind, **fields)
+        else:
+            self._warm_held.append((kind, fields))
+
+    async def _close_warm(self) -> None:
+        w = getattr(self.box, "warm", None) if self.box is not None else None
+        if w is not None:
+            await w.close()                    # docker rm -f: every process with it
 
     def _live_hooks(self) -> Hooks:
         # M6. Replay passes RecordedHooks instead: it never runs a hook. With
@@ -914,6 +996,9 @@ class Session:
         self.trace.emit("permissions_loaded", **self.permissions.to_json())
         if self.mcp is not None:
             self.mcp.flush()                   # M21: each server's start, after session_start
+        for kind, fields in getattr(self, "_warm_held", ()):
+            self.trace.emit(kind, **fields)    # M22: the warm container, held until now
+        self._warm_held = []
         for rel in WORKSPACE_CONFIGS:
             if (Path(self.workspace) / rel).exists():
                 self.trace.emit("hook_config_ignored", path=rel)
@@ -944,6 +1029,11 @@ class Session:
             raise SessionBusy("an exchange is running: interrupt() it or wait")
         if self.closed:
             raise RuntimeError("the session is closed")
+        if not self.started:
+            await self._join_mcp()     # M22: servers connected behind the prompt
+        w = getattr(self.box, "warm", None) if not self.started and self.box is not None else None
+        if w is not None:
+            await w.known()        # M22: session_start records the image by ID (~50 ms, once)
         self._begin(text)                                   # session_start, once
         self.exchange += 1
         n = self.exchange
@@ -1886,8 +1976,10 @@ class Session:
             # M20 (A6, NFR-2): nothing outlives the session -- every task
             # stopped, each with its task_end, before session_end.
             await self.bg.close("session_closed")
+        await self._cancel_mcp()               # M22: handshakes still running at the prompt
         if self.mcp is not None:
             await self.mcp.close()             # M21: every server, EOF then its group
+        await self._close_warm()               # M22: the session's container
         if self.checkpoints is not None and self.started:
             # M17 (section 08): close the open stretch and keep the fingerprint,
             # so a resumed session knows what changed while hx was not running.
@@ -1920,8 +2012,10 @@ class Session:
         self.closed = True
         if self.bg is not None:
             await self.bg.close("session_closed")
+        await self._cancel_mcp()
         if self.mcp is not None:
             await self.mcp.close()
+        await self._close_warm()
         self.trace.emit("session_end", stop_reason=stop_reason, turns=self.turn,
                         input_tokens=self.tok_in, output_tokens=self.tok_out,
                         compactions=self.n_compactions,

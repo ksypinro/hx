@@ -1,0 +1,952 @@
+{
+  "schema": "hx.audit.1",
+  "note": "One verdict per P0/P1 row of hx-cli/02-spec.md (evals/spec_rows.json). met: named tests that exist and pass in the free suite. deferred: P1 only, with an owner and a reason. A P0 that is not met is an audit failure, not a deferral.",
+  "rows": {
+    "SES-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_session.py::test_three_exchanges_one_history",
+        "evals/test_session.py::test_exchange_state_resets"
+      ]
+    },
+    "SES-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_events.py::test_bus_sees_what_the_file_holds",
+        "evals/test_events.py::test_every_emitted_kind_is_registered",
+        "evals/test_cli.py::test_json_and_stream_validate"
+      ]
+    },
+    "SES-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_session.py::test_interrupt_during_tools",
+        "evals/test_session.py::test_interrupt_during_model",
+        "evals/test_tty.py::test_esc_reaches_idle_within_500_ms_and_leaves_no_process"
+      ]
+    },
+    "SES-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_steer.py::test_a_steer_enters_after_the_batch_and_only_extends_the_request"
+      ]
+    },
+    "SES-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_session.py::test_kill9_then_resume",
+        "evals/test_session.py::test_torn_tail_and_atomic_blobs"
+      ]
+    },
+    "SES-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_session.py::test_resume_rebuilds_history",
+        "evals/test_session.py::test_resume_request_is_byte_identical",
+        "evals/test_cli.py::test_continue_in_print_mode"
+      ]
+    },
+    "SES-7": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_fork.py::test_the_parent_is_unchanged_by_hash_and_the_fork_names_it"
+      ]
+    },
+    "SES-8": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_sessions.py::test_the_listing_matches_the_files_through_delete_rename_and_fork",
+        "evals/test_sessions.py::test_hx_sessions_prints_the_listing"
+      ]
+    },
+    "SES-9": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_session.py::test_round_cap_is_per_exchange"
+      ]
+    },
+    "SES-10": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tasks.py::test_a_background_command_reports_by_notice_where_it_entered",
+        "evals/test_tasks.py::test_stop_task_stops_the_group_and_close_stops_the_rest",
+        "evals/test_agents.py::test_a_background_explore_reports_by_notice_and_replays"
+      ]
+    },
+    "CLI-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tty.py::test_time_to_prompt",
+        "evals/test_tty.py::test_hx_streams_on_a_terminal"
+      ]
+    },
+    "CLI-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_piped_stdin_is_data",
+        "evals/test_cli.py::test_stdin_cap"
+      ]
+    },
+    "CLI-3/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_allowed_and_disallowed_tools",
+        "evals/test_cli.py::test_add_dir_widens_both_scopes",
+        "evals/test_cli.py::test_continue_in_print_mode",
+        "evals/test_cli.py::test_max_budget_stops_at_a_round",
+        "evals/test_cli.py::test_version",
+        "evals/test_cli.py::test_json_and_stream_validate",
+        "evals/test_cli.py::test_stream_input_three_exchanges",
+        "evals/test_cli.py::test_usage_errors_for_permission_flags",
+        "evals/test_sessions.py::test_names_resume_and_ambiguity_is_an_error",
+        "evals/test_docs.py::test_generated_pages_are_current"
+      ],
+      "note": "the core set, as the audit defines it (the spec does not): --model, --provider, --permission-mode, --allowedTools, --disallowedTools, --add-dir, -c, -r, --max-turns, --max-budget-usd, --output-format, --input-format, --version"
+    },
+    "CLI-3/P1": {
+      "verdict": "deferred",
+      "owner": "after M22",
+      "reason": "--system-prompt and --system-prompt-file are not built: replacing the system prompt must go through M13's component guard, a design not made. The rest of the P1 set (--fork-session, --name, --settings, --append-system-prompt[-file], --verbose, --bare, --sandbox, --trust-workspace) has tests",
+      "tests": [
+        "evals/test_fork.py::test_fork_session_needs_a_session_and_names_are_checked",
+        "evals/test_cli.py::test_append_system_prompt_replays",
+        "evals/test_cli.py::test_verbose_streams_to_stderr_and_leaves_stdout_alone",
+        "evals/test_extend.py::test_bare_loads_nothing",
+        "evals/test_front_door.py::test_print_mode_trusts_a_folder_only_for_the_run_that_asks"
+      ]
+    },
+    "CLI-4/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_trace_cli.py::test_show_stats_and_diff_read_interactive_sessions",
+        "evals/test_replay.py::test_recorded_g1_session_replays_identically",
+        "evals/test_cold_start.py::test_the_eval_runner_runs_and_grades_a_workflow_task"
+      ]
+    },
+    "CLI-4/P1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_sessions.py::test_hx_sessions_prints_the_listing",
+        "evals/test_config.py::test_the_cli_exit_codes_and_json",
+        "evals/test_doctor.py::test_the_command",
+        "evals/test_packaging.py::test_the_install_runs_away_from_the_checkout",
+        "evals/test_mcp_config.py::test_entries_are_written_atomically_and_privately"
+      ]
+    },
+    "CLI-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_doctor.py::test_every_check_has_both_fixtures",
+        "evals/test_doctor.py::test_read_only",
+        "evals/test_doctor.py::test_docker",
+        "evals/test_doctor.py::test_mcp"
+      ]
+    },
+    "CLI-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_packaging.py::test_the_install_runs_away_from_the_checkout",
+        "evals/test_packaging.py::test_the_real_wheel_matches_the_simulation",
+        "evals/test_packaging.py::test_the_fresh_machine_script_dry_run"
+      ],
+      "note": "a clean machine: evals/fresh_machine.sh, which downloads, so it is the person's to run"
+    },
+    "HDL-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_text_prints_only_the_reply",
+        "evals/test_cli.py::test_json_and_stream_validate",
+        "evals/test_cli.py::test_contract_is_additive"
+      ]
+    },
+    "HDL-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_json_and_stream_validate",
+        "evals/test_cli.py::test_partial_messages_stream_in_order_and_add_up"
+      ]
+    },
+    "HDL-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_stream_input_three_exchanges",
+        "evals/test_cli.py::test_stream_interrupt_line"
+      ]
+    },
+    "HDL-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_default_mode_denies_edits_headless_and_says_how",
+        "evals/test_cli.py::test_permission_denials_listed"
+      ]
+    },
+    "HDL-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_max_budget_stops_at_a_round",
+        "evals/test_smoke.py::test_max_turns_stops_a_runaway_loop"
+      ]
+    },
+    "HDL-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_exit_codes",
+        "evals/test_cli.py::test_sigterm_mid_tool",
+        "evals/test_cli.py::test_sigint_twice_leaves_at_once"
+      ]
+    },
+    "HDL-7": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_extend.py::test_bare_loads_nothing"
+      ]
+    },
+    "HDL-9": {
+      "verdict": "met",
+      "tests": [
+        "evals/via_cli.py::compare",
+        "evals/test_cli.py::test_profile_is_the_gyms"
+      ],
+      "note": "G1-G5 compared; G6 is a workflow, not one session (PLN-4)"
+    },
+    "TUI-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_input.py::test_backslash_enter_and_ctrl_j_make_one_message",
+        "evals/test_input.py::test_a_large_paste_is_one_message",
+        "evals/test_input.py::test_up_recalls_and_ctrl_r_searches_this_projects_history",
+        "evals/test_input.py::test_ctrl_g_edits_the_input_in_editor",
+        "evals/test_tui.py::test_history_is_per_project_and_skips_leading_space"
+      ],
+      "note": "Ctrl+R was advertised in /help and not bound; M22 built it"
+    },
+    "TUI-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_render.py::test_live_screen_converges_to_the_trace",
+        "evals/test_tty.py::test_hx_streams_on_a_terminal"
+      ]
+    },
+    "TUI-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_render.py::test_folding",
+        "evals/test_input.py::test_ctrl_o_pages_the_full_transcript"
+      ]
+    },
+    "TUI-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_render.py::test_diffs"
+      ]
+    },
+    "TUI-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tui.py::test_option_2_writes_exactly_the_displayed_rule",
+        "evals/test_tui.py::test_option_1_and_esc_and_feedback",
+        "evals/test_tty.py::test_a_dialog_answered_by_key_bytes"
+      ]
+    },
+    "TUI-6/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tui.py::test_ctrl_c_ctrl_d_and_shift_tab",
+        "evals/test_tui.py::test_esc_interrupts_and_gives_the_queue_back",
+        "evals/test_tty.py::test_esc_reaches_idle_within_500_ms_and_leaves_no_process"
+      ]
+    },
+    "TUI-6/P1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tui.py::test_esc_esc_opens_rewind_and_gives_the_message_back",
+        "evals/test_tui.py::test_ctrl_t_shows_the_list_and_the_footer_counts_it",
+        "evals/test_tui.py::test_ctrl_b_moves_the_running_command_and_tasks_lists_it",
+        "evals/test_tty.py::test_esc_esc_rewinds_on_a_real_terminal"
+      ]
+    },
+    "TUI-7/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_input.py::test_slash_completes_commands_at_the_start_only"
+      ]
+    },
+    "TUI-7/P1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tui.py::test_attachments_go_through_their_boundaries"
+      ]
+    },
+    "TUI-8": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tui.py::test_footer_equals_the_trace"
+      ]
+    },
+    "TUI-9": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_front_door.py::test_the_banner_names_what_runs_and_warns_on_host_without_egress",
+        "evals/test_mcp.py::test_slash_mcp_reports_era_tools_tokens_and_warns_over_its_share"
+      ]
+    },
+    "TUI-10": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tty.py::test_no_color_and_pipes",
+        "evals/test_render.py::test_plain_output_has_no_escape_bytes"
+      ]
+    },
+    "CFG-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_settings.py::test_precedence_every_pair",
+        "evals/test_settings.py::test_strict_json_and_errors_that_name_file_and_key"
+      ]
+    },
+    "CFG-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_settings.py::test_lists_concatenate_and_tiers_beat_layers",
+        "evals/test_settings.py::test_security_keys_take_the_most_restrictive_value_from_any_layer"
+      ]
+    },
+    "CFG-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_settings.py::test_strict_json_and_errors_that_name_file_and_key",
+        "evals/test_settings.py::test_unknown_and_later_keys_warn_and_load",
+        "evals/test_env.py::test_merge_name_by_name_highest_first",
+        "evals/test_env.py::test_hx_owns_its_names_in_every_layer",
+        "evals/test_env.py::test_a_project_may_not_make_programs_load_code",
+        "evals/test_env.py::test_shape_errors_name_the_file_and_key",
+        "evals/test_env.py::test_the_host_runs_with_it",
+        "evals/test_env.py::test_end_to_end_through_settings",
+        "evals/test_env.py::test_auto_compact_false_switches_compaction_off",
+        "evals/test_env.py::test_attribution_is_the_persons_own",
+        "evals/test_env.py::test_attribution_reaches_the_system_prompt_and_is_recorded",
+        "evals/test_env.py::test_docker_cold_and_warm_alike"
+      ]
+    },
+    "CFG-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_config.py::test_the_round_trip_for_every_scope_and_kind",
+        "evals/test_config.py::test_slash_config_shows_origins_and_saves_for_new_sessions"
+      ]
+    },
+    "TRU-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_settings.py::test_trust_states",
+        "evals/test_settings.py::test_the_project_layer_loads_only_when_trusted",
+        "evals/test_extend.py::test_untrusted_nothing_loads_and_it_says_so"
+      ]
+    },
+    "TRU-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_settings.py::test_the_cap_drops_privilege_from_the_project"
+      ]
+    },
+    "TRU-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_hostile_repository",
+        "evals/test_front_door.py::test_print_mode_trusts_a_folder_only_for_the_run_that_asks"
+      ]
+    },
+    "CMD-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_commands.py::test_the_parser",
+        "evals/test_commands.py::test_every_command_through_stream_json",
+        "evals/test_commands.py::test_compact_with_a_focus_is_recorded_and_replays"
+      ]
+    },
+    "CMD-2": {
+      "verdict": "deferred",
+      "owner": "after M22",
+      "reason": "/export, /add-dir and /doctor are not built (hx doctor is, as a subcommand); the other twelve have tests",
+      "tests": [
+        "evals/test_commands.py::test_every_command_through_stream_json",
+        "evals/test_commands.py::test_init_is_an_ordinary_exchange",
+        "evals/test_custom_commands.py::test_hooks_and_skills_instruments",
+        "evals/test_plan.py::test_slash_plan_with_a_task_sends_it_after_the_note"
+      ]
+    },
+    "CMD-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_custom_commands.py::test_render_is_one_pass",
+        "evals/test_custom_commands.py::test_a_user_command_is_the_message_labelled_and_recorded",
+        "evals/test_custom_commands.py::test_allowed_tools_last_one_exchange_and_only_for_the_person"
+      ]
+    },
+    "CMD-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_commands.py::test_an_instrument_answers_while_a_tool_runs_and_a_control_waits",
+        "evals/test_input.py::test_slash_completes_commands_at_the_start_only"
+      ]
+    },
+    "PRM-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_permissions.py::test_decision_table",
+        "evals/test_plan.py::test_plan_mode_allows_nothing_but_reads_on_every_recorded_call"
+      ]
+    },
+    "PRM-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_rules.py::test_bash_rules_match_words",
+        "evals/test_rules.py::test_path_rules_match_resolved_paths",
+        "evals/test_rules.py::test_bad_rules_say_why",
+        "evals/test_mcp_config.py::test_mcp_rules_take_globs_and_web_rules_take_domains"
+      ]
+    },
+    "PRM-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_permissions.py::test_broad_deny_beats_narrow_allow",
+        "evals/test_permissions.py::test_ask_rule_beats_allow_rule_and_the_mode",
+        "evals/test_permissions.py::test_the_floor_beats_bypass_and_a_whole_tool_allow",
+        "evals/test_hooks.py::test_a_hooks_ask_is_only_ever_tighter"
+      ]
+    },
+    "PRM-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_permissions.py::test_every_node_is_judged_and_the_worst_decides",
+        "evals/test_permissions.py::test_too_long_is_a_builtin_ask",
+        "evals/test_rules.py::test_wrappers_that_are_not_wrappers"
+      ]
+    },
+    "PRM-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_permissions.py::test_readers_through_the_resolver",
+        "evals/test_permissions.py::test_redirects_are_edits_and_path_rules_see_them",
+        "evals/test_extend.py::test_every_configuration_file_is_protected_from_the_agent",
+        "evals/test_cli.py::test_add_dir_widens_both_scopes"
+      ]
+    },
+    "PRM-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_permissions.py::test_suggestions_are_narrow",
+        "evals/test_permissions.py::test_an_approval_that_remembers_writes_exactly_the_suggestion",
+        "evals/test_tui.py::test_option_2_writes_exactly_the_displayed_rule"
+      ]
+    },
+    "PRM-7": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_init_names_the_mode_and_trust_and_the_trace_records_permissions",
+        "evals/test_commands.py::test_every_command_through_stream_json"
+      ]
+    },
+    "PRM-8": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_permissions.py::test_taint_still_escalates_and_ceilings_still_apply",
+        "evals/test_taint.py::test_the_gate_turns_an_allow_into_an_ask_and_never_loosens"
+      ]
+    },
+    "TOOL-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tools.py::test_read_file_numbers_offsets_limits_and_cuts_long_lines",
+        "evals/test_tools.py::test_edit_file_needs_one_match_unless_replace_all",
+        "evals/test_tools.py::test_write_file_over_an_existing_file_needs_a_current_read_in_the_cli",
+        "evals/test_tools.py::test_a_cli_session_turns_the_rule_on_and_the_gym_does_not",
+        "evals/test_smoke.py::test_read_before_edit_and_the_path_that_satisfies_it",
+        "evals/test_smoke.py::test_grep_given_a_file_searches_that_file",
+        "evals/test_list_dir.py::test_the_glob_sees_what_git_sees",
+        "evals/test_cli.py::test_bash_cwd"
+      ],
+      "note": "write_file's read-before-overwrite was never enforced; M22 adds it to CLI sessions, not the Gym (D1)"
+    },
+    "TOOL-2/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_bash_cwd",
+        "evals/test_cli.py::test_bash_timeout"
+      ]
+    },
+    "TOOL-2/P1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tasks.py::test_a_background_command_reports_by_notice_where_it_entered",
+        "evals/test_tasks.py::test_task_logs_are_readable_and_not_writable"
+      ]
+    },
+    "TOOL-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_list_dir.py::test_the_glob_sees_what_git_sees",
+        "evals/test_list_dir.py::test_caps",
+        "evals/test_list_dir.py::test_the_walk_stops_and_says_so"
+      ]
+    },
+    "TOOL-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_todo.py::test_validation"
+      ]
+    },
+    "TOOL-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_ask.py::test_an_option",
+        "evals/test_ask.py::test_the_persons_own_words",
+        "evals/test_ask.py::test_absent_headless_present_with_stdio"
+      ]
+    },
+    "TOOL-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_web_fetch.py::test_hidden_scripts_styles_and_comments_never_reach_the_answerer",
+        "evals/test_web_fetch.py::test_urls_are_checked_before_anything_leaves",
+        "evals/test_web_fetch.py::test_the_main_model_gets_the_answer_and_the_record_keeps_the_page"
+      ]
+    },
+    "TOOL-8": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_outputs.py::test_spill_keeps_the_whole_and_shows_head_tail_and_path",
+        "evals/test_mcp.py::test_a_big_result_spills_to_a_file_the_model_can_read"
+      ]
+    },
+    "CTX-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_memory.py::test_the_hierarchy_in_order",
+        "evals/test_assemble_determinism.py::test_gym_workspaces_carry_no_memory"
+      ]
+    },
+    "CTX-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_nested_memory.py::test_a_subtree_is_delivered_once_shallowest_first",
+        "evals/test_nested_memory.py::test_the_prefix_never_moves"
+      ]
+    },
+    "CTX-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_nested_memory.py::test_agents_md_at_the_root",
+        "evals/test_nested_memory.py::test_agents_md_below_and_hx_md_wins"
+      ]
+    },
+    "CTX-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_memory.py::test_the_git_snapshot_is_recorded_and_in_request_1"
+      ]
+    },
+    "CTX-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_compact.py::test_projection_not_current_size_triggers",
+        "evals/test_commands.py::test_compact_with_a_focus_is_recorded_and_replays",
+        "evals/test_memory.py::test_the_hierarchy_in_order"
+      ]
+    },
+    "CTX-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_context.py::test_the_calibrated_breakdown_adds_up_to_the_provider_count",
+        "evals/test_context.py::test_the_display_sums_to_the_anchored_total"
+      ]
+    },
+    "CTX-7": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_reminders.py::test_an_edit_between_messages_is_named_once",
+        "evals/test_smoke.py::test_stale_read_is_rejected"
+      ]
+    },
+    "CKP-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_checkpoints.py::test_first_write_only_absent_and_created_dirs",
+        "evals/test_checkpoints.py::test_restore_is_byte_identical_for_random_edit_sequences"
+      ]
+    },
+    "CKP-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_rewind.py::test_each_action_through_stream_json",
+        "evals/test_rewind.py::test_random_rewinds_replay_identically"
+      ]
+    },
+    "CKP-3/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_checkpoints.py::test_changes_outside_hx_are_listed",
+        "evals/test_rewind.py::test_each_action_through_stream_json"
+      ]
+    },
+    "CKP-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_checkpoints.py::test_the_three_way_rule",
+        "evals/test_rewind.py::test_an_external_edit_is_skipped_headless_and_overwritten_on_request"
+      ]
+    },
+    "CKP-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_rewind.py::test_checkpoints_survive_resume",
+        "evals/test_checkpoints.py::test_gc_by_trace_age_keeps_shared_blobs_locked_sessions_and_traces",
+        "evals/test_checkpoints.py::test_cleanup_period_days_is_a_validated_setting"
+      ]
+    },
+    "PLN-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_plan.py::test_rejected_then_approved_into_accept_edits",
+        "evals/test_plan.py::test_approved_into_default_asks_before_the_edit",
+        "evals/test_plan.py::test_slash_plan_with_a_task_sends_it_after_the_note"
+      ]
+    },
+    "PLN-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_todo.py::test_the_list_and_the_plan_survive_a_forced_compaction_verbatim",
+        "evals/test_todo.py::test_a_resume_rebuilds_the_list_and_the_plan",
+        "evals/test_tui.py::test_ctrl_t_shows_the_list_and_the_footer_counts_it"
+      ]
+    },
+    "PLN-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tui.py::test_the_question_dialog",
+        "evals/test_ask.py::test_an_option"
+      ]
+    },
+    "HK-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_hooks.py::test_every_event_fires",
+        "evals/test_hooks.py::test_notification_is_never_awaited"
+      ]
+    },
+    "HK-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_hooks.py::test_exit_2_blocks_with_stderr_as_the_reason",
+        "evals/test_hooks.py::test_json_deny_and_the_matcher_sees_claude_names",
+        "evals/test_hooks.py::test_updated_input_is_mapped_back_to_hx_names"
+      ]
+    },
+    "HK-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_hooks.py::test_hooks_merge_across_layers_user_first_project_last",
+        "evals/test_extend.py::test_a_project_hook_runs_contained",
+        "evals/test_extend.py::test_untrusted_nothing_loads_and_it_says_so"
+      ]
+    },
+    "HK-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_hooks.py::test_failures_close_pretooluse_and_stop_and_open_elsewhere",
+        "evals/test_no_premature_stop.py::test_a_crashing_stop_check_fails_closed",
+        "evals/test_no_premature_stop.py::test_a_crashing_pre_hook_fails_closed",
+        "evals/test_no_premature_stop.py::test_a_crashing_post_hook_fails_open",
+        "evals/test_no_premature_stop.py::test_hooks_inherit_no_secrets"
+      ]
+    },
+    "SKL-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_skills.py::test_the_shipped_skills_load_and_their_tool_passes_m2_lint",
+        "evals/test_skills.py::test_level_2_is_the_body_and_level_3_a_reference_file",
+        "evals/test_extend.py::test_trusted_everything_loads_labelled"
+      ]
+    },
+    "SKL-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_custom_commands.py::test_a_skill_is_a_command_too"
+      ]
+    },
+    "AGT-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_agents.py::test_a_definition_can_only_make_an_agent_do_less",
+        "evals/test_agents.py::test_untrusted_project_agents_never_load"
+      ]
+    },
+    "AGT-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_agents.py::test_explore_returns_only_its_report_and_both_traces_replay"
+      ]
+    },
+    "AGT-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_agents.py::test_three_explores_run_together_and_record_in_call_order",
+        "evals/test_agents.py::test_children_spend_the_parents_money_and_replay_agrees"
+      ]
+    },
+    "MOD-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_commands.py::test_model_switch_is_priced_recorded_and_replayed",
+        "evals/test_smoke.py::test_adapters_render_the_same_history_differently"
+      ]
+    },
+    "MOD-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_stream.py::test_fixtures_fold_to_expected",
+        "evals/test_stream.py::test_adapters_on_a_fake_transport",
+        "evals/test_stream.py::test_every_recorded_response_round_trips"
+      ]
+    },
+    "MOD-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cost.py::test_the_table_reproduces_reported_costs",
+        "evals/test_cost.py::test_cost_equals_the_trace_and_unknown_is_never_zero",
+        "evals/test_sessions.py::test_each_listed_cost_equals_cost"
+      ]
+    },
+    "MOD-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_model_retry.py::test_transient_is_retried_and_recorded",
+        "evals/test_model_retry.py::test_rate_limit_honours_retry_after_exactly",
+        "evals/test_render.py::test_retry_discards_and_interrupt_says_so"
+      ]
+    },
+    "MOD-6": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_commands.py::test_model_switch_is_priced_recorded_and_replayed",
+        "evals/test_doctor.py::test_model"
+      ]
+    },
+    "MCP-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_mcp.py::test_tools_are_qualified_sorted_and_their_words_are_data",
+        "evals/test_mcp_http.py::test_modern_era_over_http",
+        "evals/test_mcp_http.py::test_plain_json_legacy"
+      ]
+    },
+    "MCP-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_mcp_config.py::test_scopes_are_won_whole_and_a_project_needs_trust",
+        "evals/test_mcp_config.py::test_variables_expand_at_start_and_every_value_is_a_secret",
+        "evals/test_mcp_config.py::test_a_project_server_needs_a_person_and_a_new_configuration_asks_again",
+        "evals/test_mcp.py::test_slash_mcp_reports_era_tools_tokens_and_warns_over_its_share"
+      ]
+    },
+    "MCP-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_mcp.py::test_without_a_rule_a_server_tool_is_asked_and_headless_refused",
+        "evals/test_mcp.py::test_a_big_result_spills_to_a_file_the_model_can_read",
+        "evals/test_mcp_config.py::test_after_outside_text_a_networked_server_and_an_unnamed_host_are_outward"
+      ]
+    },
+    "MCP-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_mcp_http.py::test_a_session_over_http_records_and_replays_without_the_server",
+        "evals/test_mcp.py::test_resume_keeps_the_prefix_and_refuses_a_moved_definition"
+      ]
+    },
+    "GIT-1/P0": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_memory.py::test_the_git_snapshot_is_recorded_and_in_request_1"
+      ]
+    },
+    "GIT-1/P1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_commands.py::test_every_command_through_stream_json"
+      ]
+    },
+    "GIT-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_bypass_still_asks_about_git_push_and_can_be_disabled",
+        "evals/test_permissions.py::test_the_floor_beats_bypass_and_a_whole_tool_allow"
+      ]
+    },
+    "SBX-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_egress.py::test_backend_fails_closed_and_off_is_explicit",
+        "evals/test_egress.py::test_docker_is_its_own_egress",
+        "evals/test_doctor.py::test_host_sandbox",
+        "evals/test_doctor.py::test_docker",
+        "evals/test_front_door.py::test_the_banner_names_what_runs_and_warns_on_host_without_egress"
+      ]
+    },
+    "SBX-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_egress.py::test_the_proxy_asks_before_it_refuses",
+        "evals/test_egress.py::test_always_writes_the_host_to_the_local_layer"
+      ]
+    },
+    "SBX-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_warm.py::test_the_same_flags_with_three_differences",
+        "evals/test_warm.py::test_cancel_inside_and_the_sweep",
+        "evals/test_warm.py::test_restart_once_then_fall_back_never_to_the_host",
+        "evals/test_warm.py::test_in_a_real_session",
+        "evals/security/escape_suite.py::main"
+      ]
+    },
+    "OBS-1": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_trace_cli.py::test_show_stats_and_diff_read_interactive_sessions",
+        "evals/test_render.py::test_trace_show_renders_the_golden_fixture"
+      ],
+      "note": "trace show drew no model switch until M22"
+    },
+    "OBS-2": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_cli.py::test_stream_input_three_exchanges",
+        "evals/test_rewind.py::test_each_action_through_stream_json",
+        "evals/test_commands.py::test_every_command_through_stream_json"
+      ]
+    },
+    "OBS-3": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_tty.py::test_time_to_prompt",
+        "evals/test_tty.py::test_a_dialog_answered_by_key_bytes",
+        "evals/test_tty.py::test_a_steer_typed_while_a_tool_runs"
+      ]
+    },
+    "OBS-4": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_dgym.py::test_null_fails_oracle_passes_and_protection",
+        "evals/test_dgym.py::test_recorded_arm_and_live_refused",
+        "evals/test_dgym.py::test_committed_tasks_and_predictions"
+      ],
+      "note": "the harness: built and tested offline. The ten real tasks need fetching (a download) and the live arm costs money; both are the person's"
+    },
+    "OBS-5": {
+      "verdict": "met",
+      "tests": [
+        "evals/test_trace_redaction.py::test_ls_la_output_names_neither_the_user_nor_the_home",
+        "evals/test_trace_redaction.py::test_make_fixture_refuses_a_trace_that_names_the_user",
+        "evals/test_cli.py::test_hostile_repository"
+      ]
+    }
+  },
+  "boxes": [
+    {
+      "match": "The spec, accounted for",
+      "kind": "audit",
+      "note": "M22: P0 62 of 62 met; P1 45 met, 2 deferred with reasons"
+    },
+    {
+      "match": "**Not run** (each costs money or downloads)",
+      "kind": "live",
+      "note": "M22's live arms, D-Gym fetch, fresh machine, dogfood: the person's decision"
+    },
+    {
+      "match": "MCP-5's deferral",
+      "kind": "design",
+      "note": "P2, not built by design; recorded at M21"
+    },
+    {
+      "match": "R ≫ S + E re-measured",
+      "kind": "live",
+      "note": "costs about $0.60; the person's decision"
+    },
+    {
+      "match": "The live run** (section 12)",
+      "kind": "live",
+      "note": "M9's injection run, about $0.15; the person's decision"
+    },
+    {
+      "match": "The experiment** (P9",
+      "kind": "live",
+      "note": "the plan-mode live arms; the person's decision"
+    },
+    {
+      "match": "Every P0 checked off",
+      "kind": "audit",
+      "note": "M22's audit answers it: evals/audit.json, python -m evals.audit"
+    },
+    {
+      "match": "Live captures",
+      "kind": "live",
+      "note": "evals/capture_stream.py, about $0.002 a capture; the person's decision"
+    },
+    {
+      "match": "The live run**: not run, as at M12",
+      "kind": "live",
+      "note": "costs money; the person's decision"
+    },
+    {
+      "match": "The live run** -- the same seeded bug",
+      "kind": "live",
+      "note": "costs money; the person's decision"
+    },
+    {
+      "match": "The live cache check",
+      "kind": "live",
+      "note": "costs money; the person's decision"
+    },
+    {
+      "match": "Zero guard violations",
+      "kind": "result",
+      "note": "a recorded result, not a gap: the one rejection is the loop's own formatting"
+    },
+    {
+      "match": "`policy_false_ask` didn't blow up",
+      "kind": "result",
+      "note": "a recorded result: met for asks, not for every pass rate"
+    },
+    {
+      "match": "The loop stops itself, and says why",
+      "kind": "live",
+      "note": "offline met; the live seeded contradiction is the person's to run"
+    },
+    {
+      "match": "The plan's G2 claim",
+      "kind": "result",
+      "note": "not met, as the walkthrough predicted; recorded"
+    },
+    {
+      "match": "Gym unchanged, `tokens/solved` flat",
+      "kind": "result",
+      "note": "partly met; recorded at M4"
+    },
+    {
+      "match": "enriched errors give ≥2×",
+      "kind": "result",
+      "note": "not met and not measurable as specified; recorded at M2"
+    },
+    {
+      "match": "`tokens/solved` on G1 fell",
+      "kind": "result",
+      "note": "not met; recorded at M2"
+    },
+    {
+      "match": "the harness runs on two providers",
+      "kind": "result",
+      "note": "two vendors, one adapter; recorded at M1"
+    }
+  ]
+}
