@@ -19,6 +19,7 @@ class Footer:
         self.mode, self.budget = mode, budget
         self.ctx, self.cost, self.unpriced = 0, 0.0, 0
         self.queued = self.tasks = 0
+        self.mcp: set[str] = set()             # M21: servers connected now
         # M18 (TUI-8): the task list, folded from todo calls -- the args at
         # tool_call_start, kept when its tool_call_end is ok -- and from a
         # rewind, which carries the list it restored.
@@ -68,6 +69,12 @@ class Footer:
             self.tasks += 1                         # M20: the slot M15 left empty
         elif t == "task_end":
             self.tasks = max(0, self.tasks - 1)
+        elif t == "mcp_server":
+            # M21: connected or restarted counts; closed, exited or failed does not
+            if ev.get("status") in ("connected", "restarted"):
+                self.mcp.add(ev.get("name"))
+            else:
+                self.mcp.discard(ev.get("name"))
         elif t == "steer_queued":
             self.queued = ev["n"]
         elif t == "user_steer":
@@ -87,6 +94,8 @@ class Footer:
             p.append(f"⏵ {self.queued} queued")
         if self.tasks:
             p.append(f"{self.tasks} background")
+        if self.mcp:
+            p.append(f"mcp {len(self.mcp)}")
         return p
 
     def text(self, width: int = 80) -> str:

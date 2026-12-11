@@ -492,6 +492,13 @@ class Session:
         self.skills_block = ""
         self.notices = None                   # M20: Notices live, RecordedNotices in replay
         self.notice_run = 0                   # M20: notice exchanges in a row (A9)
+        # M21: the MCP servers (ext/mcp.Servers), the values their ${VAR}s
+        # expanded to (every Secrets holder learns them), where big outputs go,
+        # and the floor's Secrets.
+        self.mcp = None
+        self.mcp_secrets: list = []
+        self.outputs = None
+        self.floor_secrets = None
 
     # ---------- open: the setup phase of M10's run_session -------------------
 
@@ -521,7 +528,8 @@ class Session:
                    skills_listing: dict | None = None,
                    spend: "Spend | None" = None, agent_def: dict | None = None,
                    shared_stops=None,
-                   taint_state=None) -> "Session":
+                   taint_state=None, mcp_servers: dict | None = None,
+                   approve_mcp=None) -> "Session":
         s = cls()
         # M20 (A1): the ledger. A child is handed its parent's; a top-level
         # session opens its own. `shared_stops`: replay's -- the turns where a
@@ -594,6 +602,15 @@ class Session:
         if hooks is None:
             hooks = s._live_hooks()
         s.hooks = hooks
+        # M21 (MCP-1..3): the person's servers, started contained and together;
+        # what the model will see of them is decided here, once, and recorded
+        # (X4). Live only: replay rebuilds the specs from the record.
+        if mcp_servers and tool_runner is None:
+            from ext import mcp as ext_mcp
+            e = await ext_mcp.connect_all(s, dict(mcp_servers), approve=approve_mcp)
+            if e is not None:
+                extensions = (*extensions, e)
+                s.extensions = tuple(extensions)
         # M7. The tool list and the system text are CONFIGURATION, per session:
         # a subagent brings its own base (`system`, `specs`); an extension adds a
         # block and some schemas. With no extensions they are the module
@@ -622,6 +639,7 @@ class Session:
             # M20 (A5): a child observes into the Taint its gate judges by --
             # the copy the parent folds back. M7's search child never did.
             s.taint_state = taint_state
+        s._wire_mcp()
         if tool_runner is None:
             tool_runner = s._runner_stack()
             # M20: background work, where an extension asked for it and the
@@ -735,6 +753,15 @@ class Session:
             s._wire_checkpoints()
         return s
 
+    def _wire_mcp(self) -> None:
+        """M21 (X5, X6): what the gate and taint know about each MCP tool, and
+        who says a host may receive data."""
+        if self.mcp is not None:
+            self.permissions.mcp = self.mcp.info()
+        if self.taint_state is not None:
+            self.taint_state.mcp = self.permissions.mcp
+            self.taint_state.names_host = self.permissions.names_host
+
     def _wire_checkpoints(self) -> None:
         self.layer.before_write = self.checkpoints.before_write
         self.layer.after_write = self.checkpoints.after_write
@@ -777,6 +804,10 @@ class Session:
                                    protect=egress.protected_from(self.hook_specs),
                                    proxy_port=self.proxy.port if self.proxy else None)
         self.layer = tools.ToolLayer(self.workspace, sandbox=self.box)
+        # M21 (TOOL-8): over the cap goes to a file the model can read.
+        from .outputs import Outputs
+        self.outputs = Outputs.for_session(self.trace, self.box)
+        self.layer.outputs = self.outputs
 
     def _live_hooks(self) -> Hooks:
         # M6. Replay passes RecordedHooks instead: it never runs a hook. With
@@ -800,7 +831,9 @@ class Session:
         # walkthrough section 07): the gate moved above the extensions. M7 had
         # it below them, so a skill's script ran without the gate seeing it --
         # harmless until a mode (plan) had to stop programs from running.
-        secrets = egress.Secrets(self.workspace) if self.box.egress != "off" else None
+        secrets = (egress.Secrets(self.workspace, extra=self.mcp_secrets)
+                   if self.box.egress != "off" else None)
+        self.floor_secrets = secrets
         if self.taint_state is not None:       # M12: taint resolves from bash's directory
             self.taint_state.where = lambda: self.layer.cwd
         inner = self.layer.run
@@ -879,6 +912,8 @@ class Session:
         # M13: what decides what may run -- mode, trust, layers and their
         # hashes, every rule with its source, what was ignored and why (P8).
         self.trace.emit("permissions_loaded", **self.permissions.to_json())
+        if self.mcp is not None:
+            self.mcp.flush()                   # M21: each server's start, after session_start
         for rel in WORKSPACE_CONFIGS:
             if (Path(self.workspace) / rel).exists():
                 self.trace.emit("hook_config_ignored", path=rel)
@@ -1626,10 +1661,14 @@ class Session:
                               if result.diff else {}),
                            output_sha=digest(result.output),
                            ms=ms,
-                           **({"cost_usd": result.cost_usd} if result.cost_usd else {}))
+                           **({"cost_usd": result.cost_usd} if result.cost_usd else {}),
+                           # M21 (TOOL-8): the whole, as a blob; the file's path
+                           **({"spilled": {k: result.spilled[k] for k in ("path", "bytes", "sha")},
+                               "spilled_text": result.spilled["text"]}
+                              if result.spilled else {}))
                 seen = result.output if seen is None else seen
                 if self.taint_state is not None:
-                    self.taint_state.observe(call.name, call.args, result.ok)
+                    self.taint_state.observe(call.name, call.args, result.ok, result.error_kind)
                 # M9: data reaches the model inside the session's wrapper.
                 if boundary.should_mark(security, result.error_kind):
                     if boundary.spoof_suspected(seen):
@@ -1847,6 +1886,8 @@ class Session:
             # M20 (A6, NFR-2): nothing outlives the session -- every task
             # stopped, each with its task_end, before session_end.
             await self.bg.close("session_closed")
+        if self.mcp is not None:
+            await self.mcp.close()             # M21: every server, EOF then its group
         if self.checkpoints is not None and self.started:
             # M17 (section 08): close the open stretch and keep the fingerprint,
             # so a resumed session knows what changed while hx was not running.
@@ -1879,6 +1920,8 @@ class Session:
         self.closed = True
         if self.bg is not None:
             await self.bg.close("session_closed")
+        if self.mcp is not None:
+            await self.mcp.close()
         self.trace.emit("session_end", stop_reason=stop_reason, turns=self.turn,
                         input_tokens=self.tok_in, output_tokens=self.tok_out,
                         compactions=self.n_compactions,
@@ -1889,6 +1932,10 @@ class Session:
         if self.proxy is not None:
             await self.proxy.close()
             self.proxy = None
+        own = getattr(self, "_web_proxy", None)
+        if own is not None:                    # M21: web_fetch's own, when the session had none
+            await own.close()
+            self._web_proxy = None
         sync = getattr(self.trace, "sync", None)
         if sync:
             sync()
@@ -1998,10 +2045,19 @@ class Session:
                         backend=config.SANDBOX, hook_specs=self.hook_specs,
                         protect=egress.protected_from(self.hook_specs))
             self.extensions = tuple(rebuild_ext(d, live) for d in start["extensions"])
+            for d in start["extensions"]:
+                if d.get("name") == "mcp":
+                    # M21 (section 15): the prefix as recorded; servers from
+                    # today's configuration, behind today's trust.
+                    from core.mcp import config as mcp_config
+                    from ext import mcp as ext_mcp
+                    found = mcp_config.load(workspace, trusted=trusted)
+                    await ext_mcp.resume(self, d, found.servers)
         self.taint_state = None
         if self.security is not None and self.security.taint:
             self.taint_state = taint.Taint.for_session(workspace)
             self.taint_state.sources.extend(taint.sources_of(replayed.calls))
+        self._wire_mcp()
         if start.get("checkpoints"):
             # M17 (CKP-5): the file half from disk; the conversation half was
             # just rebuilt by replay, one ConversationState per send().

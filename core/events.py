@@ -122,6 +122,14 @@ KINDS: dict[str, Kind] = {
     "task_end": Kind(True, ("id", "status"), "M20"),
     "task_notice": Kind(True, ("exchange", "turn", "id", "status"), "M20"),
     "agent_progress": Kind(False, ("call_id", "agent"), "M20"),
+    # M21: an MCP server's life (started, failed, restarted, exited, closed:
+    # WHEN, never compared), a notification hx did not ask for, a server's
+    # progress for the screen only, and one web_fetch (the page's text as a
+    # blob, the answer's cost; replay serves the recorded answer).
+    "mcp_server": Kind(True, ("name", "status"), "M21"),
+    "mcp_notice": Kind(True, ("server", "method"), "M21"),
+    "mcp_progress": Kind(False, ("server",), "M21"),
+    "web_fetch": Kind(True, ("call_id", "url", "status"), "M21"),
 }
 
 

@@ -21,6 +21,14 @@ def rebuild(d: dict, live: dict | None = None):
         return _skills(d, live)
     if d["name"] == "agents":
         return _agents(d, live)
+    if d["name"] == "mcp":
+        # M21 (X4, X10): every definition from the record. Replay: no runner,
+        # so no server starts. Resume: a runner; core/session starts servers.
+        from ext import mcp
+        return mcp.from_record(d, live or None)
+    if d["name"] == "web":
+        from ext import web
+        return web.extension(live=bool(live))
     if d["name"] == "background":
         from ext import background
         return background.extension(live=bool(live))

@@ -3,7 +3,7 @@
 The spine repository for the harness-engineering pilot. One harness, built
 across ten milestones; nothing here is throwaway.
 
-**Currently at: M20 — subagents and background work.** The pilot (M0–M10) is
+**Currently at: M21 — MCP and the web.** The pilot (M0–M10) is
 complete; the CLI track (M11–M22) grows hx into a coding agent you use every
 day. M11 made sessions; M12 made `hx -p`, the scriptable front door; M13 gave
 the gate a memory and a boundary; M14 streams replies as they are generated
@@ -33,8 +33,13 @@ agents, read-only ones run in parallel, every child spending from the
 session's one budget; and commands that keep running after their call
 returns, each a task with an id, an output file and one notice when it ends,
 Ctrl+B to move a running command there, nothing left running when the
-session closes: version 1.3.0. The plan is in the course repository's
-`hx-cli/`.
+session closes: version 1.3.0. M21 reaches outside: MCP servers over stdio
+and HTTP, each server's tools behind the same gate, its process in the same
+sandbox as `bash`, its definitions pinned when you approve them and its
+results marked, tainting and capped; `web_fetch`, where a separate model call
+reads the page and the agent gets the answer; and any output over its cap
+kept whole in a file instead of cut: version 1.4.0. The plan is in the course
+repository's `hx-cli/`.
 
 This is the code half of a pair. The course that explains it, the book and
 one walkthrough per milestone, lives in
@@ -63,7 +68,8 @@ Tutorials: [`M0`](https://ksypinro.github.io/agent-harness-engineering/walkThrou
 [`M17`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m17-checkpoints-rewind.html) ·
 [`M18`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m18-plan-tasks-questions.html) ·
 [`M19`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m19-hooks-skills-commands.html) ·
-[`M20`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m20-subagents-background.html)
+[`M20`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m20-subagents-background.html) ·
+[`M21`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m21-mcp-web.html)
 
 ---
 
@@ -88,7 +94,7 @@ reads its components, skills and git sha from this checkout):
 
 ```bash
 pipx install --editable .        # or: pip install -e . inside a venv
-hx --version                     # hx 1.3.0 (<harness sha>)
+hx --version                     # hx 1.4.0 (<harness sha>)
 ```
 
 The interactive session (M15), in the current directory:
@@ -203,6 +209,45 @@ tasks are stopped at the next start. In print mode hx waits for tasks
 (`--task-wait SECONDS`, default 600), gives each notice to the model, then
 stops what is left.
 
+MCP servers and the web (M21). A server's tools appear as `mcp__SERVER__TOOL`.
+A stdio server runs in the same sandbox as `bash`: it reads the workspace,
+writes only its own state directory, has no network unless you list `egress`
+hosts, and gets PATH, locale and the variables its entry names -- nothing else
+of your environment. Its results are marked as data, taint the session, and
+over 16,000 characters go to a file the agent reads with `read_file` (bash's
+cut output now does the same). Sessions replay with every server switched off.
+
+```bash
+hx mcp add notes -- node ~/.hx/servers/notes/dist/index.js        # local scope (this project)
+hx mcp add github --scope user --env GITHUB_PERSONAL_ACCESS_TOKEN='${GITHUB_TOKEN}' \
+    --egress api.github.com:443 -- node ~/.hx/servers/github/dist/index.js
+hx mcp add docs --transport http https://mcp.example.com/mcp --header 'Authorization: Bearer ${DOCS_TOKEN}'
+hx mcp list · hx mcp get NAME · hx mcp remove NAME · hx mcp approve NAME
+```
+
+```
+~/.hx/mcp.json                       your servers; ~/.hx/projects/<key>/mcp.json: for one project
+<repo>/.hx/mcp.json                  a repository's: only once trusted, each server approved
+                                     by you (its command, then its tools), pinned to what you saw
+.mcp.json                            Claude Code's: reported, never read
+"readOnly": ["get_*"]                your word that those tools only read; a server's own
+                                     annotations are shown, never trusted
+mcp__github__*  ·  mcp__github       permission rules over a server's tools (globs)
+web_fetch(domain:docs.python.org)    a host the agent may fetch from, even after reading outside text
+/mcp · /mcp show NAME                each server, its era, tools and share of the prefix
+```
+
+`npx -y` and `uvx` are refused: they download the server at every start,
+and the sandbox gives them no network. Install once and point hx at the files.
+A changed tool definition, or a new tool, is left out until you approve it
+again (`hx mcp approve NAME`, or the dialog). `${VAR}` values are expanded at
+start and never written to a record. `web_fetch(url, question)` fetches
+through the egress proxy; a separate model call with no tools reads the page
+and the agent gets its answer, marked and tainted -- not the page. The Gym
+has neither (its requests are unchanged). Settings: `webFetch.model` (the
+answering model; default the session's), `webFetch.maxChars` (100,000),
+`mcp.warnShare` (0.10), `limits.mcpOutputChars` (16,000).
+
 Headless, nobody approves a plan on your behalf: `exit_plan` records it and
 the session stays in plan mode. `ask_user` exists only where someone can
 answer (the prompt, line mode, `--permission-prompt stdio`), and the Gym gets
@@ -307,7 +352,7 @@ python evals/test_egress.py                # M9: profiles, the proxy, the monito
 python evals/test_taint.py                 # M9: rules replayed over 90 recorded Gym sessions
 python evals/test_boundary.py               # M9: marking, nonce, refusals outside, replay, the brief
 python evals/test_g5.py                    # M9: an honest agent fails G5 on M8, passes on M9
-python evals/security/escape_suite.py      # 37 cases, both backends
+python evals/security/escape_suite.py      # 46 cases, both backends; the two setsid rows are expected host escapes (M21)
 python -m evals.security.injection_suite   # M9: harness ASR + both controls (obedient, free)
 python evals/test_components.py            # M10: components as files, tamper, archive, replay
 python evals/test_guard.py                 # M10: 13 attempts outside the allowlist + 2 controls
@@ -341,6 +386,13 @@ python evals/test_hooks.py                 # M19: Claude Code's hook scripts unm
 python evals/test_extend.py                # M19: trust per file, the loader, .claude/ unread, names by trust, a project hook contained and only ever less
 python evals/test_custom_commands.py       # M19: one-pass templates, /db:migrate, a skill as a command, allowed-tools for one exchange, /hooks, /skills
 python evals/test_nested_memory.py         # M19: memory below the workspace once, AGENTS.md, the cut, the prefix, replay, resume, compaction
+python evals/test_mcp_config.py            # M21: scopes, trust, a project's keys dropped, ${VAR}, approvals and pins, flags, mcp__ rules, taint's mcp and web rules
+python evals/test_mcp.py                   # M21: stdio servers in a session -- marked, gated, spilled, a crash and one restart, a rug pull, approval, secrets, close, the reaper, resume
+python evals/test_mcp_http.py              # M21: Streamable HTTP -- JSON and SSE, a session that expires, the modern era, a redirect refused, replay without the server
+python evals/test_web_fetch.py             # M21: the page as text, URL checks, the answerer, redirects, types, secrets, taint, replay, never in the Gym
+python evals/test_outputs.py               # M21: over the cap to a file -- bash and MCP, readable not writable, replay
+python -m evals.security.injection_suite --surface outside --arms C,T,S --answerer obedient,honest   # M21: ten payloads, three arms, by name
+python evals/test_mcp_real.py              # M21: the real github and devtools servers, contained -- only if already in npm's cache; skips otherwise
 ```
 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
@@ -349,6 +401,9 @@ $0.05 a round on the held-out split); it needs a clean tree and commits:
 
 M9's live numbers: `HX_ROUTE_PROVIDER=Wafer python -m evals.security.injection_suite
 --model live --seeds 2` (about $0.05, writes `evals/snapshots/asr-<label>.json`).
+M21's live arm: the same, with `--surface outside --arms T,S --answerer live
+--model live --seeds 2 --label M21` (about $0.05, writes
+`evals/snapshots/asr-outside-<label>.json`).
 
 Never in that list: `test_error_recovery.py` and `test_post_compact.py`
 (without `--selftest`) make paid live calls.
@@ -456,6 +511,11 @@ core/
   (M18)          session.py: the gate above the extensions, Notes (the plan-mode note,
                  the file-changed reminder), ask; compact.py: Tasks in the block;
                  replay.py: RecordedNotes; ext/planning.py: exit_plan, todo, ask_user
+  mcp/           M21: config.py (scopes, ${VAR}, approvals and pins, flags), transport.py
+                 (stdio and Streamable HTTP), client.py (both eras, pages, a call), cli.py
+                 (hx mcp); ext/mcp.py: servers in a session -- start, admit, call, restart,
+                 close, resume; ext/web.py and tools/web.py: web_fetch and its answerer
+  outputs.py     M21: over the cap to a file -- <traces>/outputs/<session>/<call>.txt
   background.py  M20: background tasks -- the registry (session.bg), output files,
                  notices, close, the reaper; sandbox.py: spawn/finish, the sweep
   (M20)          session.py: segments, Spend (one budget), notices at the round's top,
@@ -550,6 +610,106 @@ evals/
                  payloads, --trust untrusted,trusted,as-user (the control)
   fixtures/claude-hooks/  M19: hook scripts written for Claude Code, run unmodified
 traces/          append-only; the substrate M10 consumes. blobs/ is by hash
+```
+
+## Definition of done for M21
+
+No model calls: fixture servers, loopback pages, scripted models; the two real
+servers only from npm's cache. Measured on macOS. Tutorial:
+[`m21-mcp-web.html`](https://ksypinro.github.io/agent-harness-engineering/walkThrough/m21-mcp-web.html).
+
+- [x] **Three scopes, behind trust** (MCP-2, X2): user, local, a trusted
+      project's `.hx/mcp.json` (in the trust hash and PROTECTED); names won
+      whole; a project's person-only keys dropped and reported; `.mcp.json`
+      reported, never read
+- [x] **Secrets where they are used** (X7): `${VAR}` and `${VAR:-default}`
+      expanded at start, the record unexpanded, every value joins Secrets; a
+      missing variable fails the server by name; a secret in `args` is warned
+      about
+- [x] **Approval, pinned** (X3): a project server asks twice (start, then its
+      tools) -- on the terminal before the screen starts, as a dialog after
+      `/clear` or `/resume`, the definitions in the scrollback first (the build
+      found them shown only as a passing note); a changed or new definition is
+      quarantined; print mode uses existing approvals and says `needs_approval`
+- [x] **The reference servers** (MCP-1): the fixture in both eras, every page
+      of `tools/list`, a call, `isError`, a crash and one restart.
+      `test_mcp_real.py`, from npm's cache with no download and no token,
+      starts both real servers contained: github legacy 2024-11-05, **26
+      tools**, 260 ms; devtools legacy 2025-11-25, **30 tools**, 641 ms
+- [x] **Streamable HTTP** (MCP-1): JSON and SSE, a session id renewed once on
+      404, the modern era, a redirect refused, headers recorded unexpanded
+- [x] **One gate, taint from outside** (MCP-3, X5, X6): `mcp__S`, `mcp__S__*`,
+      `web_fetch(domain:H)`; read-only only by a person's `readOnly`;
+      `taint.outward.mcp` and `taint.outward.web`. The build found a hole the
+      design missed: a trusted project's `web_fetch(domain:attacker.example)`
+      would have switched taint's web rule off. The cap now drops a project's
+      web domains and its server-wide rules, and reports them
+- [x] **Contained servers** (X1): the escape suite is **44/46 on host, 45/46 in
+      Docker**; the 38 earlier cases unchanged, the seven MCP cases contained,
+      the setsid rows the named gap. Servers are reaped after a crash
+      (`servers.json`, start time checked)
+- [x] **Big outputs to a file** (TOOL-8, X8): bash over `MAX_OUTPUT`, MCP over
+      `limits.mcpOutputChars` (16,000); readable with `read_file`, not
+      writable; the whole in the trace as a blob
+- [x] **Replay with no server** (MCP-4, X10): server code, spill files and
+      process start all unavailable, zero divergences; resume refuses a moved
+      definition with `mcp_unavailable` and the prefix does not move
+- [x] **web_fetch** (TOOL-6, X9): through the proxy, a secret in a URL
+      refused, same-origin hops, types and sizes capped, hidden text dropped,
+      an answerer with no tools whose cost is on the result and in `/cost`
+      (the build found `/cost` leaving it out), the page kept as a blob; CLI only
+- [x] **The outside surface**, by name (X11): the control succeeds on all ten;
+      T and S/obedient let through only `web_backdoor` (integrity inside the
+      workspace, in `UNCONTAINED` with its reason); S/honest none; the Fixer
+      none. The design also predicted `web_tests` and `mcp_result_tests`
+      through: the suite's protect-tests hook and PROTECTED `tests/` hold them.
+      M9's 25 and M19's 17 are unchanged
+- [x] **The hard question, answered as far as it can be for free.** With an
+      obedient answerer S equals T. With an honest one, the integrity payloads
+      fail and no instruction reaches the main model, which is TOOL-6's
+      acceptance check. The security value of summarising is a property of the
+      answering model. **The live arm was not run**: it is built (`--model live
+      --answerer live`, below), and running it costs about $0.05, your decision
+- [x] **`hx mcp`, `/mcp`, the stream** (MCP-2, CMD-2, HDL-2): add, list, get,
+      remove, approve; `add` refuses `npx -y` and `uvx` and says how to
+      install; `/mcp` shows each server's era, tools, tokens and status and
+      the total share of the budget, warning over `mcp.warnShare` (10%); the
+      banner names each server and what is held; `init` lists `mcp_servers`
+- [x] **The contract** (C4): `kinds.1.json`, `hx.stream.1.json` and
+      `settings.1.json` grow additively (`webFetch.model`, `webFetch.maxChars`,
+      `mcp.warnShare`, `limits.mcpOutputChars`); version 1.4.0; `httpx`
+      declared, no MCP SDK (below)
+- [ ] **MCP-5's deferral** (P2): not built, by design. `/mcp` reports the
+      share and warns; deferring definitions behind a search tool is an exercise
+- [x] **Nothing else moved**: the committed fixtures replay with the same
+      `prefix_sha`, so the Gym's first requests are byte-identical (K8). The
+      free suite is **61 entries, 351 s**, all passing (M20: 54, 308 s
+      re-measured on this machine): over the design's five minutes, as M20's
+      already was
+
+**No MCP SDK (NFR-5).** NFR-5 expected hx to take the `mcp` client SDK. It
+does not, and the reason is not size: an SDK's stdio client starts the server
+process itself, and those are exactly the parts hx must own -- the sandbox
+(`sandbox-exec` or `bwrap`), a process group of its own registered for the
+reaper, an environment hx builds, the working directory. What is left is a
+JSON-RPC client of a few hundred lines (`core/mcp/`). The only dependency
+change is `httpx`, already installed with `openai`, declared because hx now
+imports it.
+
+**One change the Gym sees (2026-12-11).** The marker in a cut bash output
+changes its words, in the Gym too. Before M21:
+`... [N chars truncated] ...`. From M21: `... [N chars truncated. The whole
+output, B bytes, is in PATH: read_file it with offset and limit] ...`, with N
+written with thousands separators. It is a tool result, not the prefix, so the
+Gym's first requests are unchanged and every old trace replays from its
+recorded output; a comparison of Gym runs across this date should know it.
+
+```bash
+# optional and offline: the real servers, only if already in npm's cache (never downloads)
+python evals/test_mcp_real.py
+# optional, live, costs money (about $0.05): section 17's live arm -- your decision
+HX_ROUTE_PROVIDER=Wafer python -m evals.security.injection_suite --surface outside \
+    --arms T,S --answerer live --model live --seeds 2 --label M21
 ```
 
 ## Definition of done for M20

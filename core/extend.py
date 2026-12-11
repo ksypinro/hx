@@ -27,7 +27,7 @@ from . import trust as tr
 
 SOURCES = ("operator", "user", "local", "project")           # most trusted first
 FOREIGN = (".claude/settings.json", ".claude/settings.local.json", ".claude/skills",
-           ".claude/commands", ".claude/agents")
+           ".claude/commands", ".claude/agents", ".mcp.json")
 TRUSTED = ("trusted", "flag")
 
 
@@ -116,7 +116,8 @@ def load(ws: Path, eff, trust_state: str, *, bare: bool = False,
         out.hooks += hk.from_settings(source, event, i, group)
 
     # skills and commands: roots in order of trust; the project's only if trusted
-    if not trusted and any(r.startswith((".hx/hooks/", ".hx/skills/", ".hx/commands/", ".hx/agents/"))
+    if not trusted and any(r.startswith((".hx/hooks/", ".hx/skills/", ".hx/commands/", ".hx/agents/",
+                                         ".hx/mcp.json"))
                            for r in tr.config_files(ws)):
         out.ignored.append({"path": ".hx/", "why": trust_state})   # untrusted | changed
     out.skills, shadowed = sk.discover_sources(skill_roots(ws, trusted))
@@ -127,7 +128,8 @@ def load(ws: Path, eff, trust_state: str, *, bare: bool = False,
 
     for rel in FOREIGN:                       # reported, never read (PR-9: hx's names)
         if (ws / rel).exists():
-            out.ignored.append({"path": rel, "why": "not read: hx reads .hx/"})
+            out.ignored.append({"path": rel, "why": "not read: hx reads .hx/"
+                                + ("mcp.json" if rel == ".mcp.json" else "")})
     return out
 
 

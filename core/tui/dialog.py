@@ -214,3 +214,49 @@ def render(a: Ask, armed: bool) -> list[tuple[str, str]]:
             a.kind, "  what should hx do instead? Enter sends · Esc = plain No")
     out.append(("class:dim", hint))
     return out
+
+
+# ---------- M21: an MCP server's two-step approval (walkthrough section 07) --------
+
+def mcp_text(step: str, p: dict) -> tuple[str, list[str]]:
+    """(what to show, the options). Every definition as the model will see it,
+    the flagged ones first; the variables by name, never their values."""
+    gets = ", ".join(p.get("gets") or ()) or "no variables"
+    head = [f"MCP server {p['name']} · {p['source']} · {p.get('path', '')}",
+            f"  runs     {p.get('runs', '')}",
+            f"  gets     {gets}",
+            f"  sandbox  {p.get('sandbox', '')}"]
+    if step == "start":
+        return ("\n".join(head), ["Yes, start it to see its tools",
+                                  "No, not in this session",
+                                  "Never (until its configuration changes)"])
+    tools = sorted(p.get("tools") or (), key=lambda t: (not t.get("flags"), t["name"]))
+    for t in tools:
+        mark = " [new]" if t.get("new") else ""
+        head.append(f"  - {t['name']}{mark} · ~{t.get('tokens', 0):,} tokens")
+        for f in t.get("flags") or ():
+            head.append(f"      ! {f}")
+        d = " ".join(str(t.get("description") or "").split())
+        head.append(f"      {d[:300]}{'…' if len(d) > 300 else ''}")
+    n = len(tools)
+    if step == "changed":
+        return ("\n".join([*head, "  these definitions changed or are new since you approved"]),
+                [f"Give the changed {n} to the model", "No, leave them out (ask next session)"])
+    return ("\n".join(head), [f"Give these {n} tools to the model",
+                              "No, none of them (ask next session)"])
+
+
+def mcp_answer(step: str, n) -> object:
+    """A 1-based option number (or anything else, a no) as ext/mcp reads it."""
+    if not isinstance(n, int) or isinstance(n, bool):
+        return None
+    if step == "start":
+        return {1: "yes", 3: "never"}.get(n)
+    return "all" if n == 1 else None
+
+
+def mcp_ask(step: str, p: dict) -> Ask:
+    text, opts = mcp_text(step, p)
+    title = ("start this MCP server?" if step == "start"
+             else "give these MCP tools to the model?")
+    return Ask("choice", title, p["name"], "the server's description is above", opts)

@@ -52,3 +52,8 @@ class ToolResult:
     cost_usd: float | None = None
     """M20 (A1): what an agent call's child spent. Recorded on tool_call_end;
     the parent's ledger settles it when the result arrives, live and in replay."""
+
+    spilled: dict | None = None
+    """M21 (TOOL-8): the whole output, when it was over its cap -- {path,
+    bytes, sha}. `output` is then the preview the model saw. Recorded on
+    tool_call_end with the whole as a blob; replay never reads the file."""

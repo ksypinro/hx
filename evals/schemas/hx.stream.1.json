@@ -35,7 +35,11 @@
     "permission_mode": {"type": ["string", "null"], "description": "M13: the effective permission mode (HDL-2)."},
     "trust": {"type": ["string", "null"], "description": "M13: none, untrusted, changed, trusted, flag or bare."},
     "streaming": {"type": "boolean", "description": "M14: replies are streamed (someone is watching: --verbose or --include-partial-messages)."},
-    "partial_messages": {"type": "boolean", "description": "M14: --include-partial-messages."}
+    "partial_messages": {"type": "boolean", "description": "M14: --include-partial-messages."},
+    "mcp_servers": {"type": "array", "description": "M21: each MCP server and how it started; never a value.",
+                    "items": {"type": "object", "required": ["name", "status"],
+                              "properties": {"name": {"type": "string"}, "status": {"type": "string"},
+                                             "source": {"type": "string"}, "error": {"type": "string"}}}}
    }
   },
   "partial": {

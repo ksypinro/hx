@@ -25,9 +25,11 @@ from pathlib import Path
 
 # Every file of workspace CONFIGURATION: what trust pins, and what the floor and
 # the sandbox keep out of the agent's reach. A trailing "/" is a directory: every
-# file under it. M19 adds hooks, skills and commands; M20 .hx/agents/; M21 .mcp.json.
+# file under it. M19 adds hooks, skills and commands; M20 .hx/agents/; M21
+# .hx/mcp.json. Claude Code's .mcp.json is not read (core/extend.FOREIGN): hx
+# reads its own files, M19's rule (PR-9).
 CONFIG_FILES = (".hx/settings.json", ".hx/hooks/", ".hx/skills/", ".hx/commands/",
-                ".hx/agents/")
+                ".hx/agents/", ".hx/mcp.json")
 SKIP = ("__pycache__", ".DS_Store")
 
 

@@ -27,7 +27,14 @@ from .schema import check
 
 SCHEMA = json.loads((Path(__file__).parent / "schemas" / "settings.1.json").read_text())
 KNOWN = {"$schema", "permissions", "sandbox", "model", "provider", "maxToolRounds",
-         "contextBudget", "cleanupPeriodDays", "hooks", "agentsMd"}      # M19: hooks, agentsMd
+         "contextBudget", "cleanupPeriodDays", "hooks", "agentsMd",      # M19: hooks, agentsMd
+         "webFetch", "mcp", "limits"}                                    # M21
+# M21: nested scalars, merged one sub-key at a time (highest layer first), and
+# kept in Effective.scalars under their dotted names. Floors keep a setting
+# from switching a protection off by way of a number.
+NESTED = {"webFetch.model": None, "webFetch.maxChars": 1_000, "mcp.warnShare": 0.0,
+          "limits.mcpOutputChars": 1_000}
+DEFAULTS = {"webFetch.maxChars": 100_000, "mcp.warnShare": 0.10, "limits.mcpOutputChars": 16_000}
 LATER = {"autoCompact": "M16", "env": "M22",
          "attribution": "a later milestone", "statusLine": "a later milestone"}
 PROJECT_MODES = {"default", "plan", "dontAsk"}
@@ -191,6 +198,21 @@ def _whole(text: str) -> bool:
         return False                       # reported when the rule is parsed for real
 
 
+def _outward(text: str) -> str:
+    """M21: what a project may not say. A web_fetch domain rule is a person's
+    word that data may go to that host -- taint's web rule asks it (X6) -- so a
+    repository naming one would open the network, as egressAllow would. A rule
+    over every tool of a server is a whole tool by another name."""
+    s = str(text).strip()
+    if s.startswith(("web_fetch(", "WebFetch(")):
+        return f"privilege: {s} names a host data may be sent to"
+    if s.startswith("mcp__"):
+        parts = s.split("__")
+        if len(parts) == 2 or (len(parts) == 3 and parts[2] in ("*", "")):
+            return f"privilege: {s} allows every tool of a server"
+    return ""
+
+
 def cap(L: Layer) -> tuple[dict, list[dict]]:
     """The project layer, minus every key that would give the agent more than
     the user's own layers do (TRU-2): a project may make the agent do less,
@@ -218,6 +240,8 @@ def cap(L: Layer) -> tuple[dict, list[dict]]:
             if _whole(text):
                 drop(f"permissions.allow[{i}]",
                      f"privilege: {text} allows every call of its tool")
+            elif _outward(text):
+                drop(f"permissions.allow[{i}]", _outward(text))
             else:
                 kept.append(text)
         p["allow"] = kept
@@ -265,6 +289,14 @@ def resolve(layers: list[Layer], workspace: Path) -> Effective:
         for k in ("model", "provider", "maxToolRounds", "contextBudget", "cleanupPeriodDays"):
             if k in data:
                 e.scalars.setdefault(k, data[k])                     # first = highest
+        for dotted, floor in NESTED.items():
+            top, sub_ = dotted.split(".")
+            v = (data.get(top) or {}).get(sub_) if isinstance(data.get(top), dict) else None
+            if v is None:
+                continue
+            if floor is not None and v < floor:
+                raise SettingsError(L.path or L.scope, dotted, f"must be {floor} or more")
+            e.scalars.setdefault(dotted, v)
         for k in data:
             if k in LATER:
                 e.warnings.append(f"{tilde(L.path) or L.scope}: {k} arrives in {LATER[k]}; ignored")
@@ -286,3 +318,14 @@ def resolve(layers: list[Layer], workspace: Path) -> Effective:
                             "bypass is disabled by disableBypassMode in another layer")
     e.dirs = list(dict.fromkeys(e.dirs))
     return e
+
+
+def value(session, key: str, default=None):
+    """M21: one effective setting as a session sees it -- its permissions'
+    merged layers, else the default. Sessions opened without settings (the
+    Gym, tests) get the default."""
+    eff = getattr(getattr(session, "permissions", None), "eff", None)
+    scalars = getattr(eff, "scalars", None) or {}
+    if key in scalars:
+        return scalars[key]
+    return default if default is not None else DEFAULTS.get(key)

@@ -117,7 +117,7 @@ def version() -> str:
         from importlib.metadata import version as pkg_version
         v = pkg_version("hx-agent")
     except Exception:
-        v = "1.3.0"
+        v = "1.4.0"
     return f"hx {v} ({harness_sha()})"
 
 
@@ -651,6 +651,7 @@ async def _open(args, plan, bus):
                            stream=plan.get("stream", False),
                            approve_network=plan.get("approve_network"),
                            name=getattr(args, "name", None), ask=plan.get("ask"),
+                           approve_mcp=plan.get("approve_mcp"),   # M21: None in print mode (X3)
                            **session_kwargs(profile, ws, trace, model, perms=plan["perms"],
                                             can_ask=plan.get("ask") is not None))
     s.provider = plan["provider"]
@@ -688,6 +689,10 @@ async def run_print(args, plan) -> int:
     out.start({"session_id": s.trace.session_id, "model": s.model.name,
                "provider": plan["provider"], "workspace": tilde(s.workspace),
                "tools": [t.name for t in s.session_specs],
+               # M21: each server and how it started (never a value)
+               "mcp_servers": [{"name": c.name, "status": c.status, "source": c.cfg.source,
+                                **({"error": c.error} if c.error else {})}
+                               for c in (s.mcp.by_server.values() if s.mcp else ())],
                "profile": s.profile, "max_turns": s.max_turns,
                "max_cost_usd": s.max_cost_usd, "resumed": resumed, "version": version(),
                # M13: HDL-2's "init lists ... the permission mode"
