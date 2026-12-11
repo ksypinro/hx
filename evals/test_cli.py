@@ -378,6 +378,8 @@ def test_profile_is_the_gyms():
     from ext import agents as ag, background, subagent
     m20 = [subagent.agents_extension(dict(ag.BUILTINS)).to_json(),
            background.extension().to_json()]
+    from ext import web                       # M21: web_fetch, CLI only (K8)
+    m20.append(web.extension().to_json())
     assert full["extensions"] == [e.to_json() for e in exts] + [planning] + m20, \
         "not the Gym's extensions"
     assert full["tool_shapes"] == 3

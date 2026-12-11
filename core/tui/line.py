@@ -76,7 +76,16 @@ async def main(args, plan, ws) -> int:
             return Reply(n)
         return Reply(None, a)
 
-    plan.update(approve=approve, approve_network=approve_network, ask=ask)
+    async def approve_mcp(step, payload):
+        """M21: a server's two steps, as numbered lines."""
+        from .dialog import mcp_answer, mcp_text
+        text, opts = mcp_text(step, payload)
+        q = "\n".join([f"? {text}", *(f"  {i}. {o}" for i, o in enumerate(opts, 1))])
+        a = (await answer(q) or "").strip()
+        return mcp_answer(step, int(a) if a.isdigit() else None)
+
+    plan.update(approve=approve, approve_network=approve_network, ask=ask,
+                approve_mcp=approve_mcp)
     s, resumed = await cli._open(args, plan, Events())
     view = LiveRenderer(sys.stdout, Style.detect(sys.stdout))
     sub = s.events()

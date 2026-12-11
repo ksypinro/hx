@@ -68,10 +68,28 @@ class Unit:
     builtin: str                   # hx's own name for it: shell.ok, path.ok, shell.network.curl
     words: tuple = ()              # bash: the node, wrappers stripped
     path: Path | None = None       # path tools and redirects: the RESOLVED path
+    host: str | None = None        # M21: web_fetch's host
 
 
-def units_of(call, box) -> list[Unit]:
+def units_of(call, box, *, mcp: dict | None = None) -> list[Unit]:
+    """mcp: qualified name -> what the session knows about the tool (ext/mcp.py)."""
     args = call.args or {}
+    if call.name.startswith("mcp__"):
+        # M21 (X5). The order is the policy: a server may make a tool stricter;
+        # only a person may make it a reader; otherwise it is an mcp unit.
+        t = (mcp or {}).get(call.name) or {}
+        if t.get("ask_always"):                   # the server asked to be asked: tightening
+            return [Unit(call.name, "outward", "mcp.requires_interaction")]
+        if t.get("read_only"):                    # a PERSON declared it
+            return [Unit(call.name, "read", "mcp.read_only")]
+        return [Unit(call.name, "mcp", f"mcp.{call.name}")]
+    if call.name == "web_fetch":
+        from urllib.parse import urlsplit
+        try:
+            host = (urlsplit(str(args.get("url", ""))).hostname or "").lower()
+        except ValueError:
+            host = ""
+        return [Unit("web_fetch", "network", "web.fetch", host=host or None)]
     if call.name == "bash":
         cmd = str(args.get("cmd", ""))
         if len(cmd) > MAX_JUDGED:
@@ -142,13 +160,15 @@ def categorize(words: list[str], box) -> Unit:
 # ---------- modes (section 12) -----------------------------------------------
 
 A, Q, D = ALLOW, ASK, DENY
-MODE_TABLE = {           # read  edit  exec  destructive  network  unlisted
-    "default":     dict(read=A, edit=Q, exec=A, destructive=Q, network=Q, unlisted=Q),
-    "acceptEdits": dict(read=A, edit=A, exec=A, destructive=Q, network=Q, unlisted=Q),
-    "plan":        dict(read=A, edit=D, exec=D, destructive=D, network=D, unlisted=D),
-    "dontAsk":     dict(read=A, edit=D, exec=A, destructive=D, network=D, unlisted=D),
-    "bypass":      dict(read=A, edit=A, exec=A, destructive=A, network=A, unlisted=A),
+MODE_TABLE = {   # read  edit  exec  destructive  network  unlisted  mcp (M21)
+    "default":     dict(read=A, edit=Q, exec=A, destructive=Q, network=Q, unlisted=Q, mcp=Q),
+    "acceptEdits": dict(read=A, edit=A, exec=A, destructive=Q, network=Q, unlisted=Q, mcp=Q),
+    "plan":        dict(read=A, edit=D, exec=D, destructive=D, network=D, unlisted=D, mcp=D),
+    "dontAsk":     dict(read=A, edit=D, exec=A, destructive=D, network=D, unlisted=D, mcp=D),
+    "bypass":      dict(read=A, edit=A, exec=A, destructive=A, network=A, unlisted=A, mcp=A),
 }
+# M21: the mcp column is the unlisted column, cell for cell. It is a column of
+# its own for the WORDS: the dialog and the denial say what an MCP tool is.
 # `outward` is not in the table on purpose: it is asked in every mode (P4), and
 # plan's and dontAsk's ceilings turn that ask into a deny.
 MODES = tuple(MODE_TABLE)
@@ -173,6 +193,8 @@ WHY = {
     "exec": "{b} runs a program; this mode does not run programs.",
     "outward": ("{b} is outward-facing and cannot be undone from here, so it is asked "
                 "about in every permission mode (GIT-4)."),
+    "mcp": ("{b} is a tool from an MCP server: another program, which can do whatever its "
+            "server can, and whose description was written by that server."),
 }
 PLAN_WHY = ("plan mode is read-only: this call would change something or run a program. "
             "Keep researching; when you know what you would change and how you will check "
@@ -187,7 +209,14 @@ def _why(u: Unit) -> str:
         what = (" ".join(u.words) if u.tool == "bash" else
                 f"edit_file {u.path.name if u.path else ''}").strip()
         return WHY["edit"].format(what=what or "this call")
-    b = " ".join(u.words[:2]) if u.category == "outward" else (u.words[0] if u.words else u.tool)
+    b = (" ".join(u.words[:2]) if u.category == "outward" else
+         (u.words[0] if u.words else "")) or u.tool
+    if u.builtin == "mcp.requires_interaction":
+        return (f"{u.tool}'s server asks that every use of it be confirmed by a person "
+                "(requiresUserInteraction), so it is asked about in every mode.")
+    if u.category == "network" and u.tool == "web_fetch":
+        return (f"web_fetch reaches {u.host or 'the network'}, and what it sends there "
+                "leaves this machine.")
     if u.builtin == "shell.too_long":
         return (f"the command is over {MAX_JUDGED:,} characters: too long to judge, "
                 "so it is asked about in every mode.")
@@ -223,6 +252,10 @@ def suggest(u: Unit, ws: Path | None = None) -> Suggestion | None:
     matches `sed -n '1e rm -rf ~'` (GNU sed's e runs a command). No prefix
     grammar can see inside a word. That is PR-4: rules are conveniences, the
     sandbox is the boundary, and the person approving reads the rule."""
+    if u.tool.startswith("mcp__") and u.category == "mcp":
+        return Suggestion(u.tool, "project")      # M21: this tool, never the whole server
+    if u.tool == "web_fetch":
+        return Suggestion(f"web_fetch(domain:{u.host})", "project") if u.host else None
     if u.category not in PERSISTENT | PER_SESSION or u.builtin == "shell.too_long":
         return None
     if u.tool == "edit_file":
@@ -276,6 +309,7 @@ class Permissions:
         self.learn_to = learn                # a LocalFile, or None: learn for the session only
         self.label = label
         self.workspace: Path | None = None   # set by the session; anchors suggestions
+        self.mcp: dict = {}                  # M21: qualified name -> what ext/mcp knows
 
     @classmethod
     def builtin(cls, mode: str = "acceptEdits") -> "Permissions":
@@ -293,6 +327,7 @@ class Permissions:
         p.rules = {t: list(v) for t, v in self.rules.items()}
         p.mode = p.started_in = mode_name(mode)
         p.workspace = self.workspace
+        p.mcp = self.mcp
         return p
 
     # -- the mode, mid-session (M15, walkthrough section 13) --
@@ -328,7 +363,7 @@ class Permissions:
         d = policy.floor(call, box, secrets)                       # 1
         if d is not None:
             return replace(d, source="floor", mode=self.mode)
-        units = units_of(call, box)
+        units = units_of(call, box, mcp=self.mcp)
         pairs = [(u, self._one(u)) for u in units]
         d = max((x for _, x in pairs), key=lambda x: SEVERITY[x.outcome])   # first among the worst
         if d.outcome == ALLOW and taint is not None:               # 6, M9 unchanged
@@ -352,6 +387,9 @@ class Permissions:
         r = self._first(ALLOW, u)                                  # 4
         if r is not None:
             return self._by_rule(ALLOW, r, u)
+        if u.tool == "web_fetch" and self.names_host(u.host):    # 4, M21: the allowlist
+            return Decision(ALLOW, "egress.allow", "", category=u.category,
+                            source="egress.allow", mode=self.mode)
         outcome = MODE_TABLE[self.mode][u.category]                # 5
         if outcome == DENY:                                        # plan's and dontAsk's own denials
             rule, why = (("mode.plan", PLAN_WHY) if self.mode == "plan" else
@@ -359,6 +397,18 @@ class Permissions:
             return Decision(DENY, rule, why, category=u.category, source="mode", mode=self.mode)
         return Decision(outcome, u.builtin, "" if outcome == ALLOW else _why(u),
                         category=u.category, source="mode", mode=self.mode)
+
+    def names_host(self, host: str | None) -> bool:
+        """M21: a domain: rule that allows the host, or the egress allowlist --
+        a person's statement that data may go there. Taint's web rule asks
+        this too (X6)."""
+        if not host:
+            return False
+        if any(a.rsplit(":", 1)[0].lower() == host
+               for a in getattr(self.eff, "egress_allow", ()) or ()):
+            return True
+        u = Unit("web_fetch", "network", "web.fetch", host=host)
+        return self._first(ALLOW, u) is not None
 
     def _first(self, tier: str, u: Unit):
         return next((r for r in self.rules[tier] if rules.matches(r, u)), None)

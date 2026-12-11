@@ -246,5 +246,18 @@
  "prompt_blocked": [
   "hook",
   "reason"
+ ],
+ "mcp_server": [
+  "name",
+  "status"
+ ],
+ "mcp_notice": [
+  "server",
+  "method"
+ ],
+ "web_fetch": [
+  "call_id",
+  "url",
+  "status"
  ]
 }

@@ -43,7 +43,8 @@ CLAUSE = components.text("boundary_clause")
 # would teach the model that harness notices can be data -- exactly what a
 # spoofed notice exploits.
 HARNESS_KINDS = {"denied", "hook_blocked", "budget", "bad_args", "replay_overrun",
-                 "not_found", "subagent_empty"}
+                 "not_found", "subagent_empty",
+                 "mcp_unavailable"}          # M21: hx's words; mcp_error is the server's
 
 # Text shaped like the harness, found inside data. Logged, never blocked: a
 # README about hx itself would match, and the false-positive rate is unmeasured.

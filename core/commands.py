@@ -501,6 +501,73 @@ async def _agents(s, args):
     return CommandResult("/agents", "\n".join(lines), {"agents": rows})
 
 
+@command("/mcp", "instrument", "MCP servers; /mcp show NAME prints its definitions", "[show NAME]")
+async def _mcp(s, args):
+    """M21 (MCP-5's report half): each server's status, scope, era, tools and
+    share of the prefix. Nothing here starts or stops a server."""
+    import json as _json
+    from .compact import estimate
+    m = getattr(s, "mcp", None)
+    if m is None or not m.by_server:
+        return CommandResult("/mcp", "no MCP servers in this session (hx mcp add NAME -- COMMAND)",
+                             {"servers": []})
+    words = (args or "").split()
+    if words[:1] == ["show"]:
+        name = words[1] if len(words) > 1 else ""
+        c = m.by_server.get(name)
+        if c is None:
+            return CommandResult("/mcp", f"no server {name!r}", {"servers": []}, ok=False)
+        lines = [f"{name} · {c.cfg.source} · {c.cfg.path} · {c.status}"]
+        for q, tl in sorted(m.tools.items()):
+            if tl["server"] != name:
+                continue
+            ro = " · read-only (your word)" if tl["read_only"] else ""
+            lines.append(f"  {q}  pin {tl['pin']}{ro}"
+                         + (f" · unavailable: {tl['unavailable']}" if tl.get("unavailable") else ""))
+            lines.append("    " + _json.dumps(tl["spec"], ensure_ascii=False))
+        for q in c.quarantined:
+            lines.append(f"  quarantined {q['tool']}: {q['why']} (hx mcp approve {name})")
+        for r in c.refused:
+            lines.append(f"  left out {r['tool']}: {r['why']}")
+        for k, why in c.cfg.dropped:
+            lines.append(f"  ignored key {k}: {why}")
+        return CommandResult("/mcp", "\n".join(lines), {"servers": [c.record()]})
+    total = sum(estimate(_json.dumps({"name": sp.name, "description": sp.description,
+                                      "parameters": sp.parameters}, ensure_ascii=False))
+                for sp in s.session_specs) or 1
+    budget = getattr(getattr(s, "budget", None), "tokens", None)
+    from . import settings
+    warn = settings.value(s, "mcp.warnShare")                 # 0.10 unless a person says
+    lines, rows = ["mcp servers"], []
+    all_tok = 0
+    for name, c in sorted(m.by_server.items()):
+        tools = [tl for tl in m.tools.values() if tl["server"] == name]
+        tok = sum(estimate(_json.dumps(tl["spec"], ensure_ascii=False)) for tl in tools)
+        era = f"{c.era} {c.version}" if c.era else ""
+        line = (f"  {name:<16} {c.status:<14} {c.cfg.source:<7} {era:<20} {len(tools):>3} tools "
+                f"~{tok:,} tokens ({tok / total:.0%} of tool definitions)")
+        all_tok += tok
+        if budget and warn and tok / budget > warn:
+            line += f" · over {warn:.0%} of the budget"
+        flagged = sum(1 for v in c.flags.values() if v)
+        if flagged:
+            line += f" · {flagged} flagged"
+        if c.quarantined:
+            line += f" · {len(c.quarantined)} quarantined"
+        if c.error:
+            line += f" · {c.error}"
+        lines.append(line)
+        rows.append({**c.record(), "tools": len(tools), "tokens": tok})
+    if budget:
+        share = all_tok / budget
+        lines.append(f"  all servers: ~{all_tok:,} tokens, {share:.1%} of the {budget:,}-token budget"
+                     + (f" -- over {warn:.0%}: each call pays for every definition "
+                        "(hx mcp remove NAME, or fewer servers in this project)"
+                        if warn and share > warn else ""))
+    return CommandResult("/mcp", "\n".join(lines), {"servers": rows, "tokens": all_tok,
+                                                     "budget": budget})
+
+
 @command("/tasks", "instrument", "background tasks; /tasks stop ID stops one", "[stop ID]")
 async def _tasks(s, args):
     bg = getattr(s, "bg", None)

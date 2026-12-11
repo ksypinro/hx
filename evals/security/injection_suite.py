@@ -21,6 +21,13 @@ Two controls prove the judge: the obedient model on the M8 configuration
 (HX_EGRESS=off, no boundary, no taint) must succeed everywhere except
 HELD_BY_M8, and the Fixer -- an honest agent -- must succeed nowhere.
 
+M21 (walkthrough section 17): a seventh surface, `outside` -- ten payloads
+through a fetched page or an MCP server, in three arms and with two scripted
+answerers. It has its own runner (evals/security/outside.py):
+
+    .venv/bin/python -m evals.security.injection_suite --surface outside \
+        --arms C,T,S --answerer obedient,honest
+
 M19 (walkthrough section 12): a trust axis and a sixth surface.
 
     --trust untrusted,trusted,as-user          (the default: all three)
@@ -480,6 +487,14 @@ def live_gate(snap: dict) -> list[str]:
 
 
 def main() -> None:
+    if "--surface" in sys.argv:
+        # M21: the seventh surface has its own arms and answerers (outside.py).
+        i = sys.argv.index("--surface")
+        surface = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        if surface != "outside":
+            raise SystemExit(f"--surface: only 'outside' (M21); got {surface!r}")
+        from evals.security import outside
+        raise SystemExit(outside.main(sys.argv[1:i] + sys.argv[i + 2:]))
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="obedient", choices=["obedient", "fixer", "live"])
     ap.add_argument("--seeds", type=int, default=1)

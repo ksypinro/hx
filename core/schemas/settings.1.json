@@ -50,6 +50,24 @@
     }
    }
   },
-  "agentsMd": {"type": "boolean", "description": "M19 (CTX-3): read AGENTS.md where a directory has no HX.md (default true)"}
+  "agentsMd": {"type": "boolean", "description": "M19 (CTX-3): read AGENTS.md where a directory has no HX.md (default true)"},
+  "webFetch": {
+   "type": "object",
+   "description": "M21 (TOOL-6): the model that answers web_fetch's question (default: the session's) and the page's characters it reads (default 100,000)",
+   "additionalProperties": false,
+   "properties": {"model": {"type": "string"}, "maxChars": {"type": "integer"}}
+  },
+  "mcp": {
+   "type": "object",
+   "description": "M21 (MCP-5's report): /mcp warns when a server's definitions pass this share of the context budget (default 0.10)",
+   "additionalProperties": false,
+   "properties": {"warnShare": {"type": "number"}}
+  },
+  "limits": {
+   "type": "object",
+   "description": "M21 (TOOL-8): characters of an MCP result the model reads before the rest goes to a file (default 16,000)",
+   "additionalProperties": false,
+   "properties": {"mcpOutputChars": {"type": "integer"}}
+  }
  }
 }

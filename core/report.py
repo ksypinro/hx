@@ -207,6 +207,16 @@ def cost_report(events: list[dict]) -> dict:
                 cost, src = None, "unknown"
             add(row, e.get("input_tokens") or 0, e.get("cached_tokens") or 0,
                 e.get("output_tokens") or 0, cost, src)
+        elif t == "web_fetch" and e.get("answer_model"):
+            # M21 (TOOL-6): web_fetch's answering call is a request too, under
+            # the model that answered; the budget already counts it (Spend).
+            row = rows.setdefault(e["answer_model"], {"requests": 0, "input": 0, "cached": 0,
+                                                      "output": 0, "cost": 0.0, "reported": 0,
+                                                      "table": 0, "unknown": 0})
+            u = e.get("usage") or {}
+            c = e.get("cost_usd")
+            add(row, u.get("input") or 0, 0, u.get("output") or 0, c,
+                "reported" if c is not None else "unknown")
         elif t == "compaction" and (e.get("summary_tokens") or e.get("summary_input_tokens")):
             cost = e.get("summary_cost_usd")
             src = "reported"

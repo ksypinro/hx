@@ -53,6 +53,21 @@ def lines(s, *, provider: str, version: str, resumed: str | None = None) -> list
         out.append(f"extend   hooks {len(specs)}" + (f" ({proj_h} project, contained)" if proj_h else "")
                    + f" · skills {len(sk)}" + (f" ({proj_s} project)" if proj_s else "")
                    + f" · commands {cmds}")
+    # M21: each server and what it gave, and what is waiting on a person.
+    m = getattr(s, "mcp", None)
+    if m is not None and m.by_server:
+        parts = []
+        for name, c in sorted(m.by_server.items()):
+            n = sum(1 for tl in m.tools.values() if tl["server"] == name)
+            bit = f"{name} {n}" if c.status == "connected" else f"{name} {c.status}"
+            if c.quarantined:
+                bit += f" ({len(c.quarantined)} held)"
+            parts.append(bit)
+        out.append("mcp      " + " · ".join(parts) + " · /mcp for details")
+        held = [n for n, c in sorted(m.by_server.items()) if c.quarantined]
+        if held:
+            out.append("⚠ tools changed since you approved them are left out: "
+                       + ", ".join(held) + " (hx mcp approve NAME)")
     if any(i.get("path") == ".hx/" for i in getattr(s, "extensions_ignored", ())):
         if trust == "changed":
             from ..trust import Store

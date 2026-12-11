@@ -111,6 +111,10 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     from ext.agents import BUILTINS
     from .tools.specs import build
     bg_ext = background.extension(live=True)
+    # M21 (TOOL-6): web_fetch, in every CLI session (--bare keeps it: it is
+    # hx's tool, not a customisation). The Gym never comes through here (K8).
+    from ext import web
+    web_ext = web.extension(live=True)
     kw0 = dict(tool_shapes=3, specs=build(shapes=3))
     kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd, **kw0,
               system_append=p.system_append, profile=p.name,
@@ -125,7 +129,7 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     if p.bare:
         agents_ext = subagent.agents_extension(dict(BUILTINS), live=True)
         return {**kw, "project_memory": "", "hook_specs": (),
-                "extensions": (plan_ext, agents_ext, bg_ext), "git": False}
+                "extensions": (plan_ext, agents_ext, bg_ext, web_ext), "git": False}
     # M16 (CTX-1, CTX-4): the CLI profile reads the memory hierarchy, the
     # user's own ~/.hx/HX.md included, and takes a git snapshot. The Gym does
     # not come through here, so its openings stay byte-identical (K8).
@@ -152,8 +156,15 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     agents_ext = subagent.agents_extension(loaded.agents or dict(BUILTINS), live=True,
                                            max_parallel=getattr(eff, "max_parallel", None)
                                            or subagent.MAX_PARALLEL)
-    return {**kw, "hook_specs": specs, "extensions": (*exts, plan_ext, agents_ext, bg_ext),
-            "commands": loaded.commands, "extensions_ignored": tuple(loaded.ignored),
+    # M21 (MCP-1, X2): the person's servers -- user, local, and a TRUSTED
+    # project's .hx/mcp.json. --bare starts none (returned above).
+    from .mcp import config as mcp_config
+    found = mcp_config.load(workspace, trusted=state in ("trusted", "flag"))
+    return {**kw, "hook_specs": specs,
+            "extensions": (*exts, plan_ext, agents_ext, bg_ext, web_ext),
+            "mcp_servers": found.servers,
+            "commands": loaded.commands,
+            "extensions_ignored": (*loaded.ignored, *found.ignored),
             "nested": True, "agents_md": agents_md}
 
 

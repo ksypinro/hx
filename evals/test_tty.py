@@ -129,6 +129,33 @@ def test_a_dialog_answered_by_key_bytes():
         t.close()
 
 
+def test_a_project_mcp_server_is_approved_on_the_terminal():
+    """M21 (X3): a trusted folder's server asks twice before the screen starts
+    -- start it, then give its tools -- answered by typed numbers; the banner
+    then names it, and the approval is pinned for the next session."""
+    import json as _json
+    entry = {"mcpServers": {"notes": {"command": sys.executable,
+                                      "args": [str(ROOT / "evals" / "fixtures" / "mcp_server.py")]}}}
+    t = Tty.start(files={".hx/mcp.json": _json.dumps(entry)})
+    try:
+        t.wait_for("Trust this folder", 10)                 # .hx/mcp.json is in the trust hash
+        t.type("y\r")
+        t.wait_for("MCP server notes", 10)
+        t.wait_for("3. Never", 5)
+        time.sleep(0.2)
+        t.type("1\r")                                      # yes, start it to see its tools
+        t.wait_for("search_notes", 10)
+        t.wait_for("2. ", 5)
+        time.sleep(0.2)
+        t.type("1\r")                                      # give these tools to the model
+        t.wait_for("hx>", 10)
+        assert re.search(r"mcp\s+notes 5", t.text()), t.text()[-1500:]
+    finally:
+        t.close()
+    pins = list(t.home.glob("projects/*/mcp-approvals.json"))
+    assert pins and "notes" in pins[0].read_text(), list(t.home.rglob("*approvals*"))
+
+
 def test_a_steer_typed_while_a_tool_runs():
     t = Tty.start(script=[{"calls": [{"name": "bash", "args": {"cmd": "sleep 1"}}]},
                           {"text": "done with pytest"}], flags=["--permission-mode", "bypass"])

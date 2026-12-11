@@ -666,7 +666,7 @@ class StubTools:
         # Return the recorded result even on a mismatch: one divergence should
         # not cascade into a hundred meaningless ones.
         r = self._result(cid)
-        self.calls.append((call.name, call.args, r.ok))
+        self.calls.append((call.name, call.args, r.ok, r.error_kind))
         return r
 
 

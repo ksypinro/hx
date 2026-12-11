@@ -383,10 +383,15 @@ def root_for(trace) -> Path:
 def reap_stale(home: Path) -> list[tuple[str, int]]:
     """Run at start-up. A pids.json whose session no live hx holds belongs to
     a crashed hx: kill each group whose leader is the one recorded (start
-    time checked), then forget it."""
+    time checked), then forget it.
+
+    M21: servers.json beside it holds the session's MCP servers' groups
+    (ext/mcp.py), keyed "mcp:NAME" -- the same check, the same kill."""
     from .store import lock_alive
     reaped = []
-    for f in Path(home).glob("projects/*/tasks/*/pids.json"):
+    home = Path(home)
+    for f in [*home.glob("projects/*/tasks/*/pids.json"),
+              *home.glob("projects/*/tasks/*/servers.json")]:
         sid = f.parent.name
         trace_file = f.parent.parent.parent / f"{sid}.jsonl"
         try:

@@ -110,6 +110,10 @@ class ToolLayer:
         self.current_cmd = ""
         self.moved_to: dict | None = None
         self.background_ok = False
+        # M21 (TOOL-8): where an output over its cap goes whole (core/outputs.py).
+        # None: M0's head-and-tail cut, as before (tests, a layer on its own).
+        self.outputs = None
+        self.call_id = ""
 
     # ---------- dispatch --------------------------------------------------
 
@@ -122,6 +126,7 @@ class ToolLayer:
             "list_dir": self.list_dir,
             "bash": self.bash,
         }.get(call.name)
+        self.call_id = getattr(call, "id", "") or ""
         if fn is None:
             names = ", ".join(s.name for s in SPECS)
             return self._fail(
@@ -581,8 +586,15 @@ class ToolLayer:
                                  was="was" if done.swept == 1 else "were",
                                  hint=SWEPT_HINT if self.background_ok else "")
             note = f"{note}\n{swept}" if note else swept
-        text = _truncate(f"exit={proc_returncode}\n{body or '(no output)'}"
-                         + (f"\n{note}" if note else ""))
+        full = (f"exit={proc_returncode}\n{body or '(no output)'}"
+                + (f"\n{note}" if note else ""))
+        spilled = None
+        if self.outputs is not None:
+            # M21 (TOOL-8): the same head and tail; the middle is in a file.
+            text, spilled = self.outputs.spill(self.call_id, "bash", full, cap=MAX_OUTPUT,
+                                               mark=TRUNCATION_MARK)
+        else:
+            text = _truncate(full)
         # A shell command can modify anything and the layer cannot know
         # whether it did. An honest over-estimate beats a confident False;
         # M6's no-progress detector will need something sharper.
@@ -590,7 +602,7 @@ class ToolLayer:
                           error_kind=None if proc_returncode == 0 else "nonzero_exit",
                           exit_code=proc_returncode,
                           truncated=TRUNCATION_MARK in text,
-                          changed=True)
+                          changed=True, spilled=spilled)
 
 
 def _split_cwd(output: str) -> tuple[str, str | None]:

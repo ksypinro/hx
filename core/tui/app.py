@@ -45,6 +45,19 @@ from ..render.tools import fold_output
 from .complete import HxCompleter, workspace_paths
 from .dialog import Dialogs, network_ask, plan_ask, question_ask, tool_ask
 from .dialog import render as render_dialog
+
+
+async def ask_line(text: str, opts: list[str]) -> int | None:
+    """A numbered question on the terminal, before the full screen starts."""
+    import sys as _sys
+    if not _sys.stdin.isatty():
+        return None
+    q = "\n".join([f"? {text}", *(f"  {i}. {o}" for i, o in enumerate(opts, 1)), "> "])
+    try:
+        a = (await asyncio.to_thread(input, q)).strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return int(a) if a.isdigit() and 1 <= int(a) <= len(opts) else None
 from .footer import Footer
 from .history import ProjectHistory
 from .screen import AppScreen
@@ -209,6 +222,18 @@ class Tui:
         r = self.running or {}
         calling = (r.get("args") or {}).get("cmd") if r.get("tool") == "bash" else r.get("tool")
         return await self.dialogs.ask(network_ask(host, port, calling))
+
+    async def approve_mcp(self, step: str, payload: dict):
+        """M21: a server's approval. At open the screen is not up yet, so the
+        question is asked on the terminal; later (/clear, /resume) as a dialog."""
+        from .dialog import mcp_answer, mcp_ask, mcp_text
+        text, opts = mcp_text(step, payload)
+        if not self.app.is_running:
+            return mcp_answer(step, await ask_line(text, opts))
+        # Every definition as the model will see it, in the scrollback before
+        # the dialog, as a plan is (M18): a person approves what they can read.
+        self.commit(text.splitlines())
+        return mcp_answer(step, await self.dialogs.ask(mcp_ask(step, payload)))
 
     async def ask(self, kind: str, payload: dict):
         """M18: the session's ask callback -- a plan to approve, a question."""

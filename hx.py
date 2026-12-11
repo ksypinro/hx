@@ -299,7 +299,8 @@ def cleanup_days(ws) -> int:
         return 30
 
 
-SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace", "trust", "permissions", "sessions"}
+SUBCOMMANDS = {"chat", "run", "eval", "replay", "trace", "trust", "permissions", "sessions",
+               "mcp"}
 
 
 def entry() -> None:
@@ -313,6 +314,10 @@ def main() -> None:
     if len(sys.argv) < 2 or sys.argv[1] not in SUBCOMMANDS:
         from core import cli
         raise SystemExit(cli.main(sys.argv[1:]))
+    if sys.argv[1] == "mcp":
+        # M21 (CMD-2): its own parser, because "--" hands the rest to the server.
+        from core.mcp import cli as mcp_cli
+        raise SystemExit(mcp_cli.main(sys.argv[2:]))
     ap = argparse.ArgumentParser(prog="hx")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

@@ -104,7 +104,7 @@ def _q(p) -> str:
 
 
 def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(), write_extra=(),
-                     proxy_port: int | None = None) -> str:
+                     proxy_port: int | None = None, ws_write: bool = True) -> str:
     """The whole policy, as text. Reads of the home directory are denied as
     file-read-DATA, not file-read*: path lookups (stat) through the home must
     keep working, or a workspace under ~ breaks before the first command runs.
@@ -113,7 +113,12 @@ def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(), write_ex
     Seatbelt resolves a specific operation before a wildcard one, whatever
     the order: `(deny file-read-data X)` beats a later `(allow file-read* Y)`
     for paths in both. So the re-allow names file-read-data too -- with
-    file-read* a workspace under ~ could not read its own files (measured)."""
+    file-read* a workspace under ~ could not read its own files (measured).
+
+    M21: `ws_write=False` leaves the workspace out of the writable set -- an
+    MCP server reads the workspace and writes only its own state (section
+    13). Every other caller keeps the default, so bash's profile is
+    byte-identical."""
     home = Path.home().resolve()
     ws, tmp = Path(ws).resolve(), Path(tmp).resolve()
     extra = " ".join(f'(subpath "{_q(Path(p).resolve())}")' for p in (*read_extra, *write_extra))
@@ -123,12 +128,13 @@ def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(), write_ex
                    for p in protect)
     net = (f'(allow network-outbound (remote ip "localhost:{int(proxy_port)}"))'
            if proxy_port else "")
+    ws_w = f'(subpath "{_q(ws)}") ' if ws_write else ""
     return f"""(version 1)
 (allow default)
 (deny network*)
 {net}
 (deny file-write*)
-(allow file-write* (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {wextra} {DEVICES})
+(allow file-write* {ws_w}(subpath "{_q(tmp)}") {wextra} {DEVICES})
 (deny file-read-data (subpath "{_q(home)}"))
 (allow file-read-data (subpath "{_q(ws)}") (subpath "{_q(tmp)}") {extra})
 (deny file-read-data {rx})
@@ -137,7 +143,8 @@ def seatbelt_profile(ws: Path, tmp: Path, *, protect=(), read_extra=(), write_ex
 
 
 def bwrap_argv(argv: list[str], ws: Path, tmp: Path, *, protect=(), read_extra=(),
-               write_extra=(), proxy_port: int | None = None) -> list[str]:
+               write_extra=(), proxy_port: int | None = None,
+               ws_write: bool = True) -> list[str]:
     """bubblewrap. A fresh network namespace has only loopback: no route out,
     no resolver. The home is hidden behind a tmpfs; credential files and
     protected paths are bind-mounted over. NOT MEASURED (see module doc).
@@ -148,7 +155,8 @@ def bwrap_argv(argv: list[str], ws: Path, tmp: Path, *, protect=(), read_extra=(
     out = ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent",
            "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
            "--tmpfs", str(home), "--tmpfs", "/tmp",
-           "--bind", str(ws), str(ws), "--bind", str(tmp), str(tmp)]
+           "--bind" if ws_write else "--ro-bind", str(ws), str(ws),
+           "--bind", str(tmp), str(tmp)]
     for p in read_extra:
         p = Path(p).resolve()
         out += ["--ro-bind", str(p), str(p)]
@@ -283,3 +291,93 @@ def scrub_reply(text: str, allow=(), secrets: "Secrets | None" = None) -> tuple[
                 out = out.replace(v, "[redacted:secret]")
                 hits.append("secret")
     return out, hits
+
+
+# ---------- M21: an MCP server's containment (walkthrough section 13) -------------
+
+SERVER_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM")   # from hx's environment, nothing else
+MARKERS = ("pyvenv.cfg", "package.json", "pyproject.toml")
+
+
+def install_root(argv, home: Path | None = None) -> list[Path]:
+    """The folders a server's own files live in, when they live under the home
+    directory (measurement 2). Above the outermost node_modules, because a
+    package's dependencies are its siblings there; else the nearest folder with
+    a venv or a package manifest; else the file's own folder."""
+    home = (home or Path.home()).resolve()
+    out: list[Path] = []
+    for a in argv:
+        p = Path(str(a)).expanduser()
+        if not p.is_absolute() or not p.exists():
+            continue
+        p = p.resolve()
+        if not p.is_relative_to(home) or p == home:
+            continue
+        if "node_modules" in p.parts:
+            q = Path(*p.parts[:p.parts.index("node_modules")])
+            if q != home and q not in out:
+                out.append(q)
+            continue
+        start = p if p.is_dir() else p.parent
+        for d in (start, *start.parents):
+            if d == home:
+                d = start
+                break
+            if any((d / m).exists() for m in MARKERS):
+                break
+        if d != home and d not in out:
+            out.append(d)
+    return out
+
+
+def refuse_read_path(p: Path, home: Path | None = None) -> str | None:
+    """A readPaths entry hx will not make readable, and why: never the home,
+    never a folder that holds it, never a secret."""
+    home = (home or Path.home()).resolve()
+    r = Path(p).expanduser().resolve()
+    if r == home or home.is_relative_to(r):
+        return f"{p} contains the home directory"
+    if is_credential(r.name) or any(x in CREDENTIAL_DIRS for x in r.parts):
+        return f"{p} is a credential path"
+    return None
+
+
+def server_argv(argv: list[str], *, kind: str, ws: Path, state: Path, tmp: Path,
+                launch_env: dict, read_paths=(), sandbox: bool = True,
+                ws_write: bool = False, protect=(), proxy_port: int | None = None,
+                ) -> tuple[list[str], dict]:
+    """(argv, env) for one stdio server. The caller starts it with cwd=ws, in a
+    new process group, and registers its pid (M20's reaper).
+
+    The environment is BUILT, never inherited: hx's own holds the provider key
+    (the escape suite's env_inherits_secret, M6)."""
+    home = Path.home().resolve()
+    reads: list[Path] = []
+    for r in read_paths:
+        why = refuse_read_path(Path(r), home)
+        if why:
+            raise ValueError(why)
+        reads.append(Path(r).expanduser())
+    for r in install_root(argv, home):
+        if refuse_read_path(r, home) is None and r not in reads:
+            reads.append(r)
+    env = {k: os.environ[k] for k in SERVER_ENV if k in os.environ}
+    env.setdefault("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    for d in (state, state / ".config", state / ".cache"):
+        d.mkdir(parents=True, exist_ok=True)
+    env.update(HOME=str(state), XDG_CONFIG_HOME=str(state / ".config"),
+               XDG_CACHE_HOME=str(state / ".cache"), npm_config_cache=str(state / ".npm"),
+               TMPDIR=str(tmp))
+    env.update(launch_env or {})
+    if proxy_port:                                        # egress granted by a person
+        env.update(HTTPS_PROXY=f"http://127.0.0.1:{proxy_port}",
+                   HTTP_PROXY=f"http://127.0.0.1:{proxy_port}",
+                   https_proxy=f"http://127.0.0.1:{proxy_port}",
+                   http_proxy=f"http://127.0.0.1:{proxy_port}", NODE_USE_ENV_PROXY="1")
+    if not sandbox or kind == "off":                      # a person's decision, shown everywhere
+        return list(argv), env
+    if kind == "bwrap" and proxy_port:
+        raise ValueError("under bubblewrap a server cannot reach a proxy on the host's "
+                         "loopback, so egress is refused until the socket bridge is built")
+    return wrap_argv(kind, list(argv), ws, tmp, protect=protect, read_extra=tuple(reads),
+                     write_extra=(state,), ws_write=ws_write, proxy_port=proxy_port), env
