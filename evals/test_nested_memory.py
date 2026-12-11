@@ -12,6 +12,9 @@ CTX-3; walkthrough sections 20-21).
     replay     memory_loaded serves the same text; the repository is not read
     resume     a resumed session does not deliver again; after a compaction
                the next touch does
+    first      M22: a write into a subtree whose memory was never shown is
+               refused once (memory_first, nothing written) and the memory
+               comes with the refusal; the call sent again runs; replay agrees
 
 The scripted provider and real files. Free.
 """
@@ -201,6 +204,41 @@ def test_after_a_compaction_the_next_touch_delivers_again():
     assert before == {"api"} and after == set(), (before, after)
     assert [m["path"] for m in again] == ["api/HX.md"]
 
+
+
+def test_a_write_waits_for_the_memory_of_its_directory():
+    """Review 5.4: the write landed first and web/AGENTS.md came with its
+    result -- after the edit it was meant to shape."""
+    script = [calls(c("write_file", path="web/new.ts", content="export const a = 1\n")),
+              calls(c("write_file", path="web/new.ts", content="export const a = 1\n")),
+              calls(c("edit_file", path="web/new.ts", old_text="1", new_text="2")),
+              calls(c("write_file", path="docs/b.md", content="# B\n")),
+              says("done")]
+    bed = Bed(files=TREE, script=script)
+    r = bed.run("-p", "work", "--output-format", "json", "--permission-mode", "acceptEdits")
+    assert r.code == 0, r.stderr
+    t = read(r.trace)
+    ends = [(e["ok"], e.get("error_kind")) for e in t.of("tool_call_end")]
+    assert ends == [(False, "memory_first"), (True, None), (True, None),
+                    (False, "memory_first")], ends
+    held = t.text(t.of("tool_call_end")[0]["output"])
+    assert "Not written: web/AGENTS.md applies to web/new.ts" in held, held
+    (m1, m2) = t.of("memory_loaded")
+    assert (m1["path"], m1["call_id"]) == ("web/AGENTS.md", t.of("tool_call_end")[0]["id"])
+    assert m2["path"] == "docs/HX.md"
+    assert (bed.ws / "web/new.ts").read_text() == "export const a = 2\n"
+    assert not (bed.ws / "docs/b.md").exists()        # held, and never sent again
+    shutil.rmtree(bed.ws / "web")                       # replay never reads the repository
+    res = asyncio.run(replay(r.trace))
+    assert res.ok, res.report()
+
+
+def test_a_read_first_means_no_write_is_held():
+    s, tr = run([calls(c("read_file", path="api/handlers.py")),
+                 calls(c("write_file", path="api/new.py", content="x = 1\n")), says("done")])
+    t = read(tr.path)
+    assert all(e["ok"] for e in t.of("tool_call_end"))
+    assert [e["path"] for e in t.of("memory_loaded")] == ["api/HX.md"]
 
 if __name__ == "__main__":
     t_all = time.monotonic()

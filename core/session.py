@@ -1817,7 +1817,8 @@ class Session:
                     seen = boundary.mark(seen, security.nonce)
                 # M19 (CTX-2): memory for a subtree, outside the data -- it is
                 # memory, with the standing of the root HX.md (M13), not tool output.
-                if self.nested is not None and result.ok and call.args is not None:
+                if (self.nested is not None and call.args is not None
+                        and (result.ok or result.error_kind == "memory_first")):
                     for m in self.nested.take(turn, call):            # RecordedNested in replay
                         m = {**m, "text": trace.as_recorded(m["text"])}
                         trace.emit("memory_loaded", turn=turn, call_id=call.id, path=m["path"],
@@ -1885,6 +1886,19 @@ class Session:
                         "the call with a valid JSON object. Got: "
                         f"{call.raw_args[:200]}"),
                 ok=False, error_kind="bad_args"), 0
+        # M22 (review 5.4): a write into a directory whose memory the model
+        # has not seen is refused once, before any gate or hook, and the
+        # memory is delivered with the refusal. Live only (`pending` is
+        # Nested's): replay's StubTools serves the recorded refusal, so a
+        # record says which writes were held, and an older one holds none.
+        held = getattr(self.nested, "pending", None)
+        files = held(call) if held is not None else []
+        if files:
+            return ToolResult(
+                output=memory.MEMORY_FIRST.format(
+                    files=", ".join(files), path=call.args.get("path"),
+                    verb="edit" if call.name == "edit_file" else "write"),
+                ok=False, error_kind="memory_first"), 0
         result = await self.tool_runner(call, self.workspace)
         return result, round((time.perf_counter() - t1) * 1000)
 

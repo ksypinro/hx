@@ -42,6 +42,10 @@ FILENAME = "HX.md"
 LOCAL = "HX.local.md"
 AGENTS = "AGENTS.md"
 FILE_TOOLS = ("read_file", "edit_file", "write_file", "list_dir", "grep")
+WRITE_TOOLS = ("edit_file", "write_file")
+MEMORY_FIRST = ("Not written: {files} applies to {path} and had not been shown to you. "
+                "It is below. Nothing was changed; check the {verb} against it and "
+                "send the call again.")
 
 
 class MemoryError_(Exception):
@@ -198,7 +202,9 @@ class Nested:
         self.ws, self.agents_md = Path(ws).resolve(), agents_md
         self.settled: set[str] = set()       # directories looked at; ConversationState
 
-    def take(self, turn: int, call) -> list[dict]:
+    def _chain(self, call) -> list[Path]:
+        """The directories below the workspace the call's path is in,
+        shallowest first."""
         args = call.args or {}
         if call.name not in FILE_TOOLS or not isinstance(args.get("path"), str):
             return []
@@ -212,8 +218,29 @@ class Nested:
         while d != self.ws and d.is_relative_to(self.ws):
             chain.append(d)
             d = d.parent
+        return list(reversed(chain))
+
+    def pending(self, call) -> list[str]:
+        """M22 (review 5.4): the memory files a WRITE would bring into scope
+        that were never delivered. Delivered after the result, they arrived
+        after the edit they were meant to shape; the session refuses the
+        write once instead and delivers them with the refusal. Settles
+        nothing: take() does, on the refusal."""
+        if call.name not in WRITE_TOOLS:
+            return []
         out = []
-        for d in reversed(chain):            # shallowest first
+        for d in self._chain(call):
+            if d.relative_to(self.ws).as_posix() in self.settled:
+                continue
+            f = memory_file(d, self.agents_md)
+            if f is not None:
+                out.append(f.relative_to(self.ws).as_posix())
+        return out
+
+    def take(self, turn: int, call) -> list[dict]:
+        args = call.args or {}
+        out = []
+        for d in self._chain(call):
             rel = d.relative_to(self.ws).as_posix()
             if rel in self.settled:
                 continue

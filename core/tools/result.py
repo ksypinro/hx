@@ -25,7 +25,8 @@ class ToolResult:
     error_kind: str | None = None
     """A taxonomy slug: not_found | is_dir | unread | stale | no_match |
     ambiguous | bad_offset | bad_pattern | outside_root | nonzero_exit |
-    unknown_tool | bad_args | timeout | encoding | mixed_newlines | os_error.
+    unknown_tool | bad_args | timeout | encoding | mixed_newlines | os_error |
+    memory_first (a write held until its directory's memory was shown).
     The recovery experiment groups by this, so a weak
     error message is attributable to a specific failure mode rather than to
     vibes. M3's policy gate adds `denied`."""
