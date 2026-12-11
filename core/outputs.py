@@ -77,8 +77,12 @@ class Outputs:
         from .background import _show
         shown = _show(path)
         half = cap // 2
-        note = (f"\n\n... [{len(text) - 2 * half:,} {mark}. The whole output, "
-                f"{len(data):,} bytes, is in {shown}: read_file it with offset and limit] ...\n\n")
+        whole = len(text.encode(errors="replace"))
+        kept = (f"The whole output, {len(data):,} bytes, is" if len(data) == whole else
+                f"The first {len(data):,} of {whole:,} bytes (the rest was over the file "
+                "limit; the end is shown below) are")
+        note = (f"\n\n... [{len(text) - 2 * half:,} {mark}. {kept} in {shown}: "
+                "read_file it with offset and limit] ...\n\n")
         return (text[:half] + note + text[-half:],
                 {"path": shown, "bytes": len(data),
                  "sha": hashlib.sha256(data).hexdigest()[:16], "text": text})

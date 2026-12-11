@@ -25,6 +25,33 @@ from evals.fake_model import call, says, FakeModel               # noqa: E402
 ENV = Env(date="2026-12-10", platform="darwin", sandbox="host")
 
 
+def test_the_path_the_model_is_told_to_read_can_be_read():
+    """The note names the file as ~/... -- and read_file took "~" as a folder
+    in the workspace: the exact recovery instruction returned not_found. The
+    earlier test read an absolute path it built itself, so it passed."""
+    import re
+    old_home = os.environ.get("HOME")
+    home = Path(tempfile.mkdtemp()).resolve()
+    os.environ["HOME"] = str(home)
+    try:
+        ws = home / "ws"
+        ws.mkdir()
+        box_layer = ToolLayer(ws)
+        o = Outputs((home / ".hx" / "outputs" / "s").resolve(), box_layer.sandbox)
+        (home / ".hx" / "outputs" / "s").mkdir(parents=True, exist_ok=True)
+        shown, _ = o.spill("c1", "bash", "HEAD" + "x" * 20_000 + "TAIL", cap=1000)
+        path = re.search(r" is in (\S+): read_file", shown).group(1)
+        assert path.startswith("~/"), path
+        r = asyncio.run(box_layer.run(call("c", "read_file", path=path)))
+        assert r.ok and "HEAD" in r.output, r.output
+        short = Outputs((home / ".hx" / "outputs" / "s").resolve(), limit_bytes=500)
+        shown, _ = short.spill("c2", "bash", "x" * 5000 + "TAIL", cap=1000)
+        assert "The first 500 of 5,004 bytes" in shown and "whole" not in shown
+    finally:
+        os.environ["HOME"] = old_home or ""
+        if old_home is None:
+            del os.environ["HOME"]
+
 def test_caps_by_tool():
     assert cap_for("mcp__gh__get_issue") == MCP_CAP == 16_000
     assert cap_for("web_fetch") == 4_000 and cap_for("bash") == MAX_OUTPUT

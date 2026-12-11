@@ -113,6 +113,82 @@ def test_a_cli_session_turns_the_rule_on_and_the_gym_does_not():
     assert go(body) == [False, True]
 
 
+
+def test_an_edit_changes_only_the_bytes_it_replaces():
+    """read_file shows CRLF as LF and a Latin-1 byte as U+FFFD; an edit used
+    to write that decoded text back -- every line ending, and the byte, changed
+    by a one-word edit that reported success."""
+    async def body(ws):
+        layer = ToolLayer(ws)
+        (ws / "crlf.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+        await layer.run(call("c", "read_file", path="crlf.txt"))
+        r = await layer.run(call("c", "edit_file", path="crlf.txt", old_text="two", new_text="TWO"))
+        assert r.ok and (ws / "crlf.txt").read_bytes() == b"one\r\nTWO\r\nthree\r\n"
+        r = await layer.run(call("c", "edit_file", path="crlf.txt",          # spans a line: CRLF kept
+                                 old_text="TWO\nthree", new_text="2\n3\n4"))
+        assert r.ok and (ws / "crlf.txt").read_bytes() == b"one\r\n2\r\n3\r\n4\r\n", r.output
+        (ws / "mixed.txt").write_bytes(b"a\r\nb\nc\n")
+        await layer.run(call("c", "read_file", path="mixed.txt"))
+        r = await layer.run(call("c", "edit_file", path="mixed.txt", old_text="b", new_text="B"))
+        assert r.ok and (ws / "mixed.txt").read_bytes() == b"a\r\nB\nc\n"
+        r = await layer.run(call("c", "edit_file", path="mixed.txt", old_text="a\nB", new_text="x"))
+        assert r.error_kind == "mixed_newlines" and (ws / "mixed.txt").read_bytes() == b"a\r\nB\nc\n"
+        (ws / "latin.txt").write_bytes(b"caf\xe9\nword\n")
+        await layer.run(call("c", "read_file", path="latin.txt"))
+        r = await layer.run(call("c", "edit_file", path="latin.txt", old_text="word", new_text="WORD"))
+        assert r.error_kind == "encoding" and (ws / "latin.txt").read_bytes() == b"caf\xe9\nword\n"
+        (ws / "same.txt").write_text("x = 1\n")
+        await layer.run(call("c", "read_file", path="same.txt"))
+        r = await layer.run(call("c", "edit_file", path="same.txt", old_text="x = 1", new_text="x = 1"))
+        assert r.ok and not r.changed
+    go(body)
+
+
+def test_a_malformed_call_fails_and_changes_nothing():
+    async def body(ws):
+        layer = ToolLayer(ws)
+        (ws / "a.py").write_text("x = 1\nx = 1\n")
+        (ws / "sub").mkdir()
+        await layer.run(call("c", "read_file", path="a.py"))
+        r = await layer.run(call("c", "edit_file", path="a.py", old_text="x = 1",
+                                 new_text="x = 2", replace_all="false"))
+        assert r.error_kind == "bad_args" and (ws / "a.py").read_text() == "x = 1\nx = 1\n"
+        r = await layer.run(call("c", "edit_file", path="a.py", old_text="", new_text="y"))
+        assert r.error_kind == "bad_args"
+        for kw in ({"limit": 0}, {"offset": -2}, {"offset": "3"}):
+            r = await layer.run(call("c", "read_file", path="a.py", **kw))
+            assert r.error_kind == "bad_args", (kw, r.output)
+        fresh = ToolLayer(ws)
+        await fresh.run(call("c", "read_file", path="a.py", limit=0))
+        r = await fresh.run(call("c", "edit_file", path="a.py", old_text="x = 1\nx", new_text="y"))
+        assert r.error_kind == "unread"                 # a refused read is not a read
+        r = await layer.run(call("c", "edit_file", path="sub", old_text="x", new_text="y"))
+        assert r.error_kind == "is_dir"
+        r = await layer.run(call("c", "write_file", path="sub", content="y"))
+        assert r.error_kind == "is_dir"
+    go(body)
+
+
+def test_grep_reads_only_what_read_file_may():
+    """A directory that may be read says nothing about each file under it."""
+    async def body(ws):
+        with tempfile.TemporaryDirectory() as out:
+            (Path(out) / "secret.txt").write_text("TOKEN=outside\n")
+            (ws / "link.txt").symlink_to(Path(out) / "secret.txt")
+            (ws / ".env").write_text("TOKEN=env\n")
+            (ws / "a.py").write_text("TOKEN = None\n")
+            layer = ToolLayer(ws)
+            for f in (".env", "link.txt"):
+                assert not (await layer.run(call("c", "read_file", path=f))).ok
+            r = await layer.run(call("c", "grep", pattern="TOKEN"))
+            assert "a.py:1" in r.output, r.output
+            assert "TOKEN=outside" not in r.output and "TOKEN=env" not in r.output, r.output
+            assert "2 file(s) not searched" in r.output, r.output
+            # ~ now means the home directory: a credential there is still one.
+            r = await layer.run(call("c", "read_file", path="~/.ssh/id_rsa"))
+            assert r.error_kind == "credential", r.output
+    go(body)
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

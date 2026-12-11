@@ -326,20 +326,18 @@ class Sandbox:
         about the string, not about the file you are going to touch.
         """
         p = Path(path)
+        if p.parts[:1] == ("~",):
+            # hx shows paths under the home directory as ~ (a saved output, a
+            # task's log) and tells the model to read them. Taken as a folder
+            # named "~" in the workspace, the path it was given would fail.
+            p = p.expanduser()
         if not p.is_absolute():
             p = self.workspace / p
         real = p.resolve()                      # follows links, first
 
-        roots = self.write_roots if write else self.read_roots
-        if not any(real == r or r in real.parents for r in roots):
-            scope = "writable" if write else "readable"
-            return real, (
-                f"{str(path)!r} resolves to {real}, which is outside the "
-                f"{scope} scope ({', '.join(str(r) for r in roots)}). If a "
-                "symlink led there, that is the point -- the target is what "
-                'counts, not the name. Use a path inside the workspace, or '
-                'call list_dir(path=".") to see what is available.')
-
+        # Credentials first, wherever they are: ~/.ssh/id_rsa is a credential
+        # before it is a path outside the workspace, and the floor
+        # (policy._credential) denies only on this refusal, not on "outside".
         for part in real.parts:
             if part in DENY_DIRS:
                 return real, (
@@ -352,6 +350,16 @@ class Sandbox:
                 "readable by a tool -- secrets stay out of the context "
                 "window. If a value from it is genuinely required, ask for it "
                 "by name instead of reading the file.")
+
+        roots = self.write_roots if write else self.read_roots
+        if not any(real == r or r in real.parents for r in roots):
+            scope = "writable" if write else "readable"
+            return real, (
+                f"{str(path)!r} resolves to {real}, which is outside the "
+                f"{scope} scope ({', '.join(str(r) for r in roots)}). If a "
+                "symlink led there, that is the point -- the target is what "
+                'counts, not the name. Use a path inside the workspace, or '
+                'call list_dir(path=".") to see what is available.')
         return real, None
 
     # ---------- execution -------------------------------------------------

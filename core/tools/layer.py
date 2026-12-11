@@ -23,7 +23,14 @@ from .. import components
 from ..protocol import ToolCall
 from ..sandbox import Sandbox
 from .result import ToolResult
-from .specs import SPECS
+from .specs import SHAPES_BY_VERSION, SPECS
+
+# Every parameter's schema, across shape versions: what _check_args holds a
+# call to. A name in two versions has one type in both.
+_PROPS: dict[str, dict] = {}
+for _shape in SHAPES_BY_VERSION.values():
+    for _name, _s in _shape.items():
+        _PROPS.setdefault(_name, {}).update(_s["properties"])
 
 TIMEOUT_S = 60
 # M12: bash's own wall clock, set per call by the model (shape version 2).
@@ -126,6 +133,34 @@ def _truncate(text: str) -> str:
 
 
 
+def _refused_note(n: int) -> str:
+    return (f"\n[{n} file(s) not searched: credentials, or outside the readable scope]"
+            if n else "")
+
+
+def _as_read(s: str) -> str:
+    """Text as read_file sees it: universal newlines."""
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _on_disk(disk: str, old: str, new: str, replace_all: bool) -> str | None:
+    """The edit applied to the file's own text, line endings kept.
+
+    read_file translated CRLF to LF, so old_text and new_text arrive in LF.
+    An LF file takes them as they are. A CRLF file takes them with CRLF. A
+    file that mixes the two takes an edit within one line; one spanning a
+    line break returns None rather than guess which ending each line had."""
+    count = -1 if replace_all else 1
+    if "\r\n" not in disk:
+        return disk.replace(old, new, count)
+    if "\n" not in disk.replace("\r\n", ""):
+        crlf = lambda t: t.replace("\r\n", "\n").replace("\n", "\r\n")   # noqa: E731
+        return disk.replace(crlf(old), crlf(new), count)
+    if "\n" in old or "\n" in new:
+        return None
+    return disk.replace(old, new, count)
+
+
 def unified(rel: str, before: str | None, after: str) -> tuple[str, int, int]:
     """M14: (diff, added, removed). `before` None: a new file."""
     import difflib
@@ -198,8 +233,19 @@ class ToolLayer:
                 f"Error: unknown tool {call.name!r}.",
                 f"Error: there is no tool called {call.name!r}. "
                 f"The available tools are: {names}.")
+        args = call.args or {}
+        if (bad := self._check_args(call.name, args)) is not None:
+            return bad
         try:
-            return await fn(**(call.args or {}))
+            return await fn(**args)
+        except OSError as exc:
+            # A race (the file went, or became a directory) or a permission the
+            # sandbox does not know about. One failed call, never a dead session.
+            return self._fail(
+                "os_error", f"Error: {type(exc).__name__}.",
+                f"Error: {call.name} failed on the filesystem: {exc.strerror or exc} "
+                f"({type(exc).__name__}). Nothing was changed by this call; check the "
+                "path with list_dir and try again.")
         except TypeError as exc:
             # A missing or misspelled argument. Name the signature rather than
             # echoing Python's message, which talks about `self`.
@@ -213,6 +259,41 @@ class ToolLayer:
                 f"Error: {call.name} was called with the wrong arguments "
                 f"({exc}). Required: {required or '(none)'}. "
                 f"Optional: {optional or '(none)'}.")
+
+    def _check_args(self, name: str, args: dict) -> ToolResult | None:
+        """The schema's types, and the ranges the tools assume, before anything
+        runs. Python takes replace_all="false" as true and limit=0 as a read of
+        nothing; a malformed call must fail, not change its own meaning."""
+        props = _PROPS.get(name, {})
+        for k, v in args.items():
+            want = (props.get(k) or {}).get("type")
+            ok = {"string": isinstance(v, str),
+                  "boolean": isinstance(v, bool),
+                  "integer": isinstance(v, int) and not isinstance(v, bool)}.get(want, True)
+            if not ok:
+                return self._fail(
+                    "bad_args", f"Error: {k} must be a {want}.",
+                    f"Error: {name}'s {k} must be a JSON {want}, not {v!r} "
+                    f"({type(v).__name__}). Nothing was run. Re-issue the call with "
+                    f"{k}={'true or false' if want == 'boolean' else 'a ' + want}.")
+        problem = None
+        if name == "read_file":
+            if args.get("offset", 0) < 0:
+                problem = f"offset={args['offset']} is negative; offsets count from 0"
+            elif "limit" in args and args["limit"] < 1:
+                problem = f"limit={args['limit']} reads nothing; use 1 or more, or omit it"
+        elif name == "edit_file" and args.get("old_text") == "":
+            problem = "old_text is empty, which matches everywhere; use write_file to create a file"
+        if problem:
+            return self._fail("bad_args", f"Error: {problem}.",
+                              f"Error: {problem}. Nothing was run.")
+        return None
+
+    def _is_dir(self, p: Path) -> ToolResult:
+        return self._fail(
+            "is_dir", "Error: is a directory.",
+            f"Error: {self._rel(p)} is a directory, not a file. "
+            f'Use list_dir(path="{self._rel(p)}") to find the file you mean.')
 
     # ---------- shared helpers -------------------------------------------
 
@@ -399,7 +480,13 @@ class ToolLayer:
             # Deliberately not "create it for them". A typo'd path that
             # silently becomes a new file is a bug the agent cannot see.
             return self._not_found(p, hint="write_file creates new files")
+        if p.is_dir():
+            return self._is_dir(p)
 
+        # `text` is the file as read_file showed it (newlines translated,
+        # undecodable bytes replaced): what freshness and matching are judged
+        # against. The WRITE starts from the bytes on disk, so an edit changes
+        # only what it replaces -- not every line ending, not a Latin-1 byte.
         text = p.read_text(encoding="utf-8", errors="replace")
 
         if p not in self.read_at:
@@ -428,15 +515,38 @@ class ToolLayer:
             return self._ambiguous(p, old_text, text, n)
 
         updated = text.replace(old_text, new_text, -1 if replace_all else 1)
+        if updated == text:
+            return ToolResult(output=f"No change: old_text and new_text are the same, so "
+                                     f"{self._rel(p)} was left as it was.", changed=False)
+        raw = p.read_bytes()
+        try:
+            disk = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return self._fail(
+                "encoding", "Error: not UTF-8.",
+                f"Error: {self._rel(p)} is not valid UTF-8 (byte {exc.start} cannot be "
+                "decoded), so read_file showed a replacement character there and an "
+                "edit would rewrite bytes you did not mean to change. Edit it with a "
+                "bash command that works on bytes, or ask the user to convert it.")
+        out = _on_disk(disk, old_text, new_text, replace_all)
+        # What is written, read back the way read_file reads, must be exactly
+        # the edit asked for; otherwise some ending was guessed. Refuse.
+        if out is None or _as_read(out) != updated:
+            return self._fail(
+                "mixed_newlines", "Error: mixed line endings.",
+                f"Error: {self._rel(p)} mixes line endings (CRLF, LF or CR), and this "
+                "edit spans a line break, so it cannot be applied without changing "
+                "endings you did not touch. Match within one line, or make several "
+                "single-line edits.")
         if (bad := self._checkpoint(p)) is not None:
             return bad                          # M17: no snapshot, no edit
-        p.write_text(updated, encoding="utf-8")
+        p.write_bytes(out.encode("utf-8"))
         if self.after_write is not None:
             self.after_write(p)
         # The edit counts as a fresh read. Without this a second edit to the
         # same file is rejected as stale by the agent's own previous edit --
         # a precondition that correct behaviour can trip is a trap, not a rule.
-        self.read_at[p] = _sha(updated)
+        self.read_at[p] = _sha(p.read_text(encoding="utf-8", errors="replace"))
 
         before = text[:text.index(old_text)]
         line = before.count("\n") + 1
@@ -450,6 +560,8 @@ class ToolLayer:
         p, bad = self._resolve(path, write=True)
         if bad:
             return bad
+        if p.is_dir():
+            return self._is_dir(p)
         existed = p.exists()
         before = p.read_text(encoding="utf-8", errors="replace") if existed else None
         if existed and self.overwrite_needs_read and self.read_at.get(p) != _sha(before):
@@ -518,8 +630,14 @@ class ToolLayer:
         else:
             files = [f for f in sorted(root.rglob(glob))
                      if f.is_file() and not self._ignored(f)]
-        hits, scanned = [], 0
+        hits, scanned, refused = [], 0, 0
         for f in files:
+            # A directory that may be read says nothing about each file under
+            # it: a credential file, or a symlink to somewhere outside. Every
+            # file passes the check read_file makes -- or grep is a way round it.
+            if self._resolve(str(f))[1] is not None:
+                refused += 1
+                continue
             scanned += 1
             try:
                 body = f.read_text(encoding="utf-8", errors="replace")
@@ -538,7 +656,7 @@ class ToolLayer:
                 "Things that usually explain this: the glob excluded the file "
                 '(try glob="*"), the case differs (try ignore_case=true), or '
                 "the symbol is spelled differently than you expect (search a "
-                "shorter distinctive substring).")
+                "shorter distinctive substring)." + _refused_note(refused))
 
         capped = len(hits) > MAX_HITS
         body = "\n".join(hits[:MAX_HITS])
@@ -546,7 +664,7 @@ class ToolLayer:
             body += (f"\n\n[{len(hits)} matches, showing the first {MAX_HITS}. "
                      "Narrow with a longer pattern, a tighter glob, or a "
                      "subdirectory path.]")
-        return ToolResult(output=body, truncated=capped)
+        return ToolResult(output=body + _refused_note(refused), truncated=capped)
 
     async def list_dir(self, path: str = ".", glob: str | None = None) -> ToolResult:
         p, bad = self._resolve(path)
