@@ -220,6 +220,75 @@ def test_requests_survive_compaction():
             assert f"[{n}] {m}" in text, text[:600]
 
 
+def _anchored(inp: int, text: str = "", *calls):
+    from core.protocol import Turn, Usage
+    return Turn(text=text, tool_calls=tuple(calls),
+                finish_reason="tool_calls" if calls else "stop",
+                usage=Usage(input_tokens=inp, output_tokens=20))
+
+
+def test_manual_compaction_reanchors_the_budget():
+    """After /compact the last count describes a history that no longer
+    exists. Projecting from it stopped the next message on context_budget
+    although the compacted history plus the message fit easily (review 5.2).
+    Anchor 1 keeps that behaviour for the traces recorded with it."""
+    from core.compact import estimate
+    ls = lambda i: _anchored(7800, "", call(f"l{i}", "list_dir", path="."))   # noqa: E731
+    script = [ls(1), ls(2), ls(3), _anchored(7800, "one done"), _anchored(500, "two done")]
+    msg = "word " * 2200
+
+    async def go(anchor):
+        s = await Session.open(workspace({"a.txt": "a\n"}), FakeModel(script), MemoryTrace("s"),
+                               env=ENV, project_memory="", security=None,
+                               budget=Budget(tokens=10_000), anchor=anchor)
+        await s.send("start")
+        ev = await s.compact_now()
+        return ev["after_tokens"], await s.send(msg), s
+
+    with temp_home():
+        after, r, _ = asyncio.run(go(None))
+        assert after + estimate(msg) < 10_000
+        assert r.stop_reason == "end_turn", r.stop_reason
+        _, old, _ = asyncio.run(go(1))
+        assert old.stop_reason == "context_budget", old.stop_reason
+
+
+def test_first_request_is_held_to_the_budget():
+    """No response has been counted yet, so there is nothing to anchor on --
+    and the first request used to go out unchecked (review 5.3). Now a cold
+    estimate is held to the ceiling, and the model is never called."""
+    calls = []
+
+    class Counting(FakeModel):
+        async def complete(self, *a, **k):
+            calls.append(1)
+            return await super().complete(*a, **k)
+
+    async def go(anchor):
+        tr = MemoryTrace("s")
+        s = await Session.open(workspace({"a.txt": "a\n"}), Counting([says("done")]), tr,
+                               env=ENV, project_memory="", security=None,
+                               budget=Budget(tokens=8192), anchor=anchor)
+        return await s.send("word " * 20_000), tr
+
+    with temp_home():
+        r, tr = asyncio.run(go(None))
+        assert r.stop_reason == "context_budget" and not calls, (r.stop_reason, calls)
+        stop = [e for e in tr.events if e["type"] == "budget_stop"]
+        assert stop and stop[0]["projected"] > 8192
+        start = next(e for e in tr.events if e["type"] == "session_start")
+        assert start["anchor"] == 2 and start["facts"] == 2
+        r, _ = asyncio.run(go(1))                  # anchor 1: sent, as recorded
+        assert calls and r.stop_reason == "end_turn"
+
+
+def test_a_trace_without_versions_replays_as_version_1():
+    from core.replay import recorded_config
+    from core.trace import read as read_trace
+    cfg = recorded_config(read_trace(ROOT / "evals" / "fixtures" / "g3_session.jsonl"))
+    assert cfg["anchor"] == 1 and cfg["facts"] == 1
+
+
 def test_exchange_state_resets():
     """Stop rejections are per exchange; the ledger and totals are not."""
     always = HookSpec(event="Stop", name="always", check=("python3", "-c", "raise SystemExit(1)"))

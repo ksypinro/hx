@@ -108,7 +108,8 @@ def m10_config() -> dict:
     from core.components import replay_config
     start = next(e for e in json.loads(GOLDEN.read_text())["basic"]
                  if e["type"] == "session_start")
-    return replay_config(start["components"], shapes=1)
+    # The goldens ran M5's projection and M5's read coverage.
+    return {**replay_config(start["components"], shapes=1), "anchor": 1, "facts": 1}
 
 
 def normalise(events, ws: str) -> list[dict]:

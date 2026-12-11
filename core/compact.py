@@ -219,6 +219,12 @@ def head_size(view, tools) -> int:
             + estimate(json.dumps([asdict(t) for t in tools])))
 
 
+def cold_size(view, tools) -> int:
+    """The whole request, estimated -- no count to anchor on. The same sum
+    compact() reports as after_tokens: the head plus every later message."""
+    return head_size(view, tools) + sum(estimate(step_text(s)) for s in view.history[1:])
+
+
 def turn_room(history, view, budget: "Budget", tools, *, projected: int,
               reply: int, compact_next: bool = False) -> tuple[int, str] | None:
     """(tokens the results of the turn ending history[-1] may fill, basis),
@@ -457,15 +463,57 @@ def merge(ranges: list[tuple[int, int]]) -> str:
 
 
 _NUMBERED = re.compile(r"^\s*(\d+)\|", re.M)
+# The cut clamp() and cut_for_turn() make in the middle of a result: one
+# notice line between blank lines. The text either side was cut mid-line.
+_MID_CUT = re.compile(r"\n\n\.\.\. \[[^\n]*\] \.\.\.\n\n")
+
+
+def shown_runs(output: str) -> list[tuple[int, int]]:
+    """Every contiguous run of whole numbered lines in a read_file result.
+
+    Not (min, max): clamp() keeps a result's head and tail, and min-to-max
+    would record the hole between them as read -- the one fact a long audit
+    can least afford to have wrong. A line beside a mid-result cut is only
+    partly shown, so it does not count either.
+    """
+    pieces = _MID_CUT.split(output)
+    nums: list[int | None] = []
+    for i, piece in enumerate(pieces):
+        lines = piece.split("\n")
+        if i > 0:
+            lines = lines[1:]                  # begins mid-line
+        if i < len(pieces) - 1:
+            lines = lines[:-1]                 # ends mid-line
+        if i > 0:
+            nums.append(None)                  # never bridge a cut
+        nums += [int(m.group(1)) for m in map(_NUMBERED.match, lines) if m]
+    runs: list[tuple[int, int]] = []
+    start = prev = None
+    for n in nums:
+        if n is not None and prev is not None and n == prev + 1:
+            prev = n
+            continue
+        if start is not None:
+            runs.append((start, prev))
+        start = prev = n
+    if start is not None:
+        runs.append((start, prev))
+    return runs
 
 
 class Facts:
     """Files changed, line ranges read, the last commands and how they
     exited -- read off the harness's own ToolResults, so they cannot be
     wrong the way a summary can. Coverage ("read: handlers.py lines 1-1200")
-    is the fact a long audit can least afford to lose."""
+    is the fact a long audit can least afford to lose.
 
-    def __init__(self):
+    Version 2 records the runs of lines actually shown (shown_runs); version
+    1, min to max, claimed the hole clamp() cuts out of a long read. Recorded
+    in session_start, so a version-1 trace rebuilds its blocks byte for byte."""
+    VERSION = 2
+
+    def __init__(self, version: int = VERSION):
+        self.version = version
         self.changed: dict[str, list[int]] = {}
         self.read: dict[str, list[tuple[int, int]]] = {}
         self.commands: list[tuple[int, str, int | None]] = []
@@ -478,9 +526,13 @@ class Facts:
         if call.name == "read_file" and result.ok and isinstance(path, str):
             # The lines actually SHOWN, read off read_file's own numbering --
             # not offset+limit, which over-claims on a short or truncated read.
-            nums = [int(m.group(1)) for m in _NUMBERED.finditer(result.output)]
-            if nums:
-                self.read.setdefault(path, []).append((min(nums), max(nums)))
+            if self.version >= 2:
+                runs = shown_runs(result.output)
+            else:
+                nums = [int(m.group(1)) for m in _NUMBERED.finditer(result.output)]
+                runs = [(min(nums), max(nums))] if nums else []
+            if runs:
+                self.read.setdefault(path, []).extend(runs)
         if call.name == "bash":
             self.commands = (self.commands
                              + [(turn, str(a.get("cmd", "")), result.exit_code)])[-3:]

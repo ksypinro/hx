@@ -368,6 +368,30 @@ def test_harness_facts_record_coverage_changes_and_commands():
     assert "ran (turn 4): python t.py  exit=1" in r
 
 
+def test_harness_facts_do_not_claim_the_lines_a_clamp_cut():
+    """clamp() keeps a long read's head and tail. Coverage is the runs of
+    whole lines actually shown: not the hole, not a line cut in half. Version
+    1 (min to max) is kept for traces recorded with it."""
+    out = "\n".join(f"{i:>6}|    value_{i} = compute({i}, flag=True)" for i in range(1, 401))
+    seen = C.clamp(out, Budget(tokens=8192))
+    assert seen is not None and "   200|" not in seen
+    F = Facts()
+    F.observe(1, call("a", "read_file", path="big.py"), ToolResult(output=seen))
+    runs = F.read["big.py"]
+    assert len(runs) == 2 and runs[0][0] == 1 and runs[1][1] == 400, runs
+    assert not any(a <= 200 <= b for a, b in runs), runs
+    head, tail = seen.split("\n\n... [")[0], seen.split("] ...\n\n")[1]
+    assert runs[0][1] == int(head.split("\n")[-2].split("|")[0])       # last WHOLE line
+    assert runs[1][0] == int(tail.split("\n")[1].split("|")[0])        # first WHOLE line
+    old = Facts(version=1)
+    old.observe(1, call("a", "read_file", path="big.py"), ToolResult(output=seen))
+    assert old.read["big.py"] == [(1, 400)]
+    # An uncut read, and a turn-clamp cut (whole lines, then a note): one run.
+    assert C.shown_runs(out) == [(1, 400)]
+    assert C.shown_runs("\n".join(out.split("\n")[:50]) + "\n[350 of ... chars were cut]") \
+        == [(1, 50)]
+
+
 # ---------- 8. the script does not rewind -----------------------------------
 
 def test_fake_model_continues_its_script_across_a_compaction():

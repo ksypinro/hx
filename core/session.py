@@ -38,10 +38,16 @@ from . import boundary, config, egress, memory, policy, sandbox, settings, taint
 from . import components
 from . import loop as _loop
 from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
-                      Requests, Summarizer, Tasks, TurnClamp, clamp, compact, estimate,
-                      project, reply_size, turn_room)
+                      Requests, Summarizer, Tasks, TurnClamp, clamp, cold_size, compact,
+                      estimate, project, reply_size, turn_room)
 from . import models
 from .context import LAYOUT, ContextConfig, Env
+
+# How the next request's size is projected. 1: always from the last counted
+# response (M5). 2: from the compacted history's estimate until the next count,
+# and from a cold estimate before the first, so the first request is held to
+# the budget too. Recorded in session_start; a trace without it replays as 1.
+ANCHOR = 2
 from .gitsnap import GitSnapshot
 from .egress_proxy import EgressProxy
 from .events import Events
@@ -532,7 +538,8 @@ class Session:
                    spend: "Spend | None" = None, agent_def: dict | None = None,
                    shared_stops=None,
                    taint_state=None, mcp_servers: dict | None = None,
-                   approve_mcp=None, defer_mcp: bool = False) -> "Session":
+                   approve_mcp=None, defer_mcp: bool = False,
+                   facts: int | None = None, anchor: int | None = None) -> "Session":
         s = cls()
         # M20 (A1): the ledger. A child is handed its parent's; a top-level
         # session opens its own. `shared_stops`: replay's -- the turns where a
@@ -555,6 +562,11 @@ class Session:
         # M16 (walkthrough section 09): where memory and the git snapshot go.
         # New sessions are layout 2; replay passes the recorded one (1 if absent).
         s.layout = context_layout if context_layout is not None else LAYOUT
+        # How the budget is projected (ANCHOR) and how read coverage is kept
+        # (Facts.VERSION). New sessions get today's; replay passes the
+        # recorded ones, 1 when absent -- the behaviour those traces ran.
+        s.anchor = anchor if anchor is not None else ANCHOR
+        s.facts_version = facts if facts is not None else Facts.VERSION
         # M16 (K5): price unreported costs from core/models.json. Replay passes
         # what the session recorded, so a pre-M16 cost limit replays as it ran.
         s.table_pricing = table_pricing
@@ -742,7 +754,7 @@ class Session:
         else:
             s.nested = nested or None
         s.summarize = summarize if summarize is not None else Summarizer(model)
-        s.ledger, s.facts = Ledger(), Facts()
+        s.ledger, s.facts = Ledger(), Facts(s.facts_version)
         # The projection anchor and the totals: SESSION state (section 09).
         s.tok_in = s.tok_out = 0
         s.last = None             # the anchor: the previous reply's reported usage
@@ -947,6 +959,9 @@ class Session:
             # M16: where memory and the snapshot went, what was loaded, and the
             # snapshot itself -- all recorded, so replay rebuilds the bytes.
             context_layout=self.layout,
+            # Each only when past version 1, so an older session_start is unchanged.
+            **({"anchor": self.anchor} if self.anchor > 1 else {}),
+            **({"facts": self.facts_version} if self.facts_version > 1 else {}),
             memory_files=list(self.memory_files) or None,
             git=self.git.to_json() if self.git is not None else None,
             budget_from=self.budget_from, table_pricing=self.table_pricing,
@@ -1189,9 +1204,27 @@ class Session:
         return _loop.assemble({"history": self.history or [UserStep("")]}, self.env, self._cfg())
 
     def projected_now(self) -> int:
-        if self.compacted_since_anchor or self.last is None:
+        if ((self.compacted_since_anchor and self.anchor < 2)
+                or (self.last is None and not self.compacted_since_anchor)):
             return self.after_tokens or 0
-        return project(self.last, self.appended, reply=self.last_reply)
+        return self._projection()
+
+    def _projection(self, view=None) -> int:
+        """M5's projection of the next request, from the best anchor there is.
+
+        After a compaction the last count described a history that no longer
+        exists, so the anchor is the compacted history's estimate (after_tokens)
+        plus what was added since -- until the next response is counted.
+        Projecting from the stale count is what stopped a session on
+        context_budget right after /compact had made room. Before any count,
+        a cold estimate of the whole request `view`, so the first request is
+        held to the budget too.
+        """
+        if self.anchor >= 2 and self.compacted_since_anchor:
+            return project(None, self.appended, cold=self.after_tokens or 0)
+        if self.last is not None:
+            return project(self.last, self.appended, reply=self.last_reply)
+        return cold_size(view, self.session_specs) if view is not None else 0
 
     def cached_share(self) -> float:
         u = self.last
@@ -1397,6 +1430,8 @@ class Session:
         b = self.budget
         # M16: /context re-anchors on the next counted response.
         self.compacted_since_anchor, self.after_tokens = True, ev["after_tokens"]
+        if self.anchor >= 2:
+            self.appended = []             # after_tokens already counts the kept history
         manual = {"after_exchange": after_exchange} if after_exchange is not None else {}
         self.trace.emit("compaction", turn=self.turn, projected=projected,
                         budget=b.tokens,
@@ -1494,9 +1529,14 @@ class Session:
                         state = {"history": self.history}
                     except NothingToCompact:
                         pass
-                if budget.tokens and self.last is not None:
-                    projected = project(self.last, self.appended, reply=self.last_reply)
-                    if (budget.enabled and projected > budget.high_water
+                if budget.tokens and (self.last is not None or self.anchor >= 2):
+                    # Before the first counted response there is nothing to
+                    # compact, but the request is still held to the ceiling.
+                    counted = self.last is not None
+                    projected = self._projection(
+                        None if counted or self.compacted_since_anchor and self.anchor >= 2
+                        else _loop.assemble(state, env, cfg))
+                    if (counted and budget.enabled and projected > budget.high_water
                             and self.handoff_after_compactions is not None
                             and self.n_compactions >= self.handoff_after_compactions):
                         # M8. Prefer a chosen boundary -- a handoff -- to another
@@ -1507,7 +1547,7 @@ class Session:
                         self.turn -= 1                 # this turn never happened
                         x.rounds -= 1
                         break
-                    if budget.enabled and projected > budget.high_water:
+                    if counted and budget.enabled and projected > budget.high_water:
                         try:
                             ev = await self._compact(_loop.assemble(state, env, cfg),
                                                      "projected", projected=projected)
