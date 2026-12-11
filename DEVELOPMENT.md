@@ -680,8 +680,10 @@ for the D-Gym, Docker images already on the machine. Measured on macOS
       warning). Every module names its milestone, and the 56 added since
       `m10` name their Book chapter or `Book: none` and why (NFR-7)
 - [x] **An install** (CLI-6, D8): every package and data file declared;
-      a wheel built offline runs away from the checkout and reads its key
-      from `HX_HOME`. `evals/fresh_machine.sh --dry-run` is tested; the real
+      an install built from those declarations runs away from the checkout
+      and reads its key from `HX_HOME`. It is a simulation of setuptools'
+      rules: setuptools is not on this machine, so the comparison with a
+      real wheel is skipped, and the test says so in its output. `evals/fresh_machine.sh --dry-run` is tested; the real
       run downloads, so it is yours to run
 - [x] **`hx config` and `hx doctor`** (CFG-4, CLI-5): one write, one scope,
       validated by the session's own loader; the doctor read-only, a pass and
@@ -698,7 +700,9 @@ for the D-Gym, Docker images already on the machine. Measured on macOS
       behind the prompt; a server slowed by 2 s shows "connecting" and is
       ready **423 ms** after the prompt in the test; a project server whose
       tools were never reviewed still connects first. Time to prompt,
-      scripted: **324-383 ms** over five runs (`evals/snapshots/startup.json`)
+      scripted: **324-383 ms** over five runs, measured alone; the suite's
+      last run recorded 369-621 ms (`evals/snapshots/startup.json` keeps the
+      last run). §05.5's table was not re-measured with the github server
 - [x] **A glob that asks git** (TOOL-3): `ls-files` with a clean environment
       and `core.fsmonitor=false` (a mutation showed plain git runs a hostile
       fsmonitor); 476 files of this checkout in **73 ms**; outside git, M21's
