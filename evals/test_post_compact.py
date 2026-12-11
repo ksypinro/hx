@@ -171,7 +171,8 @@ async def continue_arm(s: Session, task_dir: Path, live, T: int, arm: str,
                 project_memory=s.text(start.get("memory")) or "",
                 budget=budget, summarize=summ, fork_of=fork_of,
                 # As recorded, or block_sha at T cannot match.
-                anchor=start.get("anchor", 1), facts=start.get("facts", 1))
+                anchor=start.get("anchor", 1), facts=start.get("facts", 1),
+                compaction=start.get("compaction", 1))
         except ForkInvalid as exc:
             append_event(trace.path, "fork_invalid", reason=str(exc))
             return {"arm": arm, "invalid": str(exc), "trace": trace.path.stem}

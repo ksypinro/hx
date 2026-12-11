@@ -774,6 +774,7 @@ def recorded_config(rec: Recording) -> dict:
         context_layout=start.get("context_layout", 1),
         # The recorded projection and read coverage (1 when absent: as they ran).
         anchor=start.get("anchor", 1), facts=start.get("facts", 1),
+        compaction=start.get("compaction", 1),
         git=start.get("git") or False,
         table_pricing=bool(start.get("table_pricing", False)),
         memory_files=tuple(start.get("memory_files") or ()),

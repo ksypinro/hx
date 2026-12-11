@@ -37,9 +37,9 @@ from pathlib import Path
 from . import boundary, config, egress, memory, policy, sandbox, settings, taint, tools
 from . import components
 from . import loop as _loop
-from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
-                      Requests, Summarizer, Tasks, TurnClamp, clamp, cold_size, compact,
-                      estimate, project, reply_size, turn_room)
+from .compact import (CHARS_PER_TOKEN, COMPACTION, ESTIMATOR, Budget, Facts, Ledger,
+                      NothingToCompact, Requests, Summarizer, Tasks, TurnClamp, clamp,
+                      cold_size, compact, estimate, project, reply_size, turn_room)
 from . import models
 from .context import LAYOUT, ContextConfig, Env
 
@@ -539,7 +539,8 @@ class Session:
                    shared_stops=None,
                    taint_state=None, mcp_servers: dict | None = None,
                    approve_mcp=None, defer_mcp: bool = False,
-                   facts: int | None = None, anchor: int | None = None) -> "Session":
+                   facts: int | None = None, anchor: int | None = None,
+                   compaction: int | None = None) -> "Session":
         s = cls()
         # M20 (A1): the ledger. A child is handed its parent's; a top-level
         # session opens its own. `shared_stops`: replay's -- the turns where a
@@ -567,6 +568,7 @@ class Session:
         # recorded ones, 1 when absent -- the behaviour those traces ran.
         s.anchor = anchor if anchor is not None else ANCHOR
         s.facts_version = facts if facts is not None else Facts.VERSION
+        s.compaction_version = compaction if compaction is not None else COMPACTION
         # M16 (K5): price unreported costs from core/models.json. Replay passes
         # what the session recorded, so a pre-M16 cost limit replays as it ran.
         s.table_pricing = table_pricing
@@ -962,6 +964,7 @@ class Session:
             # Each only when past version 1, so an older session_start is unchanged.
             **({"anchor": self.anchor} if self.anchor > 1 else {}),
             **({"facts": self.facts_version} if self.facts_version > 1 else {}),
+            **({"compaction": self.compaction_version} if self.compaction_version > 1 else {}),
             memory_files=list(self.memory_files) or None,
             git=self.git.to_json() if self.git is not None else None,
             budget_from=self.budget_from, table_pricing=self.table_pricing,
@@ -1413,7 +1416,9 @@ class Session:
             force_eviction=force_eviction, extra=extra,
             requests=self.requests.render(),
             focus=focus, instructions=self.compact_instructions,
-            tasks=self.tasks.render())                 # M18: protected, verbatim
+            tasks=self.tasks.render(),                 # M18: protected, verbatim
+            version=self.compaction_version,
+            nonce=self.security.nonce if self.security is not None else None)
         self._phase = _Phase()
         if self.nested is not None:
             self.nested.reset()            # M19: delivered memory was summarised away
@@ -1769,7 +1774,8 @@ class Session:
                 # M8: shown as the trace will hold it.
                 result = replace(result, output=trace.as_recorded(result.output))
                 # M5: the protected evidence, kept as it happens.
-                self.ledger.observe(turn, call, result)
+                self.ledger.observe(turn, call, result,
+                                    data=boundary.should_mark(security, result.error_kind))
                 # M18 (P5): the task list and the approved plan, from the call and
                 # its result -- which replay serves back, so it rebuilds them too.
                 self.tasks.observe(turn, call, result)

@@ -141,7 +141,7 @@ def test_replay_catches_a_blanked_ledger_on_g4():
     """M5 negative control (b): no tool call changes, but block_sha does."""
     from core.compact import Ledger
     real = Ledger.render
-    Ledger.render = lambda self: ""
+    Ledger.render = lambda self, nonce=None: ""
     try:
         res = asyncio.run(replay(G4))
     finally:

@@ -367,6 +367,7 @@ class Entry:
     kind: str              # the ToolResult's error_kind
     why: str               # the most informative line of the error, <= 160 chars
     resolved: int | None = None   # turn on which the same call later succeeded
+    data: bool = False     # `why` is tool output the boundary would have marked
 
 
 def why_line(output: str) -> str:
@@ -404,7 +405,9 @@ class Ledger:
         # for ledger_repeats. Change one, change both.
         return f"{call.name} {json.dumps(call.args, sort_keys=True)}"[:200]
 
-    def observe(self, turn: int, call, result) -> None:
+    def observe(self, turn: int, call, result, *, data: bool = False) -> None:
+        """`data`: the result's text reaches the model as data (boundary.
+        should_mark), so its line in the block must be marked as data too."""
         k = self.key(call)
         if result.ok:
             # A failing test that later passes is history, not a warning.
@@ -415,7 +418,7 @@ class Ledger:
                     e.resolved = turn
             return
         self._append(Entry(turn, k, result.error_kind or "error",
-                           why_line(result.output)[:160]))
+                           why_line(result.output)[:160], data=data))
 
     def observe_stop(self, turn: int, block) -> None:
         """M6. A Stop rejection is a failure with a reason: "you said you were
@@ -436,14 +439,19 @@ class Ledger:
             self.entries.remove(old)
             self.evicted += 1
 
-    def render(self) -> str:
+    def render(self, nonce: str | None = None) -> str:
+        """With the session's nonce (compaction version 2), a line taken from
+        tool output stays marked as data: a compacted block is a user message,
+        and text must not gain authority by being extracted into it."""
+        from .boundary import mark_inline
         if not self.entries:
             return "nothing has failed yet"
         rows = []
         for e in self.entries:
             done = f"   [resolved turn {e.resolved}]" if e.resolved else ""
+            why = mark_inline(e.why, nonce) if nonce and e.data else e.why
             rows.append(f"- turn {e.turn}  {e.call[:110]}\n"
-                        f"    {e.kind}: {e.why}{done}")
+                        f"    {e.kind}: {why}{done}")
         if self.evicted:
             rows.append(f"- ({self.evicted} older entries dropped under the cap)")
         return "\n".join(rows)
@@ -629,6 +637,7 @@ class Summary:
     text: str
     ok: bool
     reason: str = ""      # "" | tool_call | truncated | empty | missing_sections
+                          #    | empty_sections
                           #    | model_error | emergency | replay_unexpected
     usage: Usage = field(default_factory=Usage)
     finish: str = ""
@@ -644,6 +653,13 @@ def validate(t) -> str:
         return "empty"              # e.g. spent the whole allowance reasoning
     if not all(h in t.text for h in HEADINGS):
         return "missing_sections"
+    for h in HEADINGS:
+        # Four headings and nothing under them passed: a summary in form
+        # only. Each section must say something, even "none".
+        rest = t.text[t.text.index(h) + len(h):]
+        nxt = re.search(r"^#{1,6}\s", rest, re.M)
+        if not (rest[:nxt.start()] if nxt else rest).strip():
+            return "empty_sections"
     return ""
 
 
@@ -746,13 +762,14 @@ class Requests:
 
 
 def render_block(ledger: Ledger, facts: Facts, body: str, turns: int, n: int,
-                 extra: str = "", requests: str = "", tasks: str = "") -> str:
+                 extra: str = "", requests: str = "", tasks: str = "",
+                 nonce: str | None = None) -> str:
     return (f'<compacted-context compaction="{n}" turns="1-{turns}">\n'
             "Earlier turns were removed to stay within the context budget. "
             "The task is in the first message, unchanged. What follows is "
             "what the harness recorded, then your own summary.\n"
             + (f"<requests>\n{requests}\n</requests>\n" if requests else "")   # M11
-            + f"<what-did-not-work>\n{ledger.render()}\n</what-did-not-work>\n"
+            + f"<what-did-not-work>\n{ledger.render(nonce)}\n</what-did-not-work>\n"
             f"<harness-facts>\n{facts.render()}\n</harness-facts>\n"
             + (f"{tasks}\n" if tasks else "")     # M18: the approved plan, the task list
             + (f"{extra}\n" if extra else "")   # M6: PreCompact hook context
@@ -783,6 +800,13 @@ def evicted_digest(dropped) -> str:
 # ---------- one compaction --------------------------------------------------
 
 BLOCK_RESERVE = 1_500      # ledger (<= ~1,000) + facts + a 400-word summary
+SUMMARY_RESERVE = 600      # the 400-word summary alone, beside a MEASURED rest
+
+# How the block is built. 1: M5's fixed reserve, the ledger's lines as
+# written. 2: the reserve measured from the block's harness-written parts,
+# and a ledger line taken from tool output marked as data. Recorded in
+# session_start; a trace without it replays as 1.
+COMPACTION = 2
 
 
 class NothingToCompact(Exception):
@@ -795,7 +819,8 @@ class NothingToCompact(Exception):
 MANUAL_KEEP = 1   # M16: /compact folds everything but the newest turn -- the person asked now
 
 
-def plan_cut(history, view, budget: Budget, tools, keep_max: int = 6) -> tuple[int, int]:
+def plan_cut(history, view, budget: Budget, tools, keep_max: int = 6,
+             reserve: int = BLOCK_RESERVE) -> tuple[int, int]:
     """(fixed head size, cut index). The head -- system, tool schemas, the
     opening -- is never cut, so the room for kept turns is what the low-water
     mark leaves after it and a reserve for the block."""
@@ -803,13 +828,14 @@ def plan_cut(history, view, budget: Budget, tools, keep_max: int = 6) -> tuple[i
     # An unbounded budget compacts only on the emergency path, where the
     # provider has already refused: keep the newest turn and nothing else.
     low = budget.low_water if budget.tokens else 0
-    return fixed, choose_cut(history, room=low - fixed - BLOCK_RESERVE, keep_max=keep_max)
+    return fixed, choose_cut(history, room=low - fixed - reserve, keep_max=keep_max)
 
 
 async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
                   ledger: Ledger, facts: Facts, summarize, tools, n: int,
                   force_eviction: bool = False, extra: str = "", requests: str = "",
-                  focus: str = "", instructions: str = "", tasks: str = ""):
+                  focus: str = "", instructions: str = "", tasks: str = "",
+                  version: int = 1, nonce: str | None = None):
     """One compaction. Returns (new_history, event_fields). Never raises for
     a model-shaped reason: a failed summary falls back to the eviction digest.
 
@@ -819,8 +845,18 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
     continuation and reads nothing from cache.
     """
     opening = history[0]                              # protected: never rewritten
+    if version < 2:
+        nonce, reserve = None, BLOCK_RESERVE
+    else:
+        # The requests, plan, task list, facts and hook context can far
+        # outgrow a fixed reserve; they are known before the cut, so measure
+        # them. Only the summary is still a guess.
+        protected = render_block(ledger, facts, "", turn_index(history), n, extra,
+                                 requests, tasks, nonce)
+        reserve = max(BLOCK_RESERVE, estimate(protected) + SUMMARY_RESERVE)
     fixed, cut = plan_cut(history, view, budget, tools,
-                          keep_max=MANUAL_KEEP if trigger == "manual" else 6)
+                          keep_max=MANUAL_KEEP if trigger == "manual" else 6,
+                          reserve=reserve)
     dropped, kept = history[1:cut], history[cut:]      # dropped may hold an old block
     if not any(isinstance(s, AssistantStep) for s in dropped):
         raise NothingToCompact(f"turn {turn}: the newest turn alone exceeds the room")
@@ -839,7 +875,8 @@ async def compact(history, view, *, turn: int, trigger: str, budget: Budget,
     body = s.text if s.ok else evicted_digest(dropped)
 
     folded = turn_index(history[:cut])                 # turns now inside the block
-    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra, requests, tasks),
+    block = CompactedStep(render_block(ledger, facts, body, folded, n, extra, requests, tasks,
+                                       nonce),
                           turns=folded)
     new = [opening, block, *kept]
 

@@ -277,7 +277,7 @@ def test_first_request_is_held_to_the_budget():
         stop = [e for e in tr.events if e["type"] == "budget_stop"]
         assert stop and stop[0]["projected"] > 8192
         start = next(e for e in tr.events if e["type"] == "session_start")
-        assert start["anchor"] == 2 and start["facts"] == 2
+        assert start["anchor"] == 2 and start["facts"] == 2 and start["compaction"] == 2
         r, _ = asyncio.run(go(1))                  # anchor 1: sent, as recorded
         assert calls and r.stop_reason == "end_turn"
 
@@ -286,7 +286,7 @@ def test_a_trace_without_versions_replays_as_version_1():
     from core.replay import recorded_config
     from core.trace import read as read_trace
     cfg = recorded_config(read_trace(ROOT / "evals" / "fixtures" / "g3_session.jsonl"))
-    assert cfg["anchor"] == 1 and cfg["facts"] == 1
+    assert cfg["anchor"] == 1 and cfg["facts"] == 1 and cfg["compaction"] == 1
 
 
 def test_exchange_state_resets():

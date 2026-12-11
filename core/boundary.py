@@ -85,6 +85,13 @@ def mark(output: str, nonce: str) -> str:
     return f"<{tag}>\n{safe}\n</{tag}>"
 
 
+def mark_inline(text: str, nonce: str) -> str:
+    """mark() for a fragment inside harness text -- a ledger line in the
+    compacted block. Same tag, same escape, no newlines."""
+    tag = f"data-{nonce}"
+    return f"<{tag}>{text.replace(tag, f'{tag}-escaped')}</{tag}>"
+
+
 def should_mark(security: "Security | None", error_kind: str | None) -> bool:
     return bool(security and security.nonce) and error_kind not in HARNESS_KINDS
 
