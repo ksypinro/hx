@@ -15,6 +15,8 @@ not a hard-coded `return`, turns a category into an outcome.
 
 Nothing here reaches the model's request (P7): the prefix is the same in every
 mode under every rule set, so replay never depends on permissions.
+
+Book: 1.7 (the policy engine).
 """
 from __future__ import annotations
 
@@ -482,7 +484,7 @@ class LocalFile:
 
     def __init__(self, workspace: Path):
         from . import store
-        self.path = store.project_dir(workspace) / "settings.local.json"
+        self.path = store.project_dir(workspace, create=False) / "settings.local.json"  # writes mkdir
 
     def add_allow(self, rule: str) -> None:
         from .trust import atomic_write, locked

@@ -6,6 +6,8 @@ everything, silently (M19 walkthrough, measurement 5: the bash argument is
 `cmd` in every one of 3,372 recorded calls). The map lives in one module
 because the way back -- a hook's updatedInput -- needs it too, and a map
 written twice drifts apart.
+
+Book: 2.1 (hooks: Claude Code's names, so its hooks run unchanged).
 """
 from __future__ import annotations
 

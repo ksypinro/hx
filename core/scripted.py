@@ -25,6 +25,8 @@ Reply i answers the history's i-th round (turn_index), the last repeating --
 M0's FakeModel rule, so one script serves a session that is resumed, and a
 compaction summary request simply gets the next reply (an invalid summary,
 which M5 answers with its deterministic fallback).
+
+Book: 3.6 (harness evals: a model from a file).
 """
 from __future__ import annotations
 

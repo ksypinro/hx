@@ -17,6 +17,8 @@ of its real path. Claude Code keys projects by the whole path with separators
 replaced, which puts the home directory into every directory name; a listing
 pasted into a bug report then leaks it. 32 bits is ample for one person's
 projects.
+
+Book: 1.8 (the observability plane: where sessions are kept).
 """
 from __future__ import annotations
 
@@ -44,9 +46,12 @@ def project_key(workspace) -> str:
     return f"{name}-{hashlib.sha256(str(real).encode()).hexdigest()[:8]}"
 
 
-def project_dir(workspace) -> Path:
+def project_dir(workspace, create: bool = True) -> Path:
+    """M22: create=False for readers -- hx doctor and hx config list must not
+    leave a project folder behind for a workspace they only looked at (D3)."""
     d = hx_home() / "projects" / project_key(workspace)
-    d.mkdir(parents=True, exist_ok=True)
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
     return d
 
 

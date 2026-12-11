@@ -20,6 +20,8 @@ and a trusted project's .hx/commands, and every skill typed as /name. They
 live in a PER-SESSION table that parse() consults AFTER the built-ins, so a
 repository can never claim /help (E7). Running one is a "project" command:
 its expansion is sent as the person's message.
+
+Book: 2.2 (slash commands).
 """
 from __future__ import annotations
 
@@ -198,6 +200,52 @@ async def _permissions(s, args):
     if not rules:
         out.append("no rules: the mode decides (hx permissions for the full listing)")
     return CommandResult("/permissions", "\n".join(out), {"mode": p.mode, "rules": rules})
+
+
+@command("/config", "instrument", "settings with their origins; /config set KEY VALUE saves for new sessions",
+         "[set|unset|add|remove KEY [VALUE] [--scope user|local]]")
+async def _config(s, args):
+    """M22 (CFG-4): hx config inside the session, through the same functions.
+    A write changes the FILE, never the running session: model, agentsMd and
+    the limits feed the cached prefix, and PR-3 forbids moving it silently.
+    The project scope is not offered here -- a repository's file is edited
+    with intent, from a shell (hx config ... --scope project)."""
+    from . import config_cli as cc
+    from .output import tilde
+    words = shlex.split(args) if args else []
+    scope = "user"
+    if "--scope" in words:
+        i = words.index("--scope")
+        scope = words[i + 1] if i + 1 < len(words) else ""
+        del words[i:i + 2]
+    if scope not in ("user", "local"):
+        return CommandResult("/config", "/config writes the user or local scope; "
+                             "for the project: hx config ... --scope project", ok=False)
+    if not words:
+        rs = cc.rows(Path(s.workspace))
+        w = max([len(r["key"]) for r in rs] + [3])
+        lines = [f"{r['key']:<{w}}  {cc._show(r['value']):<32}  {r['scope']}"
+                 + (f"  {r['path']}" if r["path"] else "") for r in rs]
+        lines.append("/config set KEY VALUE saves for new sessions (--scope local: this project only)")
+        return CommandResult("/config", "\n".join(lines), {"values": rs})
+    action, rest = words[0], words[1:]
+    need = {"set": 2, "add": 2, "remove": 2, "unset": 1}.get(action)
+    if need is None or len(rest) != need:
+        return CommandResult("/config", "usage: /config [set|add|remove KEY VALUE | unset KEY] "
+                             "[--scope user|local]", ok=False)
+    ws = Path(s.workspace)
+    try:
+        fn = {"set": cc.set_key, "add": cc.add_value, "remove": cc.remove_value,
+              "unset": cc.unset_key}[action]
+        got = fn(ws, scope, *rest)
+    except cc.Refused as exc:
+        return CommandResult("/config", f"refused. {exc}", ok=False)
+    path = got if isinstance(got, Path) else got[0]
+    text = f"saved to {tilde(str(path))}; applies to new sessions"
+    if rest[0] == "model":
+        text += " (/model switches this one)"
+    return CommandResult("/config", text, {"action": action, "key": rest[0], "scope": scope,
+                                           "path": tilde(str(path))})
 
 
 @command("/memory", "instrument", "the memory files loaded, in order, with sizes")

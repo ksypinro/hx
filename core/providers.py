@@ -1,4 +1,4 @@
-"""One adapter per API dialect. Each satisfies protocol.ModelClient.
+"""M0 -- one adapter per API dialect. Each satisfies protocol.ModelClient.
 
 OpenRouter is a gateway, not a dialect -- it speaks OpenAI chat-completions,
 so it reuses the same adapter with a different base_url and key.

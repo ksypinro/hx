@@ -1,4 +1,4 @@
-"""The neutral vocabulary between the loop and any model provider.
+"""M0 -- the neutral vocabulary between the loop and any model provider.
 
 Nothing here imports an SDK. The loop speaks only these types, so adding a
 provider means writing one adapter -- never editing core/loop.py.

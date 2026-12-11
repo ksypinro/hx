@@ -259,5 +259,13 @@
   "call_id",
   "url",
   "status"
+ ],
+ "sandbox_shell_restarted": [
+  "reason",
+  "restarts"
+ ],
+ "sandbox_fallback": [
+  "reason",
+  "to"
  ]
 }

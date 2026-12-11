@@ -1,4 +1,4 @@
-"""Extract every command a shell string would run. Fail closed.
+"""M3 -- extract every command a shell string would run. Fail closed.
 
 The unit a policy must judge is not "the command", it is every command node
 in the tree -- including the ones inside $( ), ` `, pipelines, and &&/||/;

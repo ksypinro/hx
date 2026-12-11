@@ -12,6 +12,8 @@ the terminal and nothing else:
 
 The live region, top to bottom: committed-not-yet-printed lines and M14's
 tail; the queue; a dialog; the input line; a transient note; the footer.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 
@@ -567,6 +569,24 @@ class Tui:
     def interrupt(self) -> None:
         if self.s is not None:
             self.s.interrupt(why="user")               # repairs; gives the queue back (H4)
+
+    def history_search(self) -> None:
+        """M22 (TUI-1; the audit found it unbuilt): Ctrl+R puts the newest line
+        of this project's history containing what is typed into the prompt;
+        Ctrl+R again steps to the next older match. Typing starts a new search."""
+        b = self.buffer
+        last = getattr(self, "_hsearch", None)
+        if last is None or b.text != last[2]:
+            last = (b.text, None, None)
+        query, after, _ = last
+        lines = list(dict.fromkeys(reversed(list(b.history.get_strings()))))   # newest first
+        start = 0 if after is None else lines.index(after) + 1 if after in lines else 0
+        for line in lines[start:]:
+            if query in line:
+                b.text, b.cursor_position = line, len(line)
+                self._hsearch = (query, line, line)
+                return
+        self.say(f"no older line in this project's history contains {query!r}")
 
     def cycle_mode(self) -> None:
         p = self.s.permissions

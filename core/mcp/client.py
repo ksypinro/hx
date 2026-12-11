@@ -4,6 +4,8 @@ era, the legacy handshake, every page of tools/list, tools/call.
 No SDK: an SDK's stdio client starts the server itself, and hx must start it
 under the sandbox, in its own process group, with an environment hx builds
 (walkthrough section 08). What is left is this.
+
+Book: 2.6 (MCP and connectors).
 """
 from __future__ import annotations
 

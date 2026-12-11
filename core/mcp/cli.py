@@ -8,6 +8,8 @@
     hx mcp approve NAME    section 07's two steps at a terminal
 
 Values are never printed: an entry is shown as written, with ${VAR} in it.
+
+Book: 2.6 (MCP and connectors).
 """
 from __future__ import annotations
 

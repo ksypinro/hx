@@ -4,6 +4,8 @@
 paths: `git ls-files` in a repository, otherwise a walk that skips hidden and
 ignored-looking directories; capped at MAX entries and computed OFF the event
 loop, so a huge repository cannot stall typing (H6).
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

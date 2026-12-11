@@ -5,6 +5,8 @@ parses and dispatches with the same table. What stays here is what only a
 terminal can do: the key list /help prepends, and the front end's part of a
 command -- a confirmation before /compact and /model, $PAGER for /diff,
 $EDITOR for /memory edit N, and replacing the session for /clear and /resume.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

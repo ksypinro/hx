@@ -10,6 +10,8 @@ is unknown unless the provider reports one.
 price() is the one place a cost is computed (K5): reported wins, then the
 table, else (None, "unknown") -- never 0.0 for unknown, because a missing price
 that counts as free turns every budget limit into a lie.
+
+Book: 1.2 (the model interface: windows, prices, tool calling).
 """
 from __future__ import annotations
 

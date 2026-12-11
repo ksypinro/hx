@@ -43,8 +43,11 @@ MOUNT = "/skills"                       # where the docker backend sees them
 WORKSPACE_SKILL_DIRS = (".hx/skills", ".claude/skills")
 SOURCE_ORDER = {"operator": 0, "user": 1, "project": 2}
 USER_MOUNT = "/skills-user"             # M19: the user's root, beside the operator's
-# The operator's skills: the only place skills are loaded from.
-OPERATOR_DIR = Path(__file__).resolve().parent.parent / "skills"
+# The operator's skills: skills/ in a checkout, the hx_skills package in an
+# install (M22, pyproject.toml's package-dir). Recorded as {name, sha}, never
+# by path, so where they live does not reach a trace.
+from core.buildinfo import operator_dir   # noqa: E402
+OPERATOR_DIR = operator_dir("skills")
 
 
 class SkillError(ValueError):

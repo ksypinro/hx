@@ -12,6 +12,8 @@ States:  none       no workspace configuration: nothing to trust, nothing asked
          changed    trusted, but the configuration's hash differs
          trusted    trusted at this content
          flag       --trust-workspace: this run only, nothing recorded
+
+Book: 3.7 (harness security: folder trust).
 """
 from __future__ import annotations
 

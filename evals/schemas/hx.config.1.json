@@ -1,0 +1,17 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "hx.config/1",
+ "title": "hx config list|get --json",
+ "description": "M22 (CFG-4): effective values with their origin. scope is user, local, project, env, argv or default; path is the file, or null. List keys give one row per entry. Additive within /1.",
+ "type": "object",
+ "required": ["schema", "values"],
+ "properties": {
+  "schema": {"enum": ["hx.config/1"]},
+  "values": {"type": "array", "items": {
+   "type": "object",
+   "required": ["key", "value", "scope", "path"],
+   "properties": {"key": {"type": "string"}, "scope": {"type": "string"},
+                  "path": {"type": ["string", "null"]}}
+  }}
+ }
+}

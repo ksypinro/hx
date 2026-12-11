@@ -4,6 +4,8 @@ Measured (walkthrough section 05): tool output is 6 lines at the median and
 202 at p90; 54% of outputs exceed 4 lines. A tool line shows three lines and
 a count. bash shows its LAST three -- test runners, compilers and linters put
 their verdict at the end, pass or fail; every other tool its FIRST three.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

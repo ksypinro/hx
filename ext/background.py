@@ -7,6 +7,8 @@ with one more argument. Only where its output goes, and when it ends, differ.
 Live only. In replay the wrapper is absent: StubTools serves the recorded
 result of the call that started the task, and the notice comes from
 task_notice (core/replay.RecordedNotices).
+
+Book: 1.6 (the execution environment: background tasks).
 """
 from __future__ import annotations
 

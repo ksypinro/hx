@@ -15,6 +15,8 @@ def send(msg):
 
 def main():
     o = options()
+    if o.start_delay:
+        time.sleep(o.start_delay)          # M22: a server slow to answer initialize
     srv = Notes(o, send)
     sys.stderr.write(f"notes: started (pid {os.getpid()})\n")
     sys.stderr.flush()

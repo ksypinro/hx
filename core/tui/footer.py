@@ -10,6 +10,8 @@ M16: cost is reported, else core/models.json's estimate (est_cost_usd), else
 counted as unpriced -- never 0; compaction summaries are included; a
 model_switch moves the budget. Context used is the last response's input +
 output tokens (after a compaction, its after_tokens) against the budget.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

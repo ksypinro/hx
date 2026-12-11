@@ -13,6 +13,8 @@ exactly what they were, and the record is the message as the model saw it.
     @path  goes through the gate's READ decision -- deny rules and the
            credential floor -- and is read by the tool layer, so it counts as
            a read for read-before-edit.
+
+Book: 1.3 (context assembly: what a person attaches enters as data).
 """
 from __future__ import annotations
 

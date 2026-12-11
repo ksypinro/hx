@@ -9,6 +9,8 @@
 M11's API stays: render(events) -> text for a recorded stream (plain mode),
 follow(subscription, out) for a live one. M11's own line renderer is kept as
 core/render_m11.py for anyone comparing.
+
+Book: none -- a terminal front end; it renders what the session records and implements no chapter.
 """
 from __future__ import annotations
 

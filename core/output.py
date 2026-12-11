@@ -14,6 +14,8 @@ The contract is versioned (hx.result/1, hx.stream/1) and additive-only within
 a version: new optional fields and new event kinds are free; removing or
 retyping anything is /2. evals/schemas/ holds the committed schemas, and
 evals/test_cli.py fails if a promised kind or field disappears.
+
+Book: 2.8 (the agent SDK: what a headless run writes).
 """
 from __future__ import annotations
 

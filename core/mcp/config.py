@@ -9,6 +9,8 @@ A name is won whole by the most trusted scope (X2). A project's entry may not
 say anything that loosens containment (PERSON_ONLY, TRU-2); a project's server
 needs its own approval, pinned to the configuration and to each definition the
 person saw (X3). Approvals live in the person's home, never the workspace.
+
+Book: 2.6 (MCP and connectors).
 """
 from __future__ import annotations
 
@@ -161,7 +163,7 @@ class Found:
 
 def files(ws: Path) -> list[tuple[str, Path]]:
     return [("user", store.hx_home() / "mcp.json"),
-            ("local", store.project_dir(ws) / "mcp.json"),
+            ("local", store.project_dir(ws, create=False) / "mcp.json"),
             ("project", Path(ws) / ".hx" / "mcp.json")]
 
 
@@ -278,7 +280,7 @@ class Approvals:
     to the project."""
 
     def __init__(self, ws: Path):
-        local = store.project_dir(ws) / "mcp-approvals.json"
+        local = store.project_dir(ws, create=False) / "mcp-approvals.json"   # writes mkdir
         self.files = {"user": store.hx_home() / "mcp-approvals.json",
                       "local": local, "project": local}
 

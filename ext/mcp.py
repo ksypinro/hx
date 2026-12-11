@@ -13,6 +13,8 @@
 A server is code, so it is contained; its words are data, so they are marked
 and taint the session (X1). Nothing a server says about itself loosens
 anything: read-only is a person's word (X5).
+
+Book: 2.6 (MCP and connectors).
 """
 from __future__ import annotations
 
@@ -548,6 +550,18 @@ async def connect_all(session, servers: dict, *, approve=None) -> "Extension | N
     question at a time; freeze what the model will see. `approve(step,
     payload)` is the TUI's dialog; None (print mode) uses approvals already
     given (X3)."""
+    rest = await connect_later(session, servers, approve=approve)
+    return await rest if rest is not None else None
+
+
+async def connect_later(session, servers: dict, *, approve=None):
+    """M22 (NFR-1, D7): ask whether each server may START now -- a person
+    deciding, before the prompt -- and return the rest (handshakes, listing)
+    as a coroutine the caller may run behind the prompt. The first message
+    awaits it; session_start records what it froze, byte for byte what
+    connect_all records. `.review_first` is True when a project server's
+    tools have never been reviewed: that review is a person's question too,
+    so the caller runs the rest before the prompt."""
     if not servers:
         return None
     ws = Path(session.workspace).resolve()
@@ -571,6 +585,23 @@ async def connect_all(session, servers: dict, *, approve=None) -> "Extension | N
             c.status = "denied"
         else:
             starting.append(c)
+    rest = _connect_rest(session, conns, starting, approvals, approve)
+    review = approve is not None and any(
+        c.cfg.source == "project" and not approvals.entry(c.cfg).get("tools") for c in starting)
+    return Later(rest, review)
+
+
+class Later:
+    """connect_later's answer: the coroutine, and whether a person will be asked."""
+
+    def __init__(self, coro, review_first: bool):
+        self.coro, self.review_first = coro, review_first
+
+    def __await__(self):
+        return self.coro.__await__()
+
+
+async def _connect_rest(session, conns, starting, approvals, approve) -> "Extension":
     # 2. start them together
     await asyncio.gather(*(_start_one(session, c) for c in starting))
     # 3. admit: pins, caps, collisions, a person's look at a project's tools

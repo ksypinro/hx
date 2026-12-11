@@ -15,6 +15,8 @@ Project hooks arrive through settings, so trust is already applied:
 core/profile.permissions_for reads the project layer only in a trusted
 folder, and Effective.hooks pools the layers that were READ. `.claude/` is
 reported and never read (PR-9: the same shapes under hx's own names).
+
+Book: 2.7 (plugins: one loader for every extension, behind trust).
 """
 from __future__ import annotations
 

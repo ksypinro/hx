@@ -10,6 +10,8 @@ openings stay byte-identical, and so do its numbers.
 
 Measured before the build (section 05, measurement 11): 20-25 ms and 130-280
 tokens on two real repositories.
+
+Book: 1.3 (context assembly: the git snapshot in the opening).
 """
 from __future__ import annotations
 

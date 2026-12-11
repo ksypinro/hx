@@ -7,6 +7,8 @@ crash cannot orphan it (M20). One JSON object per line; stderr is the log.
 streamable HTTP: one POST per message, answered with JSON or a short SSE
 stream; hx's own connection (not the egress proxy), with no redirects
 followed and the address checked before connecting.
+
+Book: 2.6 (MCP and connectors).
 """
 from __future__ import annotations
 

@@ -54,9 +54,33 @@ def test_time_to_prompt():
                 ms.append(round((t.first_prompt_at - t.t0) * 1000))
             finally:
                 t.close()
-        assert max(ms) <= 1000, (provider, ms)
         test_time_to_prompt.measured = getattr(test_time_to_prompt, "measured", {})
         test_time_to_prompt.measured[provider] = sorted(ms)
+        trend(provider, sorted(ms))
+        assert max(ms) <= 1000, (provider, ms)
+
+
+SNAPSHOT = ROOT / "evals" / "snapshots" / "startup.json"
+
+
+def trend(provider: str, ms: list[int]) -> None:
+    """M22: NFR-1 has held since M15 but drifts (walkthrough M22 section 05.4).
+    Each run's five numbers go to startup.json, keyed by version and machine
+    kind, and the change from the previous entry is printed. The threshold is
+    still the only failure; the trend is for the README."""
+    import json as _json
+    import platform
+    from core.buildinfo import version
+    key = f"{version()} {platform.system()}-{platform.machine()}"
+    data = _json.loads(SNAPSHOT.read_text()) if SNAPSHOT.exists() else {}
+    rows = data.setdefault(provider, {})
+    prev = next((v for k, v in reversed(list(rows.items())) if k != key), None)
+    rows[key] = ms
+    SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
+    SNAPSHOT.write_text(_json.dumps(data, indent=1) + "\n")
+    if prev:
+        print(f"    {provider}: fastest {ms[0] - prev[0]:+d} ms, slowest {ms[-1] - prev[-1]:+d} ms "
+              "against the previous entry")
 
 
 def test_esc_reaches_idle_within_500_ms_and_leaves_no_process():
@@ -154,6 +178,54 @@ def test_a_project_mcp_server_is_approved_on_the_terminal():
         t.close()
     pins = list(t.home.glob("projects/*/mcp-approvals.json"))
     assert pins and "notes" in pins[0].read_text(), list(t.home.rglob("*approvals*"))
+
+
+def _slow_server(home: Path, delay: float, tag: str) -> None:
+    import json as _json
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "mcp.json").write_text(_json.dumps({"mcpServers": {"notes": {
+        "command": sys.executable,
+        "args": [str(ROOT / "evals" / "fixtures" / "mcp_server.py"),
+                 "--start-delay", str(delay), "--store", tag]}}}))
+
+
+def test_a_slow_server_connects_behind_the_prompt():
+    """M22 (NFR-1, D7): a user server that takes 2 s to answer initialize does
+    not delay the prompt; the first message waits for it, and the first
+    request's tool block holds its tools."""
+    tag = f"slow-{os.getpid()}"
+    t = Tty.start(script=[{"text": "ok"}], _home_setup=lambda h: _slow_server(h, 2.0, tag))
+    try:
+        t.wait_for("hx>", 10)
+        ms = round((t.first_prompt_at - t.t0) * 1000)
+        assert ms <= 1000, ms
+        assert re.search(r"mcp\s+notes connecting", t.text()), t.text()[-800:]
+        t.type("hello\r")
+        t.wait_for("end_turn", 15)
+        start = read(t.trace()).of("session_start")[0]
+        assert any(n.startswith("mcp__notes__") for n in start["tools"]), start["tools"]
+        test_a_slow_server_connects_behind_the_prompt.measured = ms
+    finally:
+        t.close()
+
+
+def test_quitting_at_the_prompt_leaves_no_server():
+    """M22: Ctrl+D before the first message cancels the handshakes and ends
+    any server already started."""
+    tag = f"quit-{os.getpid()}"
+    t = Tty.start(_home_setup=lambda h: _slow_server(h, 3.0, tag))
+    try:
+        t.wait_for("hx>", 10)
+        time.sleep(0.3)
+        assert subprocess.run(["pgrep", "-f", tag], capture_output=True).returncode == 0, \
+            "the server never started"
+        t.write(b"\x04")
+        t.p.wait(10)
+        time.sleep(0.3)
+        left = subprocess.run(["pgrep", "-f", tag], capture_output=True, text=True).stdout.split()
+        assert not left, f"server outlived hx: {left}"
+    finally:
+        t.close()
 
 
 def test_a_steer_typed_while_a_tool_runs():

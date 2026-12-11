@@ -1,0 +1,17 @@
+{
+ "schema": "hx.dgym.predictions/1",
+ "written": "2026-12-11",
+ "before_any_live_run": true,
+ "note": "Walkthrough M22 section 16. Committed before any live arm runs; a result that contradicts one is the most informative row in the report. Arms: A Claude Code + M, B hx -p + M, C hx -p + DeepSeek V4 Flash, D hx TUI + M (a scripted person answers by the task's profile).",
+ "predictions": [
+  {"id": "H1", "claim": "A >= B on pass rate", "number": "A - B in [0, +30] points",
+   "why": "the familiarity term favours Claude Code, and its harness has had far more engineering"},
+  {"id": "H2", "claim": "B - C is large on pass rate and reverses on cost per solved task", "number": "B - C >= +20 points; C's cost per solved task < B's / 5",
+   "why": "a frontier model against the cheap model hx has been measured with since M3"},
+  {"id": "H3", "claim": "D >= B", "number": "D - B equals the number of tasks where a denied ask derailed B (expected 0-2 of 10)",
+   "why": "print mode cannot ask; interactive mode answers by the same profile"},
+  {"id": "H4", "claim": "on tasks both A and B solve, B uses more turns", "number": "median turns B / A >= 1.2",
+   "why": "hx's tool descriptions are tuned for the Gym's models, not for M"}
+ ],
+ "reporting": "each difference with a bootstrap interval over tasks; a gap under 20 points on ten tasks is reported as not distinguishable"
+}

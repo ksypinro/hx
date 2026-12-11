@@ -22,6 +22,8 @@ against; a test fails if ESTIMATOR changes and they do not.
 
 /cost. A pure function of the trace's events, so MOD-3's check -- "totals equal
 the sum of the trace's usage events" -- holds by construction.
+
+Book: 1.8 (the observability plane: /context and /cost).
 """
 from __future__ import annotations
 

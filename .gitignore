@@ -7,3 +7,7 @@ __pycache__/
 *.egg-info/
 build/
 traces/tasks/
+traces/outputs/
+core/_build.json
+dist/
+evals/dgym/cache/
