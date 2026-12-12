@@ -26,7 +26,7 @@ class ToolResult:
     """A taxonomy slug: not_found | is_dir | unread | stale | no_match |
     ambiguous | bad_offset | bad_pattern | outside_root | nonzero_exit |
     unknown_tool | bad_args | timeout | encoding | mixed_newlines | os_error |
-    memory_first (a write held until its directory's memory was shown).
+    hard_link | memory_first (a write held until its directory's memory was shown).
     The recovery experiment groups by this, so a weak
     error message is attributable to a specific failure mode rather than to
     vibes. M3's policy gate adds `denied`."""
@@ -60,6 +60,11 @@ class ToolResult:
     cost_usd: float | None = None
     """M20 (A1): what an agent call's child spent. Recorded on tool_call_end;
     the parent's ledger settles it when the result arrives, live and in replay."""
+
+    created: bool = False
+    """M22: write_file made this file; it was not there before. The gate keeps
+    the set, so the agent may remove what it made (permissions.categorize).
+    Recorded on tool_call_end only when True, and served back by replay."""
 
     spilled: dict | None = None
     """M21 (TOOL-8): the whole output, when it was over its cap -- {path,

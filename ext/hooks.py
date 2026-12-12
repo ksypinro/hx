@@ -646,14 +646,18 @@ class HookedRunner:
     """Wraps a ToolRunner exactly as M3's PolicyGate does: PreToolUse before
     it, PostToolUse after it. The loop cannot tell it is there."""
 
-    def __init__(self, inner, hooks: Hooks, layer):
+    def __init__(self, inner, hooks: Hooks, layer, turn=None):
         self.inner, self.hooks, self.layer = inner, hooks, layer
+        # M22: the round in progress, from the session. Without it every tool
+        # hook got "turn": null in its payload, and hook_fired recorded null.
+        self.turn = turn or (lambda: None)
 
     async def __call__(self, call, cwd):
         if not self.hooks.specs:
             return await self.inner(call, cwd)        # inert by default
+        turn = self.turn()
         pre = await self.hooks.run("PreToolUse", tool_payload(call), tool=call.name,
-                                   call_id=call.id)
+                                   call_id=call.id, turn=turn)
         blocked = next((r for r in pre if r.decision == BLOCK), None)
         if blocked:
             # The same shape as a policy denial: M5's ledger records it, and
@@ -684,7 +688,7 @@ class HookedRunner:
         after_tool = self.layer.fingerprint(call) if self.layer else None
 
         post = await self.hooks.run("PostToolUse", tool_payload(call, result),
-                                    tool=call.name, call_id=call.id)
+                                    tool=call.name, call_id=call.id, turn=turn)
         if self.layer and result.changed and after_tool is not None:
             after_hooks = self.layer.fingerprint(call)
             if after_hooks != after_tool and after_hooks != before:

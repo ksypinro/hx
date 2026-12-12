@@ -251,7 +251,7 @@ class PolicyGate:
     the Gym's configuration, and M12's gate plus the readers."""
 
     def __init__(self, inner, sandbox, trace, *, approve=None, taint=None, secrets=None,
-                 permissions=None, hooks=None):
+                 permissions=None, hooks=None, where=None):
         from .permissions import Permissions
         self.inner = inner
         self.sandbox = sandbox
@@ -263,6 +263,20 @@ class PolicyGate:
         self.decisions: list[Decision] = []
         self.hooks = hooks              # M19: PermissionRequest, Notification
         self.asked_by_hook: dict[str, str] = {}
+        self.created: set = set()       # M22: resolved paths write_file made here
+        self.where = where              # M22: the shell's directory, absolute (or None)
+
+    async def _run(self, call: ToolCall, cwd) -> ToolResult:
+        """The inner runner, and what it made: a file write_file created may
+        be removed again (permissions.made_here). Read off the result, which
+        replay serves back, so a replayed gate decides the same."""
+        result = await self.inner(call, cwd)
+        if call.name == "write_file" and result.ok and getattr(result, "created", False):
+            real, refusal = self.sandbox.resolve(str((call.args or {}).get("path", "")),
+                                                 write=True)
+            if refusal is None and real is not None:
+                self.created.add(real)
+        return result
 
     def escalate(self, call_id: str, why: str) -> None:
         """M19: a PreToolUse hook answered "ask". Only ever tighter: an allow
@@ -271,7 +285,8 @@ class PolicyGate:
 
     def decide(self, call: ToolCall) -> Decision:
         return self.permissions.decide(call, self.sandbox, secrets=self.secrets,
-                                       taint=self.taint)
+                                       taint=self.taint, created=frozenset(self.created),
+                                       cwd=self.where() if self.where else None)
 
     def _refusal(self, call: ToolCall, d: Decision, *, headless=False,
                  refused=False, feedback: str = "", by: str = "A human") -> str:
@@ -321,7 +336,7 @@ class PolicyGate:
                 ok = r.decision == "approve"
                 self._emit(call, d, answered="hook", approved=ok, hook=r.hook)
                 if ok:
-                    return await self.inner(call, cwd)
+                    return await self._run(call, cwd)
                 return ToolResult(output=self._refusal(call, d, refused=True,
                                                        feedback=self.hooks.said(r, r.reason),
                                                        by="A hook"),
@@ -345,10 +360,10 @@ class PolicyGate:
                                   ok=False, error_kind="denied")
             if a.remember and d.suggest:
                 self.permissions.learn(d.suggest, self.trace)
-            return await self.inner(call, cwd)
+            return await self._run(call, cwd)
         self._emit(call, d)
         if d.outcome == MODIFY:
-            result = await self.inner(d.call, cwd)
+            result = await self._run(d.call, cwd)
             # Telling the model what changed is the whole point.
             return replace(result, output=f"[policy: {d.note}]\n{result.output}")
-        return await self.inner(call, cwd)
+        return await self._run(call, cwd)

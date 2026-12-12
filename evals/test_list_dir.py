@@ -123,6 +123,41 @@ def test_the_walk_stops_and_says_so():
     assert "[stopped after 0 s and 256 files" in out and "narrow the path]" in out, out[-200:]
 
 
+def test_the_glob_never_walks_what_git_ignores():
+    """It was rglob(glob) over the whole tree, filtered against git's list
+    afterwards: an ignored dependency tree was walked in full. Outside git the
+    time limit was checked every 256 MATCHES, so a glob matching nothing never
+    stopped. Now git's list is the search, and the walk counts what it reads."""
+    files = {**FILES, "src/tests/test_a.py": "t", "src/tests/data/x.py": "d"}
+    files.update({f"vendor/pkg{i}/m.py": "v" for i in range(50)})
+    files.update({".gitignore": FILES[".gitignore"] + "vendor/\n", "src/gone.py": "x"})
+    ws = repo(files, commit=(".gitignore", "keep.log", "src/app.py", "src/gone.py"))
+    (ws / "src" / "gone.py").unlink()                      # tracked, deleted from disk
+    real = Path.rglob
+    Path.rglob = lambda *a, **k: (_ for _ in ()).throw(AssertionError("rglob was called"))
+    try:
+        py = names(ls(ws, glob="*.py"))
+        assert py == {"src/app.py", "src/sub/real.py", "src/tests/test_a.py",
+                      "src/tests/data/x.py"}, py             # no vendor/, no gone.py
+        assert names(ls(ws, glob="tests/*.py")) == {"src/tests/test_a.py"}
+        assert names(ls(ws, glob="src/**/x.py")) == {"src/tests/data/x.py"}
+        assert names(ls(ws, glob="tests")) == {"src/tests/"}  # a directory, by name
+        assert ls(ws, glob="vendor").startswith("No files matching 'vendor'")
+        # An ignored directory asked for by name is walked, like grep.
+        assert len(names(ls(ws, "vendor", glob="*.py"))) == 50
+    finally:
+        Path.rglob = real
+    # Outside git: nothing matches, and the walk still stops.
+    big = repo({f"d{i}/f.txt": "x" for i in range(600)}, git=False)
+    old = L.WALK_CAP_S
+    L.WALK_CAP_S = 0.0
+    try:
+        out = ls(big, glob="*.nothing")
+    finally:
+        L.WALK_CAP_S = old
+    assert "[stopped after 0 s and 256 files, no match yet" in out, out
+
+
 def test_hx_checkout_speed():
     """The claim in section 13: git's list for hx's own checkout is quick."""
     t = time.perf_counter()

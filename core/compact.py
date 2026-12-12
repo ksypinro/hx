@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -517,20 +518,43 @@ class Facts:
 
     Version 2 records the runs of lines actually shown (shown_runs); version
     1, min to max, claimed the hole clamp() cuts out of a long read. Recorded
-    in session_start, so a version-1 trace rebuilds its blocks byte for byte."""
-    VERSION = 2
+    in session_start, so a version-1 trace rebuilds its blocks byte for byte.
+
+    Version 3 knows a read goes out of date. Lines read before an edit to the
+    same file describe a file that is no longer there, so the edit moves them
+    to `stale` and the block says to read again before relying on them.
+    Before it, "read: h.py lines 1-400" stood beside "changed: h.py" and the
+    model had no way to tell which came first. Paths are normalised
+    ("./h.py" is "h.py") so a read and an edit spelled differently still
+    meet. Only edit_file and write_file name the path they change; a shell
+    command may change files too, which no fact here can see.
+
+    Version 3 also keeps where a long output was saved. The note naming the
+    file sits in the middle of the tool result, so the compaction that drops
+    the result dropped the only pointer to the whole output: the last
+    SAVED_CAP of them are kept here."""
+    VERSION = 3
+    SAVED_CAP = 8
 
     def __init__(self, version: int = VERSION):
         self.version = version
         self.changed: dict[str, list[int]] = {}
         self.read: dict[str, list[tuple[int, int]]] = {}
+        self.stale: dict[str, tuple[int, list[tuple[int, int]]]] = {}  # v3: path -> (turn of the edit, runs)
         self.commands: list[tuple[int, str, int | None]] = []
+        self.saved: list[tuple[int, str, str, int]] = []   # v3: (turn, tool, path, bytes)
 
     def observe(self, turn: int, call, result) -> None:
         a = call.args or {}
         path = a.get("path")
+        if isinstance(path, str) and self.version >= 3:
+            path = os.path.normpath(path)
         if result.changed and isinstance(path, str):
             self.changed.setdefault(path, []).append(turn)
+            if self.version >= 3 and path in self.read:
+                # Older stale runs stay stale; the edit's turn is the latest.
+                before = self.stale.get(path, (turn, []))[1]
+                self.stale[path] = (turn, before + self.read.pop(path))
         if call.name == "read_file" and result.ok and isinstance(path, str):
             # The lines actually SHOWN, read off read_file's own numbering --
             # not offset+limit, which over-claims on a short or truncated read.
@@ -544,12 +568,20 @@ class Facts:
         if call.name == "bash":
             self.commands = (self.commands
                              + [(turn, str(a.get("cmd", "")), result.exit_code)])[-3:]
+        spilled = getattr(result, "spilled", None)
+        if self.version >= 3 and spilled and spilled.get("path"):
+            self.saved = (self.saved + [(turn, call.name, str(spilled["path"]),
+                                         int(spilled.get("bytes") or 0))])[-self.SAVED_CAP:]
 
     def render(self) -> str:
         out = [f"changed: {p} (turns {', '.join(map(str, t))})"
                for p, t in self.changed.items()] or ["changed: nothing yet"]
         out += [f"read: {p} lines {merge(r)}" for p, r in self.read.items()]
+        out += [f"read before its edit in turn {t} (out of date; read again before "
+                f"relying on it): {p} lines {merge(r)}" for p, (t, r) in self.stale.items()]
         out += [f"ran (turn {t}): {c[:80]}  exit={e}" for t, c, e in self.commands]
+        out += [f"saved output (turn {t}, {n}): {b:,} bytes in {p} -- read_file it with "
+                "offset and limit" for t, n, p, b in self.saved]
         return "\n".join(out)
 
 

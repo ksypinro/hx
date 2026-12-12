@@ -640,6 +640,8 @@ class ToolLayer:
                 "edit spans a line break, so it cannot be applied without changing "
                 "endings you did not touch. Match within one line, or make several "
                 "single-line edits.")
+        if (bad := self._linked(p)) is not None:
+            return bad
         if (bad := self._checkpoint(p)) is not None:
             return bad                          # M17: no snapshot, no edit
         if (bad := self._replace(p, out.encode("utf-8"), expect=raw)) is not None:
@@ -680,6 +682,8 @@ class ToolLayer:
                 + ", so overwriting it would throw away content you have not seen. "
                 f'Call read_file(path="{self._rel(p)}") first, then write -- or use '
                 "edit_file for a change to part of it.")
+        if existed and (bad := self._linked(p)) is not None:
+            return bad
         if (bad := self._checkpoint(p)) is not None:   # M17: before mkdir, so it sees new dirs
             return bad
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -693,7 +697,7 @@ class ToolLayer:
         return ToolResult(
             output=f"{'Overwrote' if existed else 'Created'} {self._rel(p)} "
                    f"({n} lines).",
-            changed=True, diff=diff, diff_stat=(added, removed))
+            changed=True, created=not existed, diff=diff, diff_stat=(added, removed))
 
     def _replace(self, p: Path, data: bytes, *, expect: bytes | None) -> ToolResult | None:
         """M22 (tool review, finding 3). Write `data` to p whole or not at all,
@@ -708,6 +712,8 @@ class ToolLayer:
         operation -- POSIX has no compare-and-swap on a path -- so the window
         that remains is two system calls wide, not the whole edit."""
         exists = p.exists()
+        if exists and (bad := self._linked(p)) is not None:
+            return bad                           # linked since the caller looked
         if exists and not os.access(p, os.W_OK):
             # The rename would replace a file the person made read-only: the
             # in-place write refused it, and so does this.
@@ -738,6 +744,28 @@ class ToolLayer:
             tmp.unlink(missing_ok=True)
             raise
         return None
+
+    def _linked(self, p: Path) -> ToolResult | None:
+        """M22 (tool review). A file with more than one hard link is refused.
+
+        The atomic write renames a new file over p, which splits the links:
+        this name gets the change and every other name keeps the old content,
+        with nothing to say so. Writing in place instead would keep them
+        together, but a hard link carries no path, so the other name can be
+        outside the workspace -- a write through this one would change a
+        file the boundary never allowed. Neither is safe to do silently."""
+        try:
+            n = os.stat(p, follow_symlinks=False).st_nlink
+        except OSError:
+            return None
+        if n <= 1:
+            return None
+        return self._fail(
+            "hard_link", "Error: file has hard links.",
+            f"Error: {self._rel(p)} has {n} hard links -- other names for the same file, "
+            "which may be outside the workspace. Replacing it would leave the other names "
+            "with the old content, and writing through it could change a file outside "
+            "the workspace, so nothing was written. Tell the user which file it is.")
 
     def _checkpoint(self, p: Path) -> ToolResult | None:
         """M17 (R1). Fail closed: an undo that silently did not save is worse
@@ -813,6 +841,35 @@ class ToolLayer:
             body += (f"\n\n[stopped after {GREP_CAP_S:g} s and {sc.scanned} file(s): "
                      "there may be more; narrow the path or glob]")
         return ToolResult(output=body + notes, truncated=sc.more or sc.stopped)
+
+    def _named(self, root: Path):
+        """(relative path, is a directory, came from a walk) for every entry a
+        name search may show. Inside git: the files git lists, tracked and
+        untracked-but-not-ignored, and each directory holding one -- worked
+        out from git's list, with no walk at all. Outside git, or when git
+        lists nothing (an ignored directory asked for by name): a walk that
+        never enters IGNORED_DIRS and never follows a link.
+
+        M22 (tool review). It was root.rglob(glob), filtered against git's
+        list afterwards: every ignored build/ and dependency tree was walked
+        first, and outside git the time limit was only checked every 256
+        MATCHES, so a glob matching nothing walked the whole tree."""
+        allowed, _ = _git_candidates(root)
+        if allowed:
+            dirs = {"/".join(f.split("/")[:k]) for f in allowed for k in range(1, f.count("/") + 1)}
+            for d in dirs:
+                yield d, True, False
+            for f in allowed:
+                yield f, False, False
+            return
+        for d, subdirs, files in os.walk(root):
+            subdirs[:] = sorted(x for x in subdirs if x not in IGNORED_DIRS)
+            base = Path(d).relative_to(root).as_posix()
+            pre = "" if base == "." else base + "/"
+            for name in subdirs:
+                yield pre + name, True, True
+            for name in sorted(files):
+                yield pre + name, False, True
 
     def _candidates(self, root: Path, glob: str):
         """Files to search, in a stable order. Inside a git work tree, what git
@@ -905,23 +962,22 @@ class ToolLayer:
         # misbehaviour by the model, and it is why bash stayed the most-used
         # tool after a milestone spent trying to displace it.
         if glob:
-            allowed, how = _git_candidates(p)
-            dirs = ({"/".join(f.split("/")[:k]) for f in allowed for k in range(1, f.count("/") + 1)}
-                    if allowed is not None else set())
+            match = _glob_rx(glob).match
             hits, stopped = [], None
             deadline = time.monotonic() + WALK_CAP_S
-            for i, q in enumerate(p.rglob(glob)):
-                if allowed is None and i and i % 256 == 0 and time.monotonic() > deadline:
-                    stopped = i
-                    break
-                if self._ignored(q):
+            seen = 0
+            for rel, is_dir, walked in self._named(p):
+                if walked and not is_dir:
+                    seen += 1
+                    if seen % 256 == 0 and time.monotonic() > deadline:
+                        stopped = seen
+                        break
+                if not match(rel):
                     continue
-                if allowed is not None:
-                    rel = q.relative_to(p).as_posix()
-                    # M22 (TOOL-3): a file git lists, or a directory holding one
-                    if not (rel in allowed or (rel in dirs and q.is_dir())):
-                        continue
-                if q.is_file() and self._resolve(self._rel(q))[1] is not None:
+                q = p / rel
+                if self._ignored(q) or (not walked and not os.path.lexists(q)):
+                    continue                    # git still lists a file deleted from disk
+                if not is_dir and self._resolve(self._rel(q))[1] is not None:
                     continue                    # the deny list still bounds a search
                 hits.append(q)
             hits.sort()

@@ -354,6 +354,44 @@ def test_every_recorded_hooks_sha_is_unchanged():
     assert n >= 3, n
 
 
+def test_tool_hooks_know_the_turn_and_the_agent_cleans_up_after_itself():
+    """Two findings of the CLI's first live run, through `hx -p` itself.
+    Every tool hook's hook_fired said "turn": null -- the runner never passed
+    it. And the agent wrote a scratch program (as the gate tells it to),
+    then could not remove it: rm asked, and nobody was there."""
+    payloads = Path(tempfile.mkdtemp()) / "payloads.jsonl"
+    bed = Bed(files={"README.md": "keep\n"},
+              script=[calls(write("scratch/check.py", "print(1)\n")),
+                      calls(bash("python3 scratch/check.py")),
+                      calls(bash("rm scratch/check.py"), bash("rm README.md")),
+                      says("done")])
+    user_settings(bed, hook("PreToolUse", f"cat >> {payloads}", "Bash"))
+    r = bed.run("-p", "check it", "--output-format", "json", "--permission-mode", "acceptEdits")
+    assert r.code == 0, r.stderr
+    rec = read(r.trace)
+    turns = {e["id"]: e["turn"] for e in rec.of("tool_call_start")}
+    every = rec.of("hook_fired")
+    tool_hooks = [e for e in every if e["event"] in ("PreToolUse", "PostToolUse")]
+    assert tool_hooks and all(e["turn"] == turns[e["call_id"]] for e in tool_hooks), \
+        [(e["hook"], e["turn"]) for e in tool_hooks]
+    text, seen, dec = payloads.read_text(), [], json.JSONDecoder()
+    while text.strip():
+        obj, end = dec.raw_decode(text.lstrip())
+        seen.append(obj)
+        text = text.lstrip()[end:]
+    assert [p.get("tool_input", {}).get("command") for p in seen] == [
+        "python3 scratch/check.py", "rm scratch/check.py", "rm README.md"], seen
+    assert [p["hx"]["turn"] for p in seen] == [2, 3, 3], [p["hx"] for p in seen]
+    removed, kept = ends(r)[2:]
+    assert removed["ok"] and not (bed.ws / "scratch" / "check.py").exists(), removed
+    assert kept["error_kind"] == "denied" and (bed.ws / "README.md").exists(), kept
+    rules = [(d["args"]["cmd"], d["outcome"], d["rule"]) for d in rec.of("policy_decision")
+             if d["tool"] == "bash" and d["args"]["cmd"].startswith("rm")]
+    assert rules == [("rm scratch/check.py", "allow", "shell.rm.created"),
+                     ("rm README.md", "ask", "shell.destructive.rm")], rules
+    replays(r.trace)
+
+
 def test_display_lines_match_the_schema():
     """Runs last: every hook_message / prompt_blocked line any Bed wrote here."""
     from evals.schemas.validate import load, validate

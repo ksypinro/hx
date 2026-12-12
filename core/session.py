@@ -949,8 +949,9 @@ class Session:
         gate = policy.PolicyGate(inner, self.box, self.trace,
                                  taint=self.taint_state, secrets=secrets,
                                  permissions=self.permissions, approve=self.approve,
-                                 hooks=self.hooks if isinstance(self.hooks, Hooks) else None)
-        return HookedRunner(gate, self.hooks, self.layer)
+                                 hooks=self.hooks if isinstance(self.hooks, Hooks) else None,
+                                 where=lambda: self.layer.root / self.layer.cwd)
+        return HookedRunner(gate, self.hooks, self.layer, turn=lambda: self.turn)
 
     # ---------- the first message writes session_start ------------------------
 
@@ -1802,6 +1803,8 @@ class Session:
                            changed=result.changed,
                            # M22: only when `changed` is the shell's estimate
                            **({"changed_known": False} if not result.changed_known else {}),
+                           # M22: only when write_file made the file
+                           **({"created": True} if result.created else {}),
                            # M14: recorded for the screen, never seen by the model
                            **({"diff": result.diff, "diff_stat": list(result.diff_stat)}
                               if result.diff else {}),

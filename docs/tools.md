@@ -5,7 +5,7 @@
 
 What the model is told about each tool, word for word, in an interactive or `hx -p` session. MCP servers add their own (`mcp__server__tool`).
 
-**`list_dir(glob=…)` is hx's glob tool.** It searches by name, recursively, capped at 60 matches; in a git repository it asks git, so `.gitignore` (nested files, negation, `info/exclude`, your global excludes) is respected exactly as `git status` respects it. An explicit path is not a search: `list_dir("build")` lists an ignored directory.
+**`list_dir(glob=…)` is hx's glob tool.** It searches by name, recursively, capped at 60 matches; in a git repository it asks git, so `.gitignore` (nested files, negation, `info/exclude`, your global excludes) is respected exactly as `git status` respects it. An explicit path is not a search: `list_dir("build")` lists an ignored directory, and `list_dir("build", glob="*.o")` searches it.
 
 ## `read_file`
 
