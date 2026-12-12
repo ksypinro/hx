@@ -277,7 +277,7 @@ def test_first_request_is_held_to_the_budget():
         stop = [e for e in tr.events if e["type"] == "budget_stop"]
         assert stop and stop[0]["projected"] > 8192
         start = next(e for e in tr.events if e["type"] == "session_start")
-        assert start["anchor"] == 2 and start["facts"] == 2 and start["compaction"] == 2
+        assert start["anchor"] == 2 and start["facts"] == 2 and start["compaction"] == 3
         r, _ = asyncio.run(go(1))                  # anchor 1: sent, as recorded
         assert calls and r.stop_reason == "end_turn"
 

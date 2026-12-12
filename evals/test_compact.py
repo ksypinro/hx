@@ -809,6 +809,47 @@ def test_a_window_hands_off_instead_of_compacting_a_third_time():
     assert plain["compactions"] > 2
 
 
+
+def test_an_early_restriction_survives_compaction():
+    """Context review 4.4, its own experiment: an older restriction and one
+    past character 600 of a long message were lost when the summary failed
+    (the deterministic fallback). Compaction 3 keeps every instruction
+    sentence from what is not shown in full; version 2 renders as it did."""
+    from core.session import Session
+    from core.permissions import Permissions
+    msgs = ["Build the importer.",
+            "Never touch the migrations folder.",
+            *[f"Next, step {i}." for i in range(8)],
+            "Here is the context. " + "Background detail. " * 40
+            + "Do not add new dependencies under any circumstances.",
+            "Finish up."]
+
+    async def fail(*a, **k):
+        return C.Summary("", ok=False, reason="model_error")
+
+    async def run(version):
+        trace = Trace(root=tempfile.mkdtemp(), model="fake")
+        s = await Session.open(Path(tempfile.mkdtemp()), FakeModel([says("ok.")] * len(msgs)),
+                               trace, env=ENV, project_memory="", summarize=fail,
+                               permissions=Permissions.builtin("bypass"),
+                               budget=Budget(tokens=200_000), compaction=version)
+        for m in msgs:
+            await s.send(m)
+        await s.compact_now()
+        block = next(x for x in s.history if isinstance(x, CompactedStep)).text
+        await s.close()
+        return block, trace.path
+
+    block, path = asyncio.run(run(None))
+    assert "- [2] Never touch the migrations folder." in block, block[:1500]
+    assert "Do not add new dependencies under any circumstances." in block
+    assert "Next, step 0." not in block.split("verbatim:")[-1]     # not an instruction
+    assert C.SUMMARY_FROM in block
+    res = asyncio.run(replay(path))
+    assert res.ok, res.report()
+    old, _ = asyncio.run(run(2))
+    assert "Never touch the migrations folder." not in old and C.SUMMARY_FROM not in old
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         fn()

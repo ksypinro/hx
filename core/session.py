@@ -1418,7 +1418,7 @@ class Session:
             ledger=self.ledger, facts=self.facts, summarize=self.summarize,
             tools=self.session_specs, n=self.n_compactions,
             force_eviction=force_eviction, extra=extra,
-            requests=self.requests.render(),
+            requests=self.requests.render(self.compaction_version),
             focus=focus, instructions=self.compact_instructions,
             tasks=self.tasks.render(),                 # M18: protected, verbatim
             version=self.compaction_version,
