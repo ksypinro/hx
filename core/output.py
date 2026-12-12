@@ -36,16 +36,23 @@ class Collector:
     emitted inside the runner, between that call's tool_call_start and end, so
     the most recent tool_call_start names it."""
 
-    def __init__(self):
+    def __init__(self, *, model: str = "?", table_pricing: bool = False):
+        from .report import CostFold
         self.denials: list[dict] = []
         self.rounds = 0
         self.usage = {"input_tokens": 0, "output_tokens": 0,
                       "cache_read_tokens": 0, "cache_write_tokens": 0}
-        self.cost = 0.0
-        self.priced = self.unpriced = 0
+        # The cost is /cost's (core/report.py), over this process's events: an
+        # outside review found this collector dropping web_fetch's answering
+        # calls and every subagent. The model and pricing come from the open
+        # session, since a resumed one writes no new session_start.
+        self.costs = CostFold(model=model, table_pricing=table_pricing)
         self.exchanges = 0
-        self.sources: dict[str, int] = {}     # M16: reported | table | unknown
         self._call: dict | None = None
+
+    @property
+    def cost(self) -> float:
+        return self.costs.report()["total_usd"]
 
     def observe(self, ev: dict) -> None:
         t = ev["type"]
@@ -70,19 +77,9 @@ class Collector:
             u["output_tokens"] += ev.get("output_tokens") or 0
             u["cache_read_tokens"] += ev.get("cached_tokens") or 0
             u["cache_write_tokens"] += ev.get("cache_write_tokens") or 0
-            # M16 (K5): reported, else the table's estimate, else unknown.
-            cost = ev.get("cost_usd") if ev.get("cost_usd") is not None else ev.get("est_cost_usd")
-            src = ev.get("cost_source") or ("reported" if ev.get("cost_usd") is not None else "unknown")
-            self.sources[src] = self.sources.get(src, 0) + 1
-            if cost is None:
-                self.unpriced += 1
-            else:
-                self.priced += 1
-                self.cost += cost
-        elif t == "compaction" and ev.get("summary_cost_usd"):
-            self.cost += ev["summary_cost_usd"]
         elif t == "exchange_end":
             self.exchanges += 1
+        self.costs.observe(ev)
 
 
 def tilde(path) -> str:
@@ -95,6 +92,7 @@ def tilde(path) -> str:
 
 def result(*, session_id: str, stop_reason: str, reply: str, c: Collector,
            duration_ms: int, trace_path) -> dict:
+    r = c.costs.report()
     return {"type": "result", "schema": RESULT_SCHEMA,
             "session_id": session_id,
             "is_error": stop_reason not in OK_STOPS,
@@ -106,9 +104,9 @@ def result(*, session_id: str, stop_reason: str, reply: str, c: Collector,
             "usage": dict(c.usage),
             # Per PROCESS, not per conversation: a script looping over `-c`
             # sums these without double-counting.
-            "total_cost_usd": round(c.cost, 6) if c.priced else None,
-            "cost_known": c.unpriced == 0 and c.priced > 0,
-            "cost_sources": {k: c.sources.get(k, 0) for k in ("reported", "table", "unknown")},
+            "total_cost_usd": round(r["total_usd"], 6) if r["priced"] or r["agents"]["cost"] else None,
+            "cost_known": r["unknown"] == 0 and r["priced"] > 0,
+            "cost_sources": r["sources"],
             "permission_denials": list(c.denials),
             "trace": tilde(trace_path)}
 

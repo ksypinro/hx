@@ -106,6 +106,56 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+READ_CHUNK = 1 << 20     # characters per step of a windowed read
+# Every character str.splitlines() breaks on. \r is among them, though the
+# decoder's universal newlines leave none behind.
+_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _window(p: Path, offset: int, limit: int) -> tuple[list[str], int, str]:
+    """(the lines offset..offset+limit, the file's line count, _sha of its
+    text) -- what read_file needs, in one streaming pass. An outside review:
+    read_file(limit=1) read, decoded, split and hashed a whole file in memory
+    (37 MiB for a 4.8 MiB CSV), on the event loop. Now only the window is
+    kept, and a line outside it never more than MAX_LINE + 1 characters.
+
+    Byte for byte what `p.read_text(errors="replace").splitlines()` gave: the
+    same decoder (universal newlines, so no \r is left to split on) and the
+    same splitlines, applied to a buffer whose last, unfinished line is
+    carried into the next step. The hash is over the same text, so the
+    read-before-edit check (edit_file compares against _sha(read_text())) is
+    unchanged."""
+    h = hashlib.sha256()
+    kept: list[str] = []
+    n = 0
+    carry = ""
+    cap = MAX_LINE + 1                # enough to know a line is long
+    end = offset + limit
+
+    def take(lines: list[str]) -> None:
+        nonlocal n
+        if n < end and n + len(lines) > offset:
+            kept.extend(lines[max(offset - n, 0):end - n])
+        n += len(lines)
+
+    with open(p, encoding="utf-8", errors="replace") as f:
+        while True:
+            chunk = f.read(READ_CHUNK)
+            if not chunk:
+                break
+            h.update(chunk.encode("utf-8"))
+            buf = carry + chunk
+            lines = buf.splitlines()
+            # the last line goes on unless the buffer ends in a break
+            carry = "" if buf[-1] in _BREAKS else lines.pop()
+            take(lines)
+            if len(carry) > cap:          # an unfinished line: no break in it yet
+                carry = carry[:cap]
+    if carry:
+        take([carry])
+    return kept, n, h.hexdigest()
+
+
 def _truncate(text: str) -> str:
     """Head + tail, never head alone: a traceback's useful half is at the end."""
     if len(text) <= MAX_OUTPUT:
@@ -446,36 +496,35 @@ class ToolLayer:
         if not p.exists():
             return self._not_found(p)
 
-        text = p.read_text(encoding="utf-8", errors="replace")
-        lines = text.splitlines()
-        if lines and offset >= len(lines):
+        kept, total, sha = await asyncio.to_thread(_window, p, offset, limit)
+        if total and offset >= total:
             return self._fail(
                 "bad_offset",
                 "Error: offset out of range.",
-                f"Error: offset={offset} but {self._rel(p)} has {len(lines)} "
-                f"lines, so the last valid offset is {len(lines) - 1}. "
+                f"Error: offset={offset} but {self._rel(p)} has {total} "
+                f"lines, so the last valid offset is {total - 1}. "
                 "Omit offset to read from the top.")
 
         window = [l if len(l) <= MAX_LINE else l[:MAX_LINE] + "  ...[long line cut]"
-                  for l in lines[offset:offset + limit]]
+                  for l in kept]
         # Absolute numbering: the window knows where it sits in the file, so an
         # edit reasoned from lines 200-400 is reasoned about the right lines.
         body = "\n".join(f"{i:>6}| {t}"
                          for i, t in enumerate(window, offset + 1))
 
         shown_to = offset + len(window)
-        truncated = shown_to < len(lines)
+        truncated = shown_to < total
         if truncated:
             # Name the next call with the arithmetic already done. A notice
             # that leaves the model to compute the offset is a notice that
             # will sometimes be computed wrong.
             body += (f"\n\n[showing lines {offset + 1}-{shown_to} of "
-                     f'{len(lines)}. Continue with read_file(path='
+                     f'{total}. Continue with read_file(path='
                      f'"{self._rel(p)}", offset={shown_to}).]')
-        elif not lines:
+        elif not total:
             body = "[the file is empty]"
 
-        self.read_at[p] = _sha(text)      # the read-before-edit precondition
+        self.read_at[p] = sha             # the read-before-edit precondition
         return ToolResult(output=body, truncated=truncated)
 
     async def edit_file(self, path: str, old_text: str, new_text: str,

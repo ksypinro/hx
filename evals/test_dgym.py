@@ -149,6 +149,25 @@ def test_recorded_arm_and_live_refused():
         assert "never started by the build" in str(exc)
 
 
+def test_nothing_graded_is_no_evidence_not_a_pass():
+    """An outside review: with no task pinned, `check` printed PASS (0 grades)
+    and exited 0, and `run` exited 0 silently. Both now say NO EVIDENCE and
+    exit 2, so a release check can tell nothing failing from nothing run."""
+    import contextlib
+    import io
+    saved = D.TASKS
+    D.TASKS = Path(tempfile.mkdtemp(prefix="hx-dgym-empty-"))
+    try:
+        for argv in (["check"], ["run", "--arm", "recorded"], ["run", "--arm", "null"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = D.main(argv)
+            assert code == D.NO_EVIDENCE == 2, (argv, code, out.getvalue())
+            assert "NO EVIDENCE" in out.getvalue() and "PASS" not in out.getvalue(), out.getvalue()
+    finally:
+        D.TASKS = saved
+
+
 def test_committed_tasks_and_predictions():
     D.discover()                                            # every committed task validates
     p = json.loads((ROOT / "evals" / "dgym_predictions.json").read_text())
@@ -157,13 +176,17 @@ def test_committed_tasks_and_predictions():
                                           json.loads(D.SNAPSHOT.read_text())["rows"])
 
 
+NO_DOCKER = {"test_committed_tasks_and_predictions", "test_pinning_and_downloads",
+             "test_nothing_graded_is_no_evidence_not_a_pass"}
+
+
 if __name__ == "__main__":
     from core import sandbox
     from core.warm import image_id
     t0 = time.monotonic()
     docker = sandbox.available("docker") and image_id(sandbox.PINNED_IMAGE) is not None
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:
-        if not docker and name != "test_committed_tasks_and_predictions" and name != "test_pinning_and_downloads":
+        if not docker and name not in NO_DOCKER:
             print(f"  skip {name} (Docker or {sandbox.PINNED_IMAGE} not available; never pulled)")
             continue
         fn()

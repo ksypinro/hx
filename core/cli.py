@@ -83,7 +83,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--workspace", help="default: the current directory")
     ap.add_argument("--max-turns", type=_positive_int, help="rounds per exchange (200)")
     ap.add_argument("--max-budget-usd", type=_positive_float,
-                    help="stop when the session's reported cost reaches this")
+                    help="stop before the next round once the cost reaches this "
+                         "(a run can end up to one round past it)")
     ap.add_argument("--task-wait", dest="task_wait", type=float, default=600, metavar="SECONDS",
                     help="print mode: wait this long for a background task to end before "
                          "stopping the rest (600; 0 stops them at once)")
@@ -727,7 +728,7 @@ async def run_print(args, plan) -> int:
                "permission_mode": s.permissions.mode, "trust": s.permissions.eff.trust,
                # M14
                "streaming": bool(getattr(s, "stream", False)), "partial_messages": args.partials})
-    c = Collector()
+    c = Collector(model=s.model.name, table_pricing=bool(getattr(s, "table_pricing", False)))
 
     async def pump():
         async for ev in sub:

@@ -229,6 +229,22 @@ def test_an_install_reads_its_key_from_the_hx_home():
         inst.close()
 
 
+def test_an_install_replays_a_session_older_than_its_components():
+    """An outside review: an installed hx raised FileNotFoundError replaying
+    the G1 fixture -- evolve/seed.json and evolve/archive/ were not packaged,
+    and replay rebuilds an older session's prompt and tool words from them.
+    G1 predates M10's components (the seed); the coder shift ran archived
+    ones. Both must replay identical through the installed `hx`."""
+    inst = Installed()
+    try:
+        for name in ("g1_session.jsonl", "1795851041-949f77.jsonl"):
+            r = inst.run("replay", str(ROOT / "evals" / "fixtures" / name), timeout=120)
+            assert r.returncode == 0 and "identical" in r.stdout, (name, r.stdout[-400:],
+                                                                    r.stderr[-800:])
+    finally:
+        inst.close()
+
+
 def test_the_real_wheel_matches_the_simulation():
     if importlib.util.find_spec("setuptools") is None:
         print("    (setuptools not installed: real wheel skipped, simulation only)")

@@ -82,6 +82,49 @@ def test_the_banner_names_what_runs_and_warns_on_host_without_egress():
     assert not any(x.startswith("⚠ sandbox host") for x in calm), calm
 
 
+def test_the_cli_is_not_told_it_is_in_the_gym():
+    """Review finding 1: every CLI session ran the Gym's prompt -- "Do not
+    create or modify test files", graders, "no human is present" -- so "fix it
+    and add a regression test" contradicted the system prompt. The CLI records
+    prompt 2 and replays it; the Gym keeps loop.SYSTEM byte for byte."""
+    from core import loop
+    from core.replay import rebuild, replay
+    from core.session import Session
+    from core.compact import Budget
+    from core.context import Env
+    from core.trace import MemoryTrace
+    from evals.fake_model import FakeModel, says
+
+    assert "Do not create or modify test files" in loop.SYSTEM     # the Gym's, unchanged
+    for gym_only in ("test files", "graders", "no human is present"):
+        assert gym_only not in loop.CLI_SYSTEM, gym_only
+    assert "Add or update tests" in loop.CLI_SYSTEM
+
+    bed = Bed(script=[{"text": "ok"}])
+    r = bed.run("-p", "fix it and add a regression test", "--output-format", "json")
+    assert r.code == 0, r.stderr
+    rec = read(r.trace)
+    (start,) = rec.of("session_start")
+    assert start.get("prompt") == 2, start.get("prompt")
+    s, _ = asyncio.run(rebuild(rec))
+    assert s.session_system.startswith(loop.CLI_SYSTEM), s.session_system[:200]
+    assert "graders" not in s.session_system
+    res = asyncio.run(replay(r.trace))
+    assert res.ok, res
+
+    async def gym():
+        ws = Path(tempfile.mkdtemp(prefix="hx-gym-prompt-"))
+        g = await Session.open(ws, FakeModel([says("ok")]), MemoryTrace("gym"),
+                               env=Env(date="2026-12-12", platform="darwin", sandbox="host"),
+                               project_memory="", budget=Budget(tokens=None), security=None)
+        try:
+            return g.session_system, g.prompt_version
+        finally:
+            await g.close()
+    text, version = asyncio.run(gym())
+    assert version == 1 and text.startswith(loop.SYSTEM), text[:200]
+
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

@@ -7,6 +7,11 @@ sections 15-16; rule D9: results are paired, sized and priced).
     python evals/dgym.py check                 null must FAIL, oracle must PASS
     python evals/dgym.py run --arm ARM [ID..]  null | oracle | recorded
 
+Exit codes: 0 every grade as expected; 1 a grade or a task went wrong; 2 NO
+EVIDENCE -- nothing was graded (no task pinned, or none fetched). An empty
+run used to print PASS and exit 0 (an outside review): a release check that
+needs D-Gym coverage must be able to tell "nothing failed" from "nothing ran".
+
 The Gym answers "did this change make hx better or worse at six probes?". The
 D-Gym asks what a person asks: on work like mine, in repositories nobody wrote
 for hx, how often does it finish, at what cost, and how often did I step in?
@@ -355,6 +360,16 @@ def check(tasks: list[dict], cache: Path = CACHE) -> tuple[list[dict], list[str]
     return rows, problems
 
 
+NO_EVIDENCE = 2
+
+
+def _no_evidence(what: str, tasks: list[dict]) -> int:
+    why = ("no task is pinned (evals/dgym/tasks/README.md)" if not tasks else
+           f"none of {len(tasks)} task(s) is fetched (python evals/dgym.py fetch ID)")
+    print(f"dgym {what}: NO EVIDENCE (0 grades: {why})")
+    return NO_EVIDENCE
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="dgym")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -369,7 +384,7 @@ def main(argv: list[str]) -> int:
     r.add_argument("ids", nargs="*")
     a = ap.parse_args(argv)
     try:
-        tasks = discover(only=getattr(a, "ids", None) or None)
+        tasks = discover(TASKS, only=getattr(a, "ids", None) or None)   # read at call time
     except TaskError as exc:
         print(f"dgym: {exc}", file=sys.stderr)
         return 1
@@ -393,6 +408,8 @@ def main(argv: list[str]) -> int:
         for p in problems:
             print(f"  {p}")
         bad = [p for p in problems if not p.endswith("(skipped)")]
+        if not rows and not bad:
+            return _no_evidence("check", tasks)
         print(f"dgym check: {'PASS' if not bad else 'FAIL'} ({len(rows)} grades, "
               f"{sum(p.endswith('(skipped)') for p in problems)} task(s) not fetched)")
         return 1 if bad else 0
@@ -410,7 +427,9 @@ def main(argv: list[str]) -> int:
     except TaskError as exc:
         print(f"dgym: {exc}", file=sys.stderr)
         return 1
-    record(rows) if rows else None
+    if not rows:
+        return _no_evidence("run", tasks)
+    record(rows)
     return 0
 
 

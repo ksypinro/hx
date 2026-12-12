@@ -135,8 +135,12 @@ def session_kwargs(p: Profile, workspace: Path, trace, model, perms=None,
     # person's own text, like the flag's, never evolution's).
     attr = attribution_text(getattr(perms.eff, "attribution", {}) if perms is not None else {})
     append = "\n\n".join(t for t in (p.system_append, attr) if t)
+    from . import loop
     kw = dict(max_turns=p.max_turns, max_cost_usd=p.max_cost_usd, **kw0,
               system_append=append, profile=p.name,
+              # The CLI's own prompt (loop.CLI_SYSTEM), --bare included: the
+              # Gym's tells a person's agent to leave tests alone.
+              prompt=loop.PROMPT,
               # M17 (CKP-1): the CLI keeps checkpoints, --bare included: undo
               # is a protection, and --bare keeps every protection on.
               checkpoints=True)
