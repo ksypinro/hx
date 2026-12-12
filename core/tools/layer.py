@@ -16,7 +16,10 @@ import difflib
 import fnmatch
 import hashlib
 import re
+import errno
 import os
+import secrets
+import stat
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -544,13 +547,16 @@ class ToolLayer:
                 "single-line edits.")
         if (bad := self._checkpoint(p)) is not None:
             return bad                          # M17: no snapshot, no edit
-        p.write_bytes(out.encode("utf-8"))
+        if (bad := self._replace(p, out.encode("utf-8"), expect=raw)) is not None:
+            return bad
         if self.after_write is not None:
             self.after_write(p)
         # The edit counts as a fresh read. Without this a second edit to the
         # same file is rejected as stale by the agent's own previous edit --
         # a precondition that correct behaviour can trip is a trap, not a rule.
-        self.read_at[p] = _sha(p.read_text(encoding="utf-8", errors="replace"))
+        # `updated` is the file as read_file will show it (checked above), so
+        # a write landing after ours is still caught by the next edit.
+        self.read_at[p] = _sha(updated)
 
         before = text[:text.index(old_text)]
         line = before.count("\n") + 1
@@ -567,7 +573,8 @@ class ToolLayer:
         if p.is_dir():
             return self._is_dir(p)
         existed = p.exists()
-        before = p.read_text(encoding="utf-8", errors="replace") if existed else None
+        before_raw = p.read_bytes() if existed else None
+        before = before_raw.decode("utf-8", errors="replace") if existed else None
         if existed and self.overwrite_needs_read and self.read_at.get(p) != _sha(before):
             stale = p in self.read_at
             return self._fail(
@@ -581,7 +588,8 @@ class ToolLayer:
         if (bad := self._checkpoint(p)) is not None:   # M17: before mkdir, so it sees new dirs
             return bad
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        if (bad := self._replace(p, content.encode("utf-8"), expect=before_raw)) is not None:
+            return bad
         if self.after_write is not None:
             self.after_write(p)
         self.read_at[p] = _sha(content)
@@ -591,6 +599,50 @@ class ToolLayer:
             output=f"{'Overwrote' if existed else 'Created'} {self._rel(p)} "
                    f"({n} lines).",
             changed=True, diff=diff, diff_stat=(added, removed))
+
+    def _replace(self, p: Path, data: bytes, *, expect: bytes | None) -> ToolResult | None:
+        """M22 (tool review, finding 3). Write `data` to p whole or not at all,
+        and only if p still holds `expect` (None: p must still not exist).
+
+        Written in place, a crash or a full disk mid-write left half a file,
+        and a write by anything else between the agent's read and this one --
+        a background task, a hook, the checkpoint's own pause -- was silently
+        overwritten. Now: a temporary file beside p (same filesystem, so the
+        rename is atomic), flushed to disk, given p's permissions; p re-read;
+        then renamed over p. The re-read and the rename are not one
+        operation -- POSIX has no compare-and-swap on a path -- so the window
+        that remains is two system calls wide, not the whole edit."""
+        exists = p.exists()
+        if exists and not os.access(p, os.W_OK):
+            # The rename would replace a file the person made read-only: the
+            # in-place write refused it, and so does this.
+            raise PermissionError(errno.EACCES, "Permission denied", str(p))
+        mode = stat.S_IMODE(p.stat().st_mode) if exists else None
+        tmp = p.with_name(f".{p.name}.hx-{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)   # the umask applies
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if mode is not None:
+                os.chmod(tmp, mode)              # an executable script stays executable
+            now = p.read_bytes() if p.exists() else None
+            if now != expect:
+                tmp.unlink()
+                return self._fail(
+                    "stale",
+                    "Error: file changed.",
+                    f"Error: {self._rel(p)} "
+                    + ("was created" if expect is None else "changed")
+                    + " by something else while this call was running, so nothing was "
+                    "written -- your change would have overwritten it. Re-read it with "
+                    f'read_file(path="{self._rel(p)}") and make the change again.')
+            os.replace(tmp, p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return None
 
     def _checkpoint(self, p: Path) -> ToolResult | None:
         """M17 (R1). Fail closed: an undo that silently did not save is worse

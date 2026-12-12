@@ -268,6 +268,40 @@ def test_mcp_keeps_structured_content_beside_a_summary():
     text, _ = render({"content": [], "structuredContent": sc})
     assert text == json.dumps(sc, indent=1)
 
+
+def test_a_write_is_whole_and_never_over_someone_elses():
+    """Tool review, finding 3: written in place, a write landing between the
+    agent's read and its edit was silently overwritten."""
+    import os
+    async def body(ws):
+        f = ws / "run.sh"
+        f.write_text("echo one\n")
+        f.chmod(0o755)
+        layer = ToolLayer(ws)
+        await layer.run(call("r", "read_file", path="run.sh"))
+        r = await layer.run(call("e", "edit_file", path="run.sh", old_text="one", new_text="two"))
+        assert r.ok and f.read_text() == "echo two\n", r.output
+        assert f.stat().st_mode & 0o777 == 0o755                 # still executable
+
+        # Something else writes while the call runs (here: in the checkpoint's pause).
+        layer.before_write = lambda p: p.write_text("echo theirs\n")
+        r = await layer.run(call("e", "edit_file", path="run.sh", old_text="two", new_text="three"))
+        assert r.error_kind == "stale" and f.read_text() == "echo theirs\n", r.output
+        g = ws / "new.txt"
+        layer.before_write = lambda p: g.write_text("theirs\n") if p.name == "new.txt" else None
+        r = await layer.run(call("w", "write_file", path="new.txt", content="mine\n"))
+        assert r.error_kind == "stale" and "was created" in r.output and g.read_text() == "theirs\n"
+        layer.before_write = None
+
+        ro = ws / "ro.txt"
+        ro.write_text("keep\n")
+        ro.chmod(0o444)
+        await layer.run(call("r", "read_file", path="ro.txt"))
+        r = await layer.run(call("e", "edit_file", path="ro.txt", old_text="keep", new_text="x"))
+        assert not r.ok and r.error_kind == "os_error" and ro.read_text() == "keep\n", r.output
+        assert not [n for n in os.listdir(ws) if ".hx-" in n]    # no temporary file left
+    go(body)
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:
