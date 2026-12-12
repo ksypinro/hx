@@ -39,6 +39,9 @@ package-dir = {"hx_skills" = "skills"}     # operator skills, as data (ext/skill
 # M16: the model table is data the code reads at run time. M22: so are the
 # components, the operator skills, the stream schemas and the build info.
 core = ["models.json", "schemas/*.json", "_build.json"]
-evolve = ["components/**/*"]
+# Replay's history (an outside review): seed.json is what a pre-M10 session ran,
+# archive/ every component version ever run. Without them an installed hx
+# cannot replay a session recorded before its last component change.
+evolve = ["components/**/*", "seed.json", "archive/*"]
 "evals.schemas" = ["*.json"]
 hx_skills = ["**/*"]

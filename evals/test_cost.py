@@ -113,6 +113,57 @@ def test_the_budget_limit_works_on_table_prices():
     assert u.code == 2 and "needs a known cost" in u.stderr, u.stderr
 
 
+def test_one_total_for_cost_the_list_and_print_mode():
+    """An outside review: `hx -p`'s total_cost_usd dropped web_fetch's
+    answering call and every subagent; /cost dropped the subagents. Both are
+    now one fold (core/report.py). A table-priced child counts too: it used to
+    be free to the budget and to every total."""
+    from core.output import Collector, result
+    from core.report import cost_report
+    from core.trace import MemoryTrace
+    from ext.subagent import _cost_fields
+    events = [
+        {"type": "session_start", "model": "m", "session": "s"},
+        {"type": "exchange_start"},
+        {"type": "model_response", "cost_usd": 0.01, "input_tokens": 10, "output_tokens": 1},
+        {"type": "web_fetch", "answer_model": "w", "cost_usd": 0.02,
+         "usage": {"input": 5, "output": 1}},
+        {"type": "tool_call_end", "id": "c1", "ok": True, "cost_usd": 0.02},   # the same call
+        {"type": "subagent_return", "agent": "general", "child": "k", "cost_usd": 0.03,
+         "input_tokens": 7, "output_tokens": 2},
+        {"type": "tool_call_end", "id": "c2", "ok": True, "cost_usd": 0.03},   # the same run
+        {"type": "subagent_return", "agent": "bg", "child": "k2", "cost_usd": 0.04,
+         "input_tokens": 1, "output_tokens": 1},
+        {"type": "task_notice", "cost_usd": 0.04},                             # the same run
+        {"type": "exchange_end"},
+    ]
+    c = Collector()
+    for e in events:
+        c.observe(e)
+    r = cost_report(events)
+    out = result(session_id="s", stop_reason="end_turn", reply="", c=c, duration_ms=1,
+                 trace_path=None)
+    assert abs(r["total_usd"] - 0.10) < 1e-9, r
+    assert abs(out["total_cost_usd"] - 0.10) < 1e-9 and out["cost_known"], out
+    assert abs(r["agents"]["cost"] - 0.07) < 1e-9 and r["agents"]["requests"] == 2, r["agents"]
+
+    # a child with an unpriced request makes the parent's total not known
+    c2 = Collector()
+    for e in [*events, {"type": "subagent_return", "agent": "x", "child": "k3",
+                        "cost_usd": 0.0, "cost_unknown": 1}]:
+        c2.observe(e)
+    out = result(session_id="s", stop_reason="end_turn", reply="", c=c2, duration_ms=1,
+                 trace_path=None)
+    assert not out["cost_known"], out
+
+    # a child priced from the table is not free
+    kid = MemoryTrace("kid")
+    kid.emit("session_start", model=DS, table_pricing=True)
+    kid.emit("model_response", est_cost_usd=0.005, input_tokens=1, output_tokens=1)
+    kid.emit("model_response", input_tokens=1, output_tokens=1)          # no price at all
+    assert _cost_fields(kid) == {"cost_usd": 0.005, "cost_unknown": 1}, _cost_fields(kid)
+
+
 if __name__ == "__main__":
     t_all = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

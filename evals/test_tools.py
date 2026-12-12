@@ -302,6 +302,53 @@ def test_a_write_is_whole_and_never_over_someone_elses():
         assert not [n for n in os.listdir(ws) if ".hx-" in n]    # no temporary file left
     go(body)
 
+def test_read_file_keeps_the_window_not_the_file():
+    """An outside review: read_file(limit=1) read, split and hashed the whole
+    file in memory. The streaming window must give exactly what the old
+    read_text().splitlines() gave -- every line-break kind, \r\n and lone \r
+    split across chunks, broken UTF-8, long lines -- with the same hash, so
+    an edit after a windowed read is still accepted; and memory must not
+    follow the file's size."""
+    import random
+    import tracemalloc
+    from core.tools import layer as L
+    rng = random.Random(22)
+    pieces = ["a", "bc", "é", "日本", "\n", "\r\n", "\r", "\x0c", "\x1e", "\u2028", "\x85",
+              "x" * 700, "\xff", "\xe6\x97"]     # the last two: bytes, not text
+    saved = L.READ_CHUNK
+    try:
+        for trial in range(120):
+            L.READ_CHUNK = rng.choice([1, 2, 3, 7, 64])
+            raw = b"".join(x.encode("latin-1") if x in ("\xff", "\xe6\x97") else x.encode()
+                           for x in (rng.choice(pieces) for _ in range(rng.randint(0, 40))))
+            with tempfile.NamedTemporaryFile(delete=False) as f:
+                f.write(raw)
+            p = Path(f.name)
+            text = p.read_text(encoding="utf-8", errors="replace")
+            lines = text.splitlines()
+            off, lim = rng.randint(0, max(len(lines), 1)), rng.randint(1, 10)
+            kept, n, sha = L._window(p, off, lim)
+            want = [x if len(x) <= MAX_LINE else x[:MAX_LINE + 1] for x in lines[off:off + lim]]
+            got = [x if len(x) <= MAX_LINE else x[:MAX_LINE + 1] for x in kept]
+            assert (got, n, sha) == (want, len(lines), L._sha(text)), (trial, raw, off, lim)
+            p.unlink()
+    finally:
+        L.READ_CHUNK = saved
+
+    ws = Path(tempfile.mkdtemp(prefix="hx-read-window-"))
+    big = ws / "big.csv"
+    big.write_text("".join(f"{i},alpha,beta,gamma,{i * 7}\n" for i in range(200_000)))
+    layer = ToolLayer(ws)
+    tracemalloc.start()
+    r = asyncio.run(layer.read_file("big.csv", limit=1))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert r.output.startswith("     1| 0,alpha") and "of 200000" in r.output, r.output[-120:]
+    assert peak < 3 * L.READ_CHUNK * 4 + (1 << 20), f"peak {peak / 2**20:.1f} MiB for a 5 MiB file"
+    asyncio.run(layer.edit_file("big.csv", "0,alpha,beta,gamma,0\n", "zero\n"))
+    assert big.read_text().startswith("zero\n1,alpha")          # the window's hash is the file's
+
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

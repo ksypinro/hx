@@ -193,15 +193,22 @@ def final_text(res: dict) -> str:
                  if isinstance(s, AssistantStep)), "").strip()
 
 
-def _child_cost(trace) -> float:
+def _child_costs(trace) -> dict:
+    """A child's whole run, priced as /cost prices a session (core/report.py):
+    table-priced responses, its web answers and its own agents included. It
+    used to count provider-reported costs only, so a table-priced child was
+    free to the budget and to every total."""
+    from core.report import cost_report
     events = trace.events if isinstance(trace, MemoryTrace) else read(trace.path).events
-    c = 0.0
-    for e in events:
-        if e["type"] == "model_response":
-            c += e.get("cost_usd") or 0.0
-        elif e["type"] == "compaction":
-            c += e.get("summary_cost_usd") or 0.0
-    return round(c, 6)
+    r = cost_report(events)
+    return {"cost_usd": round(r["total_usd"], 6), "unknown": r["unknown"]}
+
+
+def _cost_fields(trace) -> dict:
+    """subagent_return's cost fields: cost_usd always, cost_unknown only when
+    some request of the child's had no price (additive, hx.stream/1)."""
+    c = _child_costs(trace)
+    return {"cost_usd": c["cost_usd"], **({"cost_unknown": c["unknown"]} if c["unknown"] else {})}
 
 
 # ---------- the fork ---------------------------------------------------------------
@@ -264,9 +271,9 @@ class Subagents:
         self.trace.emit("subagent_return", agent=spec.name, child=child.session_id,
                         call_id=call_id, model=self.model.name, turns=res["turns"],
                         stop=res["stop_reason"], input_tokens=res["input_tokens"],
-                        output_tokens=res["output_tokens"], cost_usd=_child_cost(child),
+                        output_tokens=res["output_tokens"],
                         report_chars=len(report), problem=problem,
-                        unverified=unverified)
+                        unverified=unverified, **_cost_fields(child))
         if problem == "empty":
             return ToolResult(output=f"The {spec.name} agent returned no report "
                                      f"({res['stop_reason']}).", ok=False,
@@ -520,12 +527,14 @@ class Agents:
             if t_child is not None and RULES["a5"]:                  # A5: no laundering
                 t_parent.sources.extend(t_child.sources[n0:])
         report, problem, unverified = finish_report(d, final_text(res), s.workspace)
-        cost = _child_cost(child)
+        fields = _cost_fields(child)
+        cost = fields["cost_usd"]
         s.trace.emit("subagent_return", agent=d.name, child=child.session_id,
                      call_id=call_id, model=s.model.name, turns=res["turns"],
                      stop=res["stop_reason"], input_tokens=res["input_tokens"],
-                     output_tokens=res["output_tokens"], cost_usd=cost,
-                     report_chars=len(report), problem=problem, unverified=unverified)
+                     output_tokens=res["output_tokens"],
+                     report_chars=len(report), problem=problem, unverified=unverified,
+                     **fields)
         if problem == "empty":
             return ToolResult(output=f"The {d.name} agent returned no usable report "
                                      f"({res['stop_reason']}).", ok=False,

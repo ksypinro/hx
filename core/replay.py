@@ -752,6 +752,10 @@ def recorded_config(rec: Recording) -> dict:
     comp = start.get("components")
     shapes = start.get("tool_shapes")              # M12; absent = version 1
     base = replay_config(comp, shapes)
+    if start.get("prompt", 1) >= 2:
+        # The CLI's prompt is not the component: an archived system.md must
+        # not replace it (the tool words still come from the archive).
+        base.pop("system", None)
     if agent_kw.get("specs") is not None:
         agent_kw = {**agent_kw, "specs": archived_specs(comp, agent_kw["specs"], shapes)}
     # An agent that brings no prompt or tools of its own (M8's coder) runs the
@@ -775,7 +779,7 @@ def recorded_config(rec: Recording) -> dict:
         context_layout=start.get("context_layout", 1),
         # The recorded projection and read coverage (1 when absent: as they ran).
         anchor=start.get("anchor", 1), facts=start.get("facts", 1),
-        compaction=start.get("compaction", 1),
+        compaction=start.get("compaction", 1), prompt=start.get("prompt", 1),
         git=start.get("git") or False,
         table_pricing=bool(start.get("table_pricing", False)),
         memory_files=tuple(start.get("memory_files") or ()),

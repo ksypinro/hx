@@ -38,7 +38,8 @@ options:
   --max-turns MAX_TURNS
                         rounds per exchange (200)
   --max-budget-usd MAX_BUDGET_USD
-                        stop when the session's reported cost reaches this
+                        stop before the next round once the cost reaches this (a run can end up to
+                        one round past it)
   --task-wait SECONDS   print mode: wait this long for a background task to end before stopping
                         the rest (600; 0 stops them at once)
   --append-system-prompt APPEND_SYSTEM_PROMPT

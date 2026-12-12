@@ -540,7 +540,7 @@ class Session:
                    taint_state=None, mcp_servers: dict | None = None,
                    approve_mcp=None, defer_mcp: bool = False,
                    facts: int | None = None, anchor: int | None = None,
-                   compaction: int | None = None) -> "Session":
+                   compaction: int | None = None, prompt: int | None = None) -> "Session":
         s = cls()
         # M20 (A1): the ledger. A child is handed its parent's; a top-level
         # session opens its own. `shared_stops`: replay's -- the turns where a
@@ -569,6 +569,9 @@ class Session:
         s.anchor = anchor if anchor is not None else ANCHOR
         s.facts_version = facts if facts is not None else Facts.VERSION
         s.compaction_version = compaction if compaction is not None else COMPACTION
+        # Which base prompt: 1, the Gym's SYSTEM (and every trace without the
+        # field); 2, the CLI's own (loop.CLI_SYSTEM). The profile asks for 2.
+        s.prompt_version = prompt if prompt is not None else 1
         # M16 (K5): price unreported costs from core/models.json. Replay passes
         # what the session recorded, so a pre-M16 cost limit replays as it ran.
         s.table_pricing = table_pricing
@@ -648,7 +651,7 @@ class Session:
         # a subagent brings its own base (`system`, `specs`); an extension adds a
         # block and some schemas. With no extensions they are the module
         # constants, byte for byte, so every M1-M6 fixture keeps its prefix_sha.
-        s._base_system = system or _loop.SYSTEM
+        s._base_system = system or (_loop.CLI_SYSTEM if s.prompt_version >= 2 else _loop.SYSTEM)
         s._base_specs = list(specs if specs is not None else tools.SPECS)
         # M9. Captured once, recorded, and passed back by replay -- like env. A
         # pre-M9 trace replays with security=None: no clause, no marking, no taint.
@@ -969,6 +972,7 @@ class Session:
             **({"anchor": self.anchor} if self.anchor > 1 else {}),
             **({"facts": self.facts_version} if self.facts_version > 1 else {}),
             **({"compaction": self.compaction_version} if self.compaction_version > 1 else {}),
+            **({"prompt": self.prompt_version} if self.prompt_version > 1 else {}),
             memory_files=list(self.memory_files) or None,
             git=self.git.to_json() if self.git is not None else None,
             budget_from=self.budget_from, table_pricing=self.table_pricing,

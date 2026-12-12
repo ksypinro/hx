@@ -171,19 +171,33 @@ def context_text(r: dict) -> str:
 
 # ---------- /cost: a function of the trace --------------------------------------
 
-def cost_report(events: list[dict]) -> dict:
-    """Per model and for compaction summaries, from the events alone. The model
-    that answered each response is session_start's, then each model_switch's."""
-    from . import models
-    start = next((e for e in events if e["type"] == "session_start"), {})
-    table_ok = bool(start.get("table_pricing", False))
-    model = start.get("model", "?")
-    rows: dict[str, dict] = {}
-    summ = {"requests": 0, "input": 0, "cached": 0, "output": 0, "cost": 0.0,
+def _row() -> dict:
+    return {"requests": 0, "input": 0, "cached": 0, "output": 0, "cost": 0.0,
             "reported": 0, "table": 0, "unknown": 0}
-    exchanges = 0
 
-    def add(row, inp, cached, out, cost, src):
+
+class CostFold:
+    """Every dollar a session spent, from its events -- the ONE accounting
+    behind /cost, the session list and `hx -p`'s total_cost_usd (an outside
+    review found three: print mode dropped web_fetch's answering call, and
+    both dropped what subagents spent, which the budget counts).
+
+    It counts the parent's responses (model_response), its compaction
+    summaries, web_fetch's answering calls (web_fetch), and each agent's whole
+    run, foreground or background (subagent_return, written once per run with
+    the child's own total). tool_call_end and task_notice repeat some of those
+    costs for the budget's sake, so they are not counted again here."""
+
+    def __init__(self, *, model: str = "?", table_pricing: bool = False):
+        self.model, self.table_ok = model, table_pricing
+        self.session = None
+        self.rows: dict[str, dict] = {}
+        self.summ = _row()
+        self.agents = _row()        # subagents and background agents: one row
+        self.exchanges = 0
+
+    @staticmethod
+    def _add(row, inp, cached, out, cost, src):
         row["requests"] += 1
         row["input"] += inp
         row["cached"] += cached
@@ -192,51 +206,76 @@ def cost_report(events: list[dict]) -> dict:
         if cost is not None:
             row["cost"] += cost
 
-    for e in events:
+    def observe(self, e: dict) -> None:
+        from . import models
         t = e["type"]
-        if t == "model_switch":
-            model = e["new"]
+        if t == "session_start":
+            self.session = e.get("session")
+            self.model = e.get("model", self.model)
+            self.table_ok = bool(e.get("table_pricing", False))
+        elif t == "model_switch":
+            self.model = e["new"]
         elif t == "exchange_start":
-            exchanges += 1
+            self.exchanges += 1
         elif t == "model_response":
-            row = rows.setdefault(model, {"requests": 0, "input": 0, "cached": 0, "output": 0,
-                                          "cost": 0.0, "reported": 0, "table": 0, "unknown": 0})
+            row = self.rows.setdefault(self.model, _row())
             if e.get("cost_usd") is not None:
                 cost, src = e["cost_usd"], "reported"
             elif e.get("est_cost_usd") is not None:
                 cost, src = e["est_cost_usd"], "table"
             else:
                 cost, src = None, "unknown"
-            add(row, e.get("input_tokens") or 0, e.get("cached_tokens") or 0,
-                e.get("output_tokens") or 0, cost, src)
+            self._add(row, e.get("input_tokens") or 0, e.get("cached_tokens") or 0,
+                      e.get("output_tokens") or 0, cost, src)
         elif t == "web_fetch" and e.get("answer_model"):
             # M21 (TOOL-6): web_fetch's answering call is a request too, under
-            # the model that answered; the budget already counts it (Spend).
-            row = rows.setdefault(e["answer_model"], {"requests": 0, "input": 0, "cached": 0,
-                                                      "output": 0, "cost": 0.0, "reported": 0,
-                                                      "table": 0, "unknown": 0})
+            # the model that answered. Its cost also rides on tool_call_end.
+            row = self.rows.setdefault(e["answer_model"], _row())
             u = e.get("usage") or {}
             c = e.get("cost_usd")
-            add(row, u.get("input") or 0, 0, u.get("output") or 0, c,
-                "reported" if c is not None else "unknown")
+            self._add(row, u.get("input") or 0, 0, u.get("output") or 0, c,
+                      "reported" if c is not None else "unknown")
+        elif t == "subagent_return":
+            # the child's total as its own record priced it; `cost_unknown`:
+            # how many of its requests had no price (absent: none, or pre-fix)
+            unknown = e.get("cost_usd") is None or bool(e.get("cost_unknown"))
+            self._add(self.agents, e.get("input_tokens") or 0, 0, e.get("output_tokens") or 0,
+                      e.get("cost_usd"), "unknown" if unknown else "reported")
         elif t == "compaction" and (e.get("summary_tokens") or e.get("summary_input_tokens")):
             cost = e.get("summary_cost_usd")
             src = "reported"
             if cost is None:
-                cost = models.table_price(model, e.get("summary_input_tokens") or 0,
+                cost = models.table_price(self.model, e.get("summary_input_tokens") or 0,
                                           e.get("summary_cached_tokens") or 0,
-                                          0, e.get("summary_tokens") or 0) if table_ok else None
+                                          0, e.get("summary_tokens") or 0) if self.table_ok else None
                 src = "table" if cost is not None else "unknown"
-            add(summ, e.get("summary_input_tokens") or 0, e.get("summary_cached_tokens") or 0,
-                e.get("summary_tokens") or 0, cost, src)
-    total = sum(r["cost"] for r in rows.values()) + summ["cost"]
-    unknown = sum(r["unknown"] for r in rows.values()) + summ["unknown"]
-    inp = sum(r["input"] for r in rows.values()) + summ["input"]
-    cached = sum(r["cached"] for r in rows.values()) + summ["cached"]
-    return {"session": start.get("session"), "exchanges": exchanges, "models": rows,
-            "summaries": summ, "total_usd": round(total, 8), "unknown": unknown,
-            "cache_share": (cached / inp) if inp else None,
-            "requests": sum(r["requests"] for r in rows.values())}
+            self._add(self.summ, e.get("summary_input_tokens") or 0,
+                      e.get("summary_cached_tokens") or 0, e.get("summary_tokens") or 0, cost, src)
+
+    def report(self) -> dict:
+        agents = dict(self.agents)
+        parts = [*self.rows.values(), self.summ]
+        total = sum(r["cost"] for r in parts) + agents["cost"]
+        unknown = sum(r["unknown"] for r in parts) + agents["unknown"]
+        inp = sum(r["input"] for r in parts)
+        cached = sum(r["cached"] for r in parts)
+        return {"session": self.session, "exchanges": self.exchanges, "models": self.rows,
+                "summaries": self.summ, "agents": agents,
+                "total_usd": round(total, 8), "unknown": unknown,
+                "priced": sum(r["requests"] - r["unknown"] for r in parts),
+                "sources": {k: sum(r[k] for r in parts) for k in ("reported", "table", "unknown")},
+                "cache_share": (cached / inp) if inp else None,
+                "requests": sum(r["requests"] for r in self.rows.values())}
+
+
+def cost_report(events: list[dict]) -> dict:
+    """Per model, compaction summaries and agents, from the events alone. The
+    model that answered each response is session_start's, then each
+    model_switch's."""
+    f = CostFold()
+    for e in events:
+        f.observe(e)
+    return f.report()
 
 
 def cost_text(r: dict) -> str:
@@ -253,6 +292,11 @@ def cost_text(r: dict) -> str:
         row(name, d)
     if r["summaries"]["requests"]:
         row("compaction summaries", r["summaries"])
+    a = r.get("agents") or {}
+    if a.get("requests") or a.get("cost"):
+        n = a.get("requests") or 0
+        src = f"   reported by {n - a['unknown']} of {n}" if n else ""
+        lines.append(f"  {'agents (their whole runs)':<71}${a['cost']:.4f}{src}")
     tail = (f" + {r['unknown']} request(s) of unknown cost" if r["unknown"] else "  all priced")
     lines.append(f"  {'total':<71}${r['total_usd']:.4f}{tail}")
     if r["cache_share"] is not None:
