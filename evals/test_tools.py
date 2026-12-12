@@ -113,6 +113,195 @@ def test_a_cli_session_turns_the_rule_on_and_the_gym_does_not():
     assert go(body) == [False, True]
 
 
+
+def test_an_edit_changes_only_the_bytes_it_replaces():
+    """read_file shows CRLF as LF and a Latin-1 byte as U+FFFD; an edit used
+    to write that decoded text back -- every line ending, and the byte, changed
+    by a one-word edit that reported success."""
+    async def body(ws):
+        layer = ToolLayer(ws)
+        (ws / "crlf.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+        await layer.run(call("c", "read_file", path="crlf.txt"))
+        r = await layer.run(call("c", "edit_file", path="crlf.txt", old_text="two", new_text="TWO"))
+        assert r.ok and (ws / "crlf.txt").read_bytes() == b"one\r\nTWO\r\nthree\r\n"
+        r = await layer.run(call("c", "edit_file", path="crlf.txt",          # spans a line: CRLF kept
+                                 old_text="TWO\nthree", new_text="2\n3\n4"))
+        assert r.ok and (ws / "crlf.txt").read_bytes() == b"one\r\n2\r\n3\r\n4\r\n", r.output
+        (ws / "mixed.txt").write_bytes(b"a\r\nb\nc\n")
+        await layer.run(call("c", "read_file", path="mixed.txt"))
+        r = await layer.run(call("c", "edit_file", path="mixed.txt", old_text="b", new_text="B"))
+        assert r.ok and (ws / "mixed.txt").read_bytes() == b"a\r\nB\nc\n"
+        r = await layer.run(call("c", "edit_file", path="mixed.txt", old_text="a\nB", new_text="x"))
+        assert r.error_kind == "mixed_newlines" and (ws / "mixed.txt").read_bytes() == b"a\r\nB\nc\n"
+        (ws / "latin.txt").write_bytes(b"caf\xe9\nword\n")
+        await layer.run(call("c", "read_file", path="latin.txt"))
+        r = await layer.run(call("c", "edit_file", path="latin.txt", old_text="word", new_text="WORD"))
+        assert r.error_kind == "encoding" and (ws / "latin.txt").read_bytes() == b"caf\xe9\nword\n"
+        (ws / "same.txt").write_text("x = 1\n")
+        await layer.run(call("c", "read_file", path="same.txt"))
+        r = await layer.run(call("c", "edit_file", path="same.txt", old_text="x = 1", new_text="x = 1"))
+        assert r.ok and not r.changed
+    go(body)
+
+
+def test_a_malformed_call_fails_and_changes_nothing():
+    async def body(ws):
+        layer = ToolLayer(ws)
+        (ws / "a.py").write_text("x = 1\nx = 1\n")
+        (ws / "sub").mkdir()
+        await layer.run(call("c", "read_file", path="a.py"))
+        r = await layer.run(call("c", "edit_file", path="a.py", old_text="x = 1",
+                                 new_text="x = 2", replace_all="false"))
+        assert r.error_kind == "bad_args" and (ws / "a.py").read_text() == "x = 1\nx = 1\n"
+        r = await layer.run(call("c", "edit_file", path="a.py", old_text="", new_text="y"))
+        assert r.error_kind == "bad_args"
+        for kw in ({"limit": 0}, {"offset": -2}, {"offset": "3"}):
+            r = await layer.run(call("c", "read_file", path="a.py", **kw))
+            assert r.error_kind == "bad_args", (kw, r.output)
+        fresh = ToolLayer(ws)
+        await fresh.run(call("c", "read_file", path="a.py", limit=0))
+        r = await fresh.run(call("c", "edit_file", path="a.py", old_text="x = 1\nx", new_text="y"))
+        assert r.error_kind == "unread"                 # a refused read is not a read
+        r = await layer.run(call("c", "edit_file", path="sub", old_text="x", new_text="y"))
+        assert r.error_kind == "is_dir"
+        r = await layer.run(call("c", "write_file", path="sub", content="y"))
+        assert r.error_kind == "is_dir"
+    go(body)
+
+
+def test_grep_reads_only_what_read_file_may():
+    """A directory that may be read says nothing about each file under it."""
+    async def body(ws):
+        with tempfile.TemporaryDirectory() as out:
+            (Path(out) / "secret.txt").write_text("TOKEN=outside\n")
+            (ws / "link.txt").symlink_to(Path(out) / "secret.txt")
+            (ws / ".env").write_text("TOKEN=env\n")
+            (ws / "a.py").write_text("TOKEN = None\n")
+            layer = ToolLayer(ws)
+            for f in (".env", "link.txt"):
+                assert not (await layer.run(call("c", "read_file", path=f))).ok
+            r = await layer.run(call("c", "grep", pattern="TOKEN"))
+            assert "a.py:1" in r.output, r.output
+            assert "TOKEN=outside" not in r.output and "TOKEN=env" not in r.output, r.output
+            assert "2 file(s) not searched" in r.output, r.output
+            # ~ now means the home directory: a credential there is still one.
+            r = await layer.run(call("c", "read_file", path="~/.ssh/id_rsa"))
+            assert r.error_kind == "credential", r.output
+    go(body)
+
+
+def test_grep_stops_at_the_page_and_skips_what_it_should():
+    """It used to read every file, gather every match, then cap the reply --
+    ignored build output and binaries included."""
+    import subprocess
+    from core.tools import layer as L
+    async def body(ws):
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        (ws / ".gitignore").write_text("build/\n")
+        (ws / "build").mkdir()
+        (ws / "build" / "gen.py").write_text("hit generated\n")
+        (ws / "blob.bin").write_bytes(b"hit\0\1\2")
+        for i in range(30):
+            (ws / f"m{i:02}.py").write_text("hit\n" * 10)
+        layer = ToolLayer(ws)
+        r = await layer.run(call("c", "grep", pattern="hit"))
+        assert r.truncated and f"more than {L.MAX_HITS} matches" in r.output, r.output[-300:]
+        assert "build/gen.py" not in r.output and "blob.bin" not in r.output
+        assert r.output.count("\n") < L.MAX_HITS + 6
+        r = await layer.run(call("c", "grep", pattern="generated", path="build"))
+        assert "gen.py:1" in r.output, r.output          # an ignored path, asked for by name
+        r = await layer.run(call("c", "grep", pattern="hit", glob="*.bin"))
+        assert not r.ok and "1 binary file(s) skipped" in r.output, r.output
+    go(body)
+
+
+def test_grep_holds_each_file_to_the_read_deny_rules():
+    from core.permissions import Permissions
+    from core.settings import Effective
+    from core.rules import parse
+    async def body(ws):
+        (ws / "secrets").mkdir()
+        (ws / "secrets" / "k.py").write_text("KEY = 'deny-me'\n")
+        (ws / "a.py").write_text("KEY = None\n")
+        p = Permissions(Effective(mode="default", mode_from="user", rules={
+            "deny": [parse("Read(secrets/**)", source="user", anchor=ws)], "ask": [], "allow": []}))
+        layer = ToolLayer(ws)
+        layer.read_denied = p.read_denied
+        r = await layer.run(call("c", "grep", pattern="KEY"))
+        assert "a.py:1" in r.output and "deny-me" not in r.output, r.output
+        assert "1 file(s) not searched" in r.output
+    go(body)
+
+
+def test_a_timeout_keeps_what_the_command_printed():
+    async def body(ws):
+        r = await ToolLayer(ws).run(call("c", "bash", cmd="echo PARTIAL-LINE; sleep 5", timeout=1))
+        assert r.error_kind == "timeout" and "PARTIAL-LINE" in r.output, r.output
+        assert r.changed and not r.changed_known
+        r = await ToolLayer(ws).run(call("c", "bash", cmd="true"))
+        assert r.changed and not r.changed_known          # an estimate, and said to be
+    go(body)
+
+
+def test_captured_output_is_bounded():
+    from core.sandbox import MemorySink
+    s = MemorySink(head=10, tail=5)
+    s.write(b"H" * 10 + b"m" * 80)
+    s.write(b"TTTTT")
+    assert len(s.buf) == 10 and bytes(s.tail) == b"TTTTT" and s.omitted == 80
+    assert s.text().startswith("H" * 10) and s.text().endswith("TTTTT") and "80 bytes" in s.text()
+    small = MemorySink(head=10, tail=5)
+    small.write(b"abc")
+    assert small.text() == "abc" and not small.omitted
+
+
+def test_mcp_keeps_structured_content_beside_a_summary():
+    import json
+    from ext.mcp import render
+    sc = {"issues": [{"id": 101}, {"id": 102}]}
+    text, ok = render({"content": [{"type": "text", "text": "2 issues found"}],
+                       "structuredContent": sc})
+    assert ok and "2 issues found" in text and '"id": 101' in text
+    same = json.dumps(sc)
+    text, _ = render({"content": [{"type": "text", "text": same}], "structuredContent": sc})
+    assert text == same                                   # said once
+    text, _ = render({"content": [], "structuredContent": sc})
+    assert text == json.dumps(sc, indent=1)
+
+
+def test_a_write_is_whole_and_never_over_someone_elses():
+    """Tool review, finding 3: written in place, a write landing between the
+    agent's read and its edit was silently overwritten."""
+    import os
+    async def body(ws):
+        f = ws / "run.sh"
+        f.write_text("echo one\n")
+        f.chmod(0o755)
+        layer = ToolLayer(ws)
+        await layer.run(call("r", "read_file", path="run.sh"))
+        r = await layer.run(call("e", "edit_file", path="run.sh", old_text="one", new_text="two"))
+        assert r.ok and f.read_text() == "echo two\n", r.output
+        assert f.stat().st_mode & 0o777 == 0o755                 # still executable
+
+        # Something else writes while the call runs (here: in the checkpoint's pause).
+        layer.before_write = lambda p: p.write_text("echo theirs\n")
+        r = await layer.run(call("e", "edit_file", path="run.sh", old_text="two", new_text="three"))
+        assert r.error_kind == "stale" and f.read_text() == "echo theirs\n", r.output
+        g = ws / "new.txt"
+        layer.before_write = lambda p: g.write_text("theirs\n") if p.name == "new.txt" else None
+        r = await layer.run(call("w", "write_file", path="new.txt", content="mine\n"))
+        assert r.error_kind == "stale" and "was created" in r.output and g.read_text() == "theirs\n"
+        layer.before_write = None
+
+        ro = ws / "ro.txt"
+        ro.write_text("keep\n")
+        ro.chmod(0o444)
+        await layer.run(call("r", "read_file", path="ro.txt"))
+        r = await layer.run(call("e", "edit_file", path="ro.txt", old_text="keep", new_text="x"))
+        assert not r.ok and r.error_kind == "os_error" and ro.read_text() == "keep\n", r.output
+        assert not [n for n in os.listdir(ws) if ".hx-" in n]    # no temporary file left
+    go(body)
+
 if __name__ == "__main__":
     t0 = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

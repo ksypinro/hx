@@ -37,11 +37,17 @@ from pathlib import Path
 from . import boundary, config, egress, memory, policy, sandbox, settings, taint, tools
 from . import components
 from . import loop as _loop
-from .compact import (CHARS_PER_TOKEN, ESTIMATOR, Budget, Facts, Ledger, NothingToCompact,
-                      Requests, Summarizer, Tasks, TurnClamp, clamp, compact, estimate,
-                      project, reply_size, turn_room)
+from .compact import (CHARS_PER_TOKEN, COMPACTION, ESTIMATOR, Budget, Facts, Ledger,
+                      NothingToCompact, Requests, Summarizer, Tasks, TurnClamp, clamp,
+                      cold_size, compact, estimate, project, reply_size, turn_room)
 from . import models
 from .context import LAYOUT, ContextConfig, Env
+
+# How the next request's size is projected. 1: always from the last counted
+# response (M5). 2: from the compacted history's estimate until the next count,
+# and from a cold estimate before the first, so the first request is held to
+# the budget too. Recorded in session_start; a trace without it replays as 1.
+ANCHOR = 2
 from .gitsnap import GitSnapshot
 from .egress_proxy import EgressProxy
 from .events import Events
@@ -532,7 +538,9 @@ class Session:
                    spend: "Spend | None" = None, agent_def: dict | None = None,
                    shared_stops=None,
                    taint_state=None, mcp_servers: dict | None = None,
-                   approve_mcp=None, defer_mcp: bool = False) -> "Session":
+                   approve_mcp=None, defer_mcp: bool = False,
+                   facts: int | None = None, anchor: int | None = None,
+                   compaction: int | None = None) -> "Session":
         s = cls()
         # M20 (A1): the ledger. A child is handed its parent's; a top-level
         # session opens its own. `shared_stops`: replay's -- the turns where a
@@ -555,6 +563,12 @@ class Session:
         # M16 (walkthrough section 09): where memory and the git snapshot go.
         # New sessions are layout 2; replay passes the recorded one (1 if absent).
         s.layout = context_layout if context_layout is not None else LAYOUT
+        # How the budget is projected (ANCHOR) and how read coverage is kept
+        # (Facts.VERSION). New sessions get today's; replay passes the
+        # recorded ones, 1 when absent -- the behaviour those traces ran.
+        s.anchor = anchor if anchor is not None else ANCHOR
+        s.facts_version = facts if facts is not None else Facts.VERSION
+        s.compaction_version = compaction if compaction is not None else COMPACTION
         # M16 (K5): price unreported costs from core/models.json. Replay passes
         # what the session recorded, so a pre-M16 cost limit replays as it ran.
         s.table_pricing = table_pricing
@@ -677,7 +691,7 @@ class Session:
             # file included; everyone else keeps M4's discovery (K8).
             paths = (memory.hierarchy(workspace, user=True, agents_md=agents_md) if user_memory
                      else memory.discover(workspace))
-            mem = memory.load_memory(paths)
+            mem = memory.load_memory(paths, s._memory_guard(workspace))
             project_memory, memory_files = mem.text, mem.files
             s.compact_instructions = mem.compact_instructions
         else:
@@ -738,11 +752,12 @@ class Session:
         # M19 (CTX-2): memory below the workspace, on demand -- the CLI's
         # Nested, replay's RecordedNested, or nothing (the Gym, K8).
         if nested is True:
-            s.nested = memory.Nested(workspace, agents_md=agents_md)
+            s.nested = memory.Nested(workspace, agents_md=agents_md,
+                                     guard=s._memory_guard(workspace))
         else:
             s.nested = nested or None
         s.summarize = summarize if summarize is not None else Summarizer(model)
-        s.ledger, s.facts = Ledger(), Facts()
+        s.ledger, s.facts = Ledger(), Facts(s.facts_version)
         # The projection anchor and the totals: SESSION state (section 09).
         s.tok_in = s.tok_out = 0
         s.last = None             # the anchor: the previous reply's reported usage
@@ -873,6 +888,9 @@ class Session:
             self.box.warm = WarmContainer(self.box, self.trace.session_id, emit=self._warm_emit)
             self.box.warm.start()
         self.layer = tools.ToolLayer(self.workspace, sandbox=self.box)
+        # M22: grep holds each file it opens to the read deny rules NOW in force.
+        self.layer.read_denied = (lambda p: getattr(self, "permissions", None) is not None
+                                  and self.permissions.read_denied(p))
         # M21 (TOOL-8): over the cap goes to a file the model can read.
         from .outputs import Outputs
         self.outputs = Outputs.for_session(self.trace, self.box)
@@ -947,6 +965,10 @@ class Session:
             # M16: where memory and the snapshot went, what was loaded, and the
             # snapshot itself -- all recorded, so replay rebuilds the bytes.
             context_layout=self.layout,
+            # Each only when past version 1, so an older session_start is unchanged.
+            **({"anchor": self.anchor} if self.anchor > 1 else {}),
+            **({"facts": self.facts_version} if self.facts_version > 1 else {}),
+            **({"compaction": self.compaction_version} if self.compaction_version > 1 else {}),
             memory_files=list(self.memory_files) or None,
             git=self.git.to_json() if self.git is not None else None,
             budget_from=self.budget_from, table_pricing=self.table_pricing,
@@ -1189,9 +1211,27 @@ class Session:
         return _loop.assemble({"history": self.history or [UserStep("")]}, self.env, self._cfg())
 
     def projected_now(self) -> int:
-        if self.compacted_since_anchor or self.last is None:
+        if ((self.compacted_since_anchor and self.anchor < 2)
+                or (self.last is None and not self.compacted_since_anchor)):
             return self.after_tokens or 0
-        return project(self.last, self.appended, reply=self.last_reply)
+        return self._projection()
+
+    def _projection(self, view=None) -> int:
+        """M5's projection of the next request, from the best anchor there is.
+
+        After a compaction the last count described a history that no longer
+        exists, so the anchor is the compacted history's estimate (after_tokens)
+        plus what was added since -- until the next response is counted.
+        Projecting from the stale count is what stopped a session on
+        context_budget right after /compact had made room. Before any count,
+        a cold estimate of the whole request `view`, so the first request is
+        held to the budget too.
+        """
+        if self.anchor >= 2 and self.compacted_since_anchor:
+            return project(None, self.appended, cold=self.after_tokens or 0)
+        if self.last is not None:
+            return project(self.last, self.appended, reply=self.last_reply)
+        return cold_size(view, self.session_specs) if view is not None else 0
 
     def cached_share(self) -> float:
         u = self.last
@@ -1378,9 +1418,11 @@ class Session:
             ledger=self.ledger, facts=self.facts, summarize=self.summarize,
             tools=self.session_specs, n=self.n_compactions,
             force_eviction=force_eviction, extra=extra,
-            requests=self.requests.render(),
+            requests=self.requests.render(self.compaction_version),
             focus=focus, instructions=self.compact_instructions,
-            tasks=self.tasks.render())                 # M18: protected, verbatim
+            tasks=self.tasks.render(),                 # M18: protected, verbatim
+            version=self.compaction_version,
+            nonce=self.security.nonce if self.security is not None else None)
         self._phase = _Phase()
         if self.nested is not None:
             self.nested.reset()            # M19: delivered memory was summarised away
@@ -1397,6 +1439,8 @@ class Session:
         b = self.budget
         # M16: /context re-anchors on the next counted response.
         self.compacted_since_anchor, self.after_tokens = True, ev["after_tokens"]
+        if self.anchor >= 2:
+            self.appended = []             # after_tokens already counts the kept history
         manual = {"after_exchange": after_exchange} if after_exchange is not None else {}
         self.trace.emit("compaction", turn=self.turn, projected=projected,
                         budget=b.tokens,
@@ -1494,9 +1538,14 @@ class Session:
                         state = {"history": self.history}
                     except NothingToCompact:
                         pass
-                if budget.tokens and self.last is not None:
-                    projected = project(self.last, self.appended, reply=self.last_reply)
-                    if (budget.enabled and projected > budget.high_water
+                if budget.tokens and (self.last is not None or self.anchor >= 2):
+                    # Before the first counted response there is nothing to
+                    # compact, but the request is still held to the ceiling.
+                    counted = self.last is not None
+                    projected = self._projection(
+                        None if counted or self.compacted_since_anchor and self.anchor >= 2
+                        else _loop.assemble(state, env, cfg))
+                    if (counted and budget.enabled and projected > budget.high_water
                             and self.handoff_after_compactions is not None
                             and self.n_compactions >= self.handoff_after_compactions):
                         # M8. Prefer a chosen boundary -- a handoff -- to another
@@ -1507,7 +1556,7 @@ class Session:
                         self.turn -= 1                 # this turn never happened
                         x.rounds -= 1
                         break
-                    if budget.enabled and projected > budget.high_water:
+                    if counted and budget.enabled and projected > budget.high_water:
                         try:
                             ev = await self._compact(_loop.assemble(state, env, cfg),
                                                      "projected", projected=projected)
@@ -1729,7 +1778,8 @@ class Session:
                 # M8: shown as the trace will hold it.
                 result = replace(result, output=trace.as_recorded(result.output))
                 # M5: the protected evidence, kept as it happens.
-                self.ledger.observe(turn, call, result)
+                self.ledger.observe(turn, call, result,
+                                    data=boundary.should_mark(security, result.error_kind))
                 # M18 (P5): the task list and the approved plan, from the call and
                 # its result -- which replay serves back, so it rebuilds them too.
                 self.tasks.observe(turn, call, result)
@@ -1746,6 +1796,8 @@ class Session:
                            exit_code=result.exit_code,
                            truncated=result.truncated or seen is not None,
                            changed=result.changed,
+                           # M22: only when `changed` is the shell's estimate
+                           **({"changed_known": False} if not result.changed_known else {}),
                            # M14: recorded for the screen, never seen by the model
                            **({"diff": result.diff, "diff_stat": list(result.diff_stat)}
                               if result.diff else {}),
@@ -1766,7 +1818,8 @@ class Session:
                     seen = boundary.mark(seen, security.nonce)
                 # M19 (CTX-2): memory for a subtree, outside the data -- it is
                 # memory, with the standing of the root HX.md (M13), not tool output.
-                if self.nested is not None and result.ok and call.args is not None:
+                if (self.nested is not None and call.args is not None
+                        and (result.ok or result.error_kind == "memory_first")):
                     for m in self.nested.take(turn, call):            # RecordedNested in replay
                         m = {**m, "text": trace.as_recorded(m["text"])}
                         trace.emit("memory_loaded", turn=turn, call_id=call.id, path=m["path"],
@@ -1823,6 +1876,16 @@ class Session:
         layer.moved_to = {"id": t.id, "path": _show(t.path)}
         return t.id
 
+    def _memory_guard(self, workspace) -> "memory.Guard":
+        """M22: memory is read as read_file reads -- with the read deny rules
+        in force when it is read (the permissions object, looked up then)."""
+        from .store import hx_home
+        ws = Path(workspace).resolve()
+        return memory.Guard(memory.repo_root(ws) or ws,
+                            user_roots=(hx_home(), Path.home() / ".hx"),
+                            read_denied=lambda p: getattr(self, "permissions", None) is not None
+                            and self.permissions.read_denied(p))
+
     async def _one_call(self, call) -> tuple[ToolResult, int]:
         """One call of a segment: the runner, timed. M19's body, moved."""
         t1 = time.perf_counter()
@@ -1834,6 +1897,19 @@ class Session:
                         "the call with a valid JSON object. Got: "
                         f"{call.raw_args[:200]}"),
                 ok=False, error_kind="bad_args"), 0
+        # M22 (review 5.4): a write into a directory whose memory the model
+        # has not seen is refused once, before any gate or hook, and the
+        # memory is delivered with the refusal. Live only (`pending` is
+        # Nested's): replay's StubTools serves the recorded refusal, so a
+        # record says which writes were held, and an older one holds none.
+        held = getattr(self.nested, "pending", None)
+        files = held(call) if held is not None else []
+        if files:
+            return ToolResult(
+                output=memory.MEMORY_FIRST.format(
+                    files=", ".join(files), path=call.args.get("path"),
+                    verb="edit" if call.name == "edit_file" else "write"),
+                ok=False, error_kind="memory_first"), 0
         result = await self.tool_runner(call, self.workspace)
         return result, round((time.perf_counter() - t1) * 1000)
 
@@ -2176,7 +2252,8 @@ class Session:
                 while p not in ("", "."):
                     settled.add(p)
                     p = Path(p).parent.as_posix()
-            n = memory.Nested(workspace, agents_md=getattr(self.permissions.eff, "agents_md", True))
+            n = memory.Nested(workspace, agents_md=getattr(self.permissions.eff, "agents_md", True),
+                              guard=self._memory_guard(workspace))
             n.restore(settled | set(getattr(self.nested, "settled", ()) or ()))
             self.nested = n
         self.closed = False

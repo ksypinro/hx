@@ -137,6 +137,11 @@ class Background:
 
     # ---------- bookkeeping ---------------------------------------------------
 
+    def _scrub(self):
+        """M22: a task's file is redacted as its trace is."""
+        tr = getattr(self.s, "trace", None)
+        return getattr(tr, "as_recorded", None)
+
     def _prepare(self) -> None:
         if not self.root.exists():
             self.root.mkdir(parents=True, exist_ok=True)
@@ -184,7 +189,7 @@ class Background:
             raise RuntimeError("background commands need the host sandbox backend")
         t = self._new("bash", cmd, call_id)
         try:
-            r = await box.spawn(cmd, cwd, sink=FileSink(t.path, self.cap),
+            r = await box.spawn(cmd, cwd, sink=FileSink(t.path, self.cap, scrub=self._scrub()),
                                 limits=replace(box.limits, cpu_s=CPU_S),
                                 env_extra={"PYTHONUNBUFFERED": "1"})
         except BaseException:
@@ -197,7 +202,7 @@ class Background:
         """Ctrl+B: a foreground call's Running becomes a task. Same process
         group; only where its output goes changes."""
         t = self._new("bash", cmd, call_id, via="ctrl_b")
-        r.to_file(t.path, self.cap)
+        r.to_file(t.path, self.cap, scrub=self._scrub())
         self._adopted(t, r)
         return t
 

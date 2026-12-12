@@ -137,7 +137,8 @@ class Shell:
 
     def __init__(self, proc: asyncio.subprocess.Process):
         self.proc = proc
-        self.buf = bytearray()
+        self.buf = bytearray()          # unread, possibly holding the END line
+        self.out = None                 # the running command's output so far (bounded)
         self.err = bytearray()
         self.pid_seen: dict[str, int] = {}
         self.err_task = asyncio.create_task(self._pump_err())
@@ -165,23 +166,32 @@ class Shell:
 
     async def until_end(self, nonce: str) -> tuple[str, int, int]:
         """Read stdout until `\\nEND nonce rc swept\\n`; return (output, rc, swept)."""
+        from .sandbox import MemorySink
         mark = f"\nEND {nonce} ".encode()
+        self.out = MemorySink()
         while True:
             i = self.buf.find(mark)
             if i >= 0:
                 j = self.buf.find(b"\n", i + len(mark))
                 if j >= 0:
                     rc, _, swept = self.buf[i + len(mark):j].decode().partition(" ")
-                    out = bytes(self.buf[:i])
+                    self.out.write(bytes(self.buf[:i]))
                     del self.buf[:j + 1]
-                    return out.decode("utf-8", errors="replace"), int(rc), int(swept or 0)
+                    return self.out.text(), int(rc), int(swept or 0)
+            elif len(self.buf) > len(mark):
+                # Bounded: everything but a possible start of the END line
+                # goes into the capped sink as it arrives.
+                cut = len(self.buf) - len(mark)
+                self.out.write(bytes(self.buf[:cut]))
+                del self.buf[:cut]
             chunk = await self.proc.stdout.read(65536)
             if not chunk:
                 raise WarmUnavailable("the shell exited")
             self.buf += chunk
 
     def partial(self) -> str:
-        return bytes(self.buf).decode("utf-8", errors="replace")
+        head = self.out.bytes() if self.out is not None else b""
+        return (head + bytes(self.buf)).decode("utf-8", errors="replace")
 
     async def kill(self) -> None:
         if self.alive:
@@ -364,7 +374,8 @@ class WarmContainer:
         self.idle.append(sh)
         self.commands += 1
         self.overhead_ms.append((time.perf_counter() - t0) * 1000)
-        return Completed(output=out, exit_code=rc, swept=swept)
+        return Completed(output=out, exit_code=rc, swept=swept,
+                         omitted=sh.out.omitted if sh.out is not None else 0)
 
     async def _cancel(self, sh: Shell, nonce: str) -> None:
         """Kill the command's group INSIDE the container, then expect END."""

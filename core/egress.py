@@ -191,7 +191,7 @@ def wrap_shell(kind: str, cmd: str, ws: Path, tmp: Path, **kw) -> list[str]:
 
 @contextmanager
 def contained(argv: list[str], ws: Path, *, kind: str | None = None, protect=(),
-              read_extra=(), proxy_port: int | None = None):
+              read_extra=(), proxy_port: int | None = None, ws_write: bool = True):
     """(argv, env additions) for one contained process, with a private temp
     dir that is deleted afterwards: a program that wants to leave something
     for a later command must leave it in the workspace, where the diff audit
@@ -200,7 +200,7 @@ def contained(argv: list[str], ws: Path, *, kind: str | None = None, protect=(),
     tmp = Path(tempfile.mkdtemp(prefix="hx-tmp-"))
     try:
         yield (wrap_argv(kind, argv, ws, tmp, protect=protect, read_extra=read_extra,
-                         proxy_port=proxy_port),
+                         proxy_port=proxy_port, ws_write=ws_write),
                {"TMPDIR": str(tmp)})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

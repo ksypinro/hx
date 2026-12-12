@@ -159,6 +159,52 @@ def test_the_git_snapshot_is_recorded_and_in_request_1():
         assert f"data-{sec.nonce}" in first.split("<git>")[1]       # marked as data (M9)
 
 
+
+def test_memory_reads_only_what_read_file_may():
+    """Security review, finding 1: an HX.md that imports @leak.md -- a
+    symlink to ~/.ssh/config -- put the key in the opening message, before
+    any tool call, though read_file refused the same path."""
+    from evals.bed import Bed
+    from core.trace import read
+    td = Path(tempfile.mkdtemp()).resolve()
+    home = td / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".aws").mkdir()
+    (home / ".ssh" / "config").write_text("SSH-SECRET-1\n")
+    (home / ".aws" / "credentials").write_text("AWS-SECRET-2\n")
+    (td / "outside.md").write_text("OUTSIDE-SECRET-5\n")
+    bed = Bed(files={"HX.md": f"Rules.\n@leak.md\n@env.md\n@{td / 'outside.md'}\n@ok.md\n",
+                     "ok.md": "Fine import.\n", ".env": "ENV-SECRET-3\n", "api/h.py": "x\n"},
+              script=[{"calls": [{"name": "read_file", "args": {"path": "api/h.py"}}]},
+                      {"text": "done"}])
+    (bed.ws / "leak.md").symlink_to(home / ".ssh" / "config")
+    (bed.ws / "env.md").symlink_to(bed.ws / ".env")
+    (bed.ws / "api" / "HX.md").symlink_to(home / ".aws" / "credentials")
+    r = bed.run("-p", "go", "--output-format", "json", "--permission-mode", "acceptEdits")
+    assert r.code == 0, r.stderr
+    t = read(r.trace)
+    mem = t.text(t.of("session_start")[0].get("memory"))
+    assert "Rules." in mem and "Fine import." in mem, mem
+    assert "[hx: @leak.md not loaded: it is a credential file]" in mem, mem
+    assert "[hx: @env.md not loaded: it is a credential file]" in mem
+    assert "outside.md not loaded: it is outside the repository]" in mem
+    (m,) = t.of("memory_loaded")
+    assert t.text(m["text"]) == "[hx: api/HX.md not loaded: it is a credential file]"
+    whole = json.dumps(t.events) + mem
+    for s in ("SSH-SECRET-1", "AWS-SECRET-2", "ENV-SECRET-3", "OUTSIDE-SECRET-5"):
+        assert s not in whole, s
+
+
+def test_memory_follows_the_read_deny_rules():
+    ws = Path(tempfile.mkdtemp()).resolve()
+    (ws / "private").mkdir()
+    (ws / "private" / "notes.md").write_text("PRIVATE-NOTES\n")
+    (ws / "HX.md").write_text("Top.\n@private/notes.md\n")
+    g = memory.Guard(ws, read_denied=lambda p: Path(p).name == "notes.md")
+    text = memory.load([ws / "HX.md"], g)
+    assert "PRIVATE-NOTES" not in text and "[hx: @private/notes.md not loaded: a deny rule" in text
+    assert "PRIVATE-NOTES" in memory.load([ws / "HX.md"])     # no guard: the Gym's load, as before
+
 if __name__ == "__main__":
     t_all = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

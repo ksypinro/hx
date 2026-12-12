@@ -645,7 +645,8 @@ class StubTools:
             output=self.output.get(key, "") if output is None else output,
             ok=e.get("ok", True), error_kind=e.get("error_kind"),
             exit_code=e.get("exit_code"), truncated=e.get("truncated", False),
-            changed=e.get("changed", False), cost_usd=e.get("cost_usd"))
+            changed=e.get("changed", False), cost_usd=e.get("cost_usd"),
+            changed_known=e.get("changed_known", True))
 
     async def __call__(self, call: ToolCall, cwd: Path) -> ToolResult:
         got = canonical(call.name, call.args, self.ws)
@@ -772,6 +773,9 @@ def recorded_config(rec: Recording) -> dict:
         # M16: the recorded layout (a trace without one is layout 1), the
         # recorded snapshot, and whether its costs were table-priced.
         context_layout=start.get("context_layout", 1),
+        # The recorded projection and read coverage (1 when absent: as they ran).
+        anchor=start.get("anchor", 1), facts=start.get("facts", 1),
+        compaction=start.get("compaction", 1),
         git=start.get("git") or False,
         table_pricing=bool(start.get("table_pricing", False)),
         memory_files=tuple(start.get("memory_files") or ()),

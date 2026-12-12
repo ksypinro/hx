@@ -16,14 +16,27 @@ import difflib
 import fnmatch
 import hashlib
 import re
+import errno
+import os
+import secrets
+import stat
+import threading
 import time
-from pathlib import Path
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 
 from .. import components
 from ..protocol import ToolCall
 from ..sandbox import Sandbox
 from .result import ToolResult
-from .specs import SPECS
+from .specs import SHAPES_BY_VERSION, SPECS
+
+# Every parameter's schema, across shape versions: what _check_args holds a
+# call to. A name in two versions has one type in both.
+_PROPS: dict[str, dict] = {}
+for _shape in SHAPES_BY_VERSION.values():
+    for _name, _s in _shape.items():
+        _PROPS.setdefault(_name, {}).update(_s["properties"])
 
 TIMEOUT_S = 60
 # M12: bash's own wall clock, set per call by the model (shape version 2).
@@ -56,34 +69,12 @@ WALK_CAP_S = 2.0            # M22: a glob outside git stops here, and says so
 # the repository's configuration). The person's own global excludes file is
 # passed explicitly.
 
-def _git_env() -> dict:
-    import os
-    import tempfile
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_") and k not in ("HOME", "XDG_CONFIG_HOME")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
-               HOME=tempfile.gettempdir(), GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
-    return env
-
-
-def _excludes_file() -> list[str]:
-    import os
-    xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    for f in (Path(xdg) / "git" / "ignore",):
-        if f.is_file():
-            return ["-c", f"core.excludesFile={f}"]
-    return []
-
-
 def _git(root: Path, *args: str):
-    import subprocess
-    try:
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-                            *_excludes_file(), "-C", str(root), *args],
-                           capture_output=True, timeout=5, env=_git_env(), stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return r.stdout if r.returncode == 0 else None
+    """M22: through core/gitrun -- contained, and with every program-running
+    key off (the snapshot and /diff ran a repository's core.fsmonitor)."""
+    from .. import gitrun
+    r = gitrun.run(root, *args)
+    return r.stdout if r is not None and r.returncode == 0 else None
 
 
 def _git_candidates(root: Path) -> tuple[set[str] | None, str]:
@@ -124,6 +115,54 @@ def _truncate(text: str) -> str:
     return (f"{text[:half]}\n\n... [{dropped} {TRUNCATION_MARK}] ...\n\n"
             f"{text[-half:]}")
 
+
+
+GREP_CAP_S = 10.0           # a search longer than this stops, and says so
+GREP_MAX_FILE = 8 << 20     # bigger files are not read: a log, a dump, a bundle
+
+
+@dataclass
+class _Scan:
+    hits: list = field(default_factory=list)
+    scanned: int = 0
+    refused: int = 0
+    binary: int = 0
+    large: int = 0
+    more: bool = False
+    stopped: bool = False
+
+    def notes(self) -> str:
+        skipped = [f"{n} {what}" for n, what in ((self.binary, "binary"),
+                                                  (self.large, "over 8 MiB")) if n]
+        return f"\n[{', '.join(skipped)} file(s) skipped]" if skipped else ""
+
+
+def _refused_note(n: int) -> str:
+    return (f"\n[{n} file(s) not searched: credentials, or outside the readable scope]"
+            if n else "")
+
+
+def _as_read(s: str) -> str:
+    """Text as read_file sees it: universal newlines."""
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _on_disk(disk: str, old: str, new: str, replace_all: bool) -> str | None:
+    """The edit applied to the file's own text, line endings kept.
+
+    read_file translated CRLF to LF, so old_text and new_text arrive in LF.
+    An LF file takes them as they are. A CRLF file takes them with CRLF. A
+    file that mixes the two takes an edit within one line; one spanning a
+    line break returns None rather than guess which ending each line had."""
+    count = -1 if replace_all else 1
+    if "\r\n" not in disk:
+        return disk.replace(old, new, count)
+    if "\n" not in disk.replace("\r\n", ""):
+        crlf = lambda t: t.replace("\r\n", "\n").replace("\n", "\r\n")   # noqa: E731
+        return disk.replace(crlf(old), crlf(new), count)
+    if "\n" in old or "\n" in new:
+        return None
+    return disk.replace(old, new, count)
 
 
 def unified(rel: str, before: str | None, after: str) -> tuple[str, int, int]:
@@ -174,6 +213,9 @@ class ToolLayer:
         # existing file needs a current read, as edit_file does. Off for the
         # Gym, whose tools do not move (D1); the CLI profile turns it on.
         self.overwrite_needs_read = False
+        # Deny rules for reads (permissions.read_denied): grep applies them to
+        # each file it opens, as read_file's call would be judged. None: no rules.
+        self.read_denied = None
         # M21 (TOOL-8): where an output over its cap goes whole (core/outputs.py).
         # None: M0's head-and-tail cut, as before (tests, a layer on its own).
         self.outputs = None
@@ -198,8 +240,19 @@ class ToolLayer:
                 f"Error: unknown tool {call.name!r}.",
                 f"Error: there is no tool called {call.name!r}. "
                 f"The available tools are: {names}.")
+        args = call.args or {}
+        if (bad := self._check_args(call.name, args)) is not None:
+            return bad
         try:
-            return await fn(**(call.args or {}))
+            return await fn(**args)
+        except OSError as exc:
+            # A race (the file went, or became a directory) or a permission the
+            # sandbox does not know about. One failed call, never a dead session.
+            return self._fail(
+                "os_error", f"Error: {type(exc).__name__}.",
+                f"Error: {call.name} failed on the filesystem: {exc.strerror or exc} "
+                f"({type(exc).__name__}). Nothing was changed by this call; check the "
+                "path with list_dir and try again.")
         except TypeError as exc:
             # A missing or misspelled argument. Name the signature rather than
             # echoing Python's message, which talks about `self`.
@@ -213,6 +266,41 @@ class ToolLayer:
                 f"Error: {call.name} was called with the wrong arguments "
                 f"({exc}). Required: {required or '(none)'}. "
                 f"Optional: {optional or '(none)'}.")
+
+    def _check_args(self, name: str, args: dict) -> ToolResult | None:
+        """The schema's types, and the ranges the tools assume, before anything
+        runs. Python takes replace_all="false" as true and limit=0 as a read of
+        nothing; a malformed call must fail, not change its own meaning."""
+        props = _PROPS.get(name, {})
+        for k, v in args.items():
+            want = (props.get(k) or {}).get("type")
+            ok = {"string": isinstance(v, str),
+                  "boolean": isinstance(v, bool),
+                  "integer": isinstance(v, int) and not isinstance(v, bool)}.get(want, True)
+            if not ok:
+                return self._fail(
+                    "bad_args", f"Error: {k} must be a {want}.",
+                    f"Error: {name}'s {k} must be a JSON {want}, not {v!r} "
+                    f"({type(v).__name__}). Nothing was run. Re-issue the call with "
+                    f"{k}={'true or false' if want == 'boolean' else 'a ' + want}.")
+        problem = None
+        if name == "read_file":
+            if args.get("offset", 0) < 0:
+                problem = f"offset={args['offset']} is negative; offsets count from 0"
+            elif "limit" in args and args["limit"] < 1:
+                problem = f"limit={args['limit']} reads nothing; use 1 or more, or omit it"
+        elif name == "edit_file" and args.get("old_text") == "":
+            problem = "old_text is empty, which matches everywhere; use write_file to create a file"
+        if problem:
+            return self._fail("bad_args", f"Error: {problem}.",
+                              f"Error: {problem}. Nothing was run.")
+        return None
+
+    def _is_dir(self, p: Path) -> ToolResult:
+        return self._fail(
+            "is_dir", "Error: is a directory.",
+            f"Error: {self._rel(p)} is a directory, not a file. "
+            f'Use list_dir(path="{self._rel(p)}") to find the file you mean.')
 
     # ---------- shared helpers -------------------------------------------
 
@@ -399,7 +487,13 @@ class ToolLayer:
             # Deliberately not "create it for them". A typo'd path that
             # silently becomes a new file is a bug the agent cannot see.
             return self._not_found(p, hint="write_file creates new files")
+        if p.is_dir():
+            return self._is_dir(p)
 
+        # `text` is the file as read_file showed it (newlines translated,
+        # undecodable bytes replaced): what freshness and matching are judged
+        # against. The WRITE starts from the bytes on disk, so an edit changes
+        # only what it replaces -- not every line ending, not a Latin-1 byte.
         text = p.read_text(encoding="utf-8", errors="replace")
 
         if p not in self.read_at:
@@ -428,14 +522,40 @@ class ToolLayer:
             return self._ambiguous(p, old_text, text, n)
 
         updated = text.replace(old_text, new_text, -1 if replace_all else 1)
+        if updated == text:
+            return ToolResult(output=f"No change: old_text and new_text are the same, so "
+                                     f"{self._rel(p)} was left as it was.", changed=False)
+        raw = p.read_bytes()
+        try:
+            disk = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return self._fail(
+                "encoding", "Error: not UTF-8.",
+                f"Error: {self._rel(p)} is not valid UTF-8 (byte {exc.start} cannot be "
+                "decoded), so read_file showed a replacement character there and an "
+                "edit would rewrite bytes you did not mean to change. Edit it with a "
+                "bash command that works on bytes, or ask the user to convert it.")
+        out = _on_disk(disk, old_text, new_text, replace_all)
+        # What is written, read back the way read_file reads, must be exactly
+        # the edit asked for; otherwise some ending was guessed. Refuse.
+        if out is None or _as_read(out) != updated:
+            return self._fail(
+                "mixed_newlines", "Error: mixed line endings.",
+                f"Error: {self._rel(p)} mixes line endings (CRLF, LF or CR), and this "
+                "edit spans a line break, so it cannot be applied without changing "
+                "endings you did not touch. Match within one line, or make several "
+                "single-line edits.")
         if (bad := self._checkpoint(p)) is not None:
             return bad                          # M17: no snapshot, no edit
-        p.write_text(updated, encoding="utf-8")
+        if (bad := self._replace(p, out.encode("utf-8"), expect=raw)) is not None:
+            return bad
         if self.after_write is not None:
             self.after_write(p)
         # The edit counts as a fresh read. Without this a second edit to the
         # same file is rejected as stale by the agent's own previous edit --
         # a precondition that correct behaviour can trip is a trap, not a rule.
+        # `updated` is the file as read_file will show it (checked above), so
+        # a write landing after ours is still caught by the next edit.
         self.read_at[p] = _sha(updated)
 
         before = text[:text.index(old_text)]
@@ -450,8 +570,11 @@ class ToolLayer:
         p, bad = self._resolve(path, write=True)
         if bad:
             return bad
+        if p.is_dir():
+            return self._is_dir(p)
         existed = p.exists()
-        before = p.read_text(encoding="utf-8", errors="replace") if existed else None
+        before_raw = p.read_bytes() if existed else None
+        before = before_raw.decode("utf-8", errors="replace") if existed else None
         if existed and self.overwrite_needs_read and self.read_at.get(p) != _sha(before):
             stale = p in self.read_at
             return self._fail(
@@ -465,7 +588,8 @@ class ToolLayer:
         if (bad := self._checkpoint(p)) is not None:   # M17: before mkdir, so it sees new dirs
             return bad
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        if (bad := self._replace(p, content.encode("utf-8"), expect=before_raw)) is not None:
+            return bad
         if self.after_write is not None:
             self.after_write(p)
         self.read_at[p] = _sha(content)
@@ -475,6 +599,50 @@ class ToolLayer:
             output=f"{'Overwrote' if existed else 'Created'} {self._rel(p)} "
                    f"({n} lines).",
             changed=True, diff=diff, diff_stat=(added, removed))
+
+    def _replace(self, p: Path, data: bytes, *, expect: bytes | None) -> ToolResult | None:
+        """M22 (tool review, finding 3). Write `data` to p whole or not at all,
+        and only if p still holds `expect` (None: p must still not exist).
+
+        Written in place, a crash or a full disk mid-write left half a file,
+        and a write by anything else between the agent's read and this one --
+        a background task, a hook, the checkpoint's own pause -- was silently
+        overwritten. Now: a temporary file beside p (same filesystem, so the
+        rename is atomic), flushed to disk, given p's permissions; p re-read;
+        then renamed over p. The re-read and the rename are not one
+        operation -- POSIX has no compare-and-swap on a path -- so the window
+        that remains is two system calls wide, not the whole edit."""
+        exists = p.exists()
+        if exists and not os.access(p, os.W_OK):
+            # The rename would replace a file the person made read-only: the
+            # in-place write refused it, and so does this.
+            raise PermissionError(errno.EACCES, "Permission denied", str(p))
+        mode = stat.S_IMODE(p.stat().st_mode) if exists else None
+        tmp = p.with_name(f".{p.name}.hx-{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)   # the umask applies
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if mode is not None:
+                os.chmod(tmp, mode)              # an executable script stays executable
+            now = p.read_bytes() if p.exists() else None
+            if now != expect:
+                tmp.unlink()
+                return self._fail(
+                    "stale",
+                    "Error: file changed.",
+                    f"Error: {self._rel(p)} "
+                    + ("was created" if expect is None else "changed")
+                    + " by something else while this call was running, so nothing was "
+                    "written -- your change would have overwritten it. Re-read it with "
+                    f'read_file(path="{self._rel(p)}") and make the change again.')
+            os.replace(tmp, p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return None
 
     def _checkpoint(self, p: Path) -> ToolResult | None:
         """M17 (R1). Fail closed: an undo that silently did not save is worse
@@ -513,40 +681,104 @@ class ToolLayer:
         # -- 230 recorded times, and all 31 of G4's no_match results at M8-M9.
         # The parameter is documented as a directory; a model handing it a
         # file is a reasonable reading of an interface that should accept one.
-        if root.is_file():
-            files = [root] if glob == "*" or fnmatch.fnmatch(root.name, glob) else []
-        else:
-            files = [f for f in sorted(root.rglob(glob))
-                     if f.is_file() and not self._ignored(f)]
-        hits, scanned = [], 0
-        for f in files:
-            scanned += 1
-            try:
-                body = f.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for i, line in enumerate(body.splitlines(), 1):
-                if rx.search(line):
-                    hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
-
-        if not hits:
+        #
+        # The scan runs in a worker thread: a large tree must not hold the
+        # event loop the person's keys arrive on. Cancelling the call sets
+        # `stop`, which the scan checks between files.
+        stop = threading.Event()
+        try:
+            sc = await asyncio.to_thread(self._scan, root, rx, glob, stop)
+        except asyncio.CancelledError:
+            stop.set()
+            raise
+        notes = _refused_note(sc.refused) + sc.notes()
+        if not sc.hits:
+            if sc.stopped:
+                return ToolResult(output=f"[no match in {sc.scanned} file(s) before the "
+                                         f"{GREP_CAP_S:g} s limit: narrow the path or glob]"
+                                         + notes, truncated=True)
             return self._fail(
                 "no_match",
                 "Error: no matches.",
-                f"No matches for {pattern!r} in {scanned} file(s) under "
+                f"No matches for {pattern!r} in {sc.scanned} file(s) under "
                 f"{self._where(root)} matching glob {glob!r}.\n"
                 "Things that usually explain this: the glob excluded the file "
                 '(try glob="*"), the case differs (try ignore_case=true), or '
                 "the symbol is spelled differently than you expect (search a "
-                "shorter distinctive substring).")
+                "shorter distinctive substring)." + notes)
 
-        capped = len(hits) > MAX_HITS
-        body = "\n".join(hits[:MAX_HITS])
-        if capped:
-            body += (f"\n\n[{len(hits)} matches, showing the first {MAX_HITS}. "
+        body = "\n".join(sc.hits[:MAX_HITS])
+        if sc.more:
+            # The scan stopped at the first match past the page: the total is
+            # not known, and finding it would be the work the cap is for.
+            body += (f"\n\n[more than {MAX_HITS} matches, showing the first {MAX_HITS}. "
                      "Narrow with a longer pattern, a tighter glob, or a "
                      "subdirectory path.]")
-        return ToolResult(output=body, truncated=capped)
+        if sc.stopped:
+            body += (f"\n\n[stopped after {GREP_CAP_S:g} s and {sc.scanned} file(s): "
+                     "there may be more; narrow the path or glob]")
+        return ToolResult(output=body + notes, truncated=sc.more or sc.stopped)
+
+    def _candidates(self, root: Path, glob: str):
+        """Files to search, in a stable order. Inside a git work tree, what git
+        lists (tracked, and untracked but not ignored) -- an ignored build/
+        is never opened. Outside one, a walk that never enters IGNORED_DIRS."""
+        if root.is_file():
+            if glob == "*" or fnmatch.fnmatch(root.name, glob):
+                yield root
+            return
+        if "**" in glob:                      # PurePath.match has no **: rglob's meaning
+            yield from (f for f in sorted(root.rglob(glob)) if not self._ignored(f))
+            return
+        allowed, _ = _git_candidates(root)
+        if allowed:                           # empty: an ignored path asked for by name -- walk it
+            for rel in sorted(allowed):
+                if PurePosixPath(rel).match(glob):
+                    f = root / rel
+                    if not self._ignored(f):
+                        yield f
+            return
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if x not in IGNORED_DIRS)
+            for name in sorted(files):
+                f = Path(d) / name
+                if PurePosixPath(f.relative_to(root).as_posix()).match(glob):
+                    yield f
+
+    def _scan(self, root: Path, rx, glob: str, stop: threading.Event) -> "_Scan":
+        sc = _Scan()
+        deadline = time.monotonic() + GREP_CAP_S
+        for f in self._candidates(root, glob):
+            if stop.is_set() or time.monotonic() > deadline:
+                sc.stopped = True
+                break
+            if not f.is_file():
+                continue
+            # A directory that may be read says nothing about each file under
+            # it: a credential file, a symlink to somewhere outside, a path a
+            # deny rule names. Every file passes the checks read_file's would.
+            real, refusal = self._resolve(str(f))
+            if refusal is not None or (self.read_denied is not None and self.read_denied(real)):
+                sc.refused += 1
+                continue
+            try:
+                if f.stat().st_size > GREP_MAX_FILE:
+                    sc.large += 1
+                    continue
+                data = f.read_bytes()
+            except OSError:
+                continue
+            if b"\0" in data[:8192]:
+                sc.binary += 1
+                continue
+            sc.scanned += 1
+            for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                if rx.search(line):
+                    if len(sc.hits) == MAX_HITS:
+                        sc.more = True
+                        return sc
+                    sc.hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
+        return sc
 
     async def list_dir(self, path: str = ".", glob: str | None = None) -> ToolResult:
         p, bad = self._resolve(path)
@@ -672,15 +904,31 @@ class ToolLayer:
             # M20 (TUI-6): Ctrl+B. The task owns the command now; where its
             # shell ends up is not known yet, so the directory does not move.
             info, self.moved_to = self.moved_to or {"id": "?", "path": "?"}, None
-            return ToolResult(output=MOVED.format(**info), ok=True, changed=True)
+            return ToolResult(output=MOVED.format(**info), ok=True, changed=True,
+                              changed_known=False)
         if done.killed:
-            return self._fail(
-                "nonzero_exit",
+            # Its own kind, and what it printed before it was stopped: the
+            # partial output is usually where the hang shows (a prompt, the
+            # last test that started).
+            r = self._fail(
+                "timeout",
                 f"Error: timed out after {t}s.",
                 f"Error: {done.reason}. If the command was waiting for input, "
                 "add a flag to make it non-interactive; if it is genuinely "
                 f"long, pass a larger timeout (up to {BASH_TIMEOUT_MAX}) or run "
                 "a smaller part of it.")
+            partial = done.output.rstrip()
+            if not partial:
+                return replace(r, changed=True, changed_known=False)
+            full = f"{r.output}\n\nOutput before it was stopped:\n{partial}"
+            spilled = None
+            if self.outputs is not None:
+                text, spilled = self.outputs.spill(self.call_id, "bash", full, cap=MAX_OUTPUT,
+                                                   mark=TRUNCATION_MARK, omitted=done.omitted)
+            else:
+                text = _truncate(full)
+            return replace(r, output=text, truncated=TRUNCATION_MARK in text,
+                           changed=True, changed_known=False, spilled=spilled)
         body, where = _split_cwd(done.output)
         note = self._move_to(where)
         proc_returncode = done.exit_code
@@ -696,7 +944,7 @@ class ToolLayer:
         if self.outputs is not None:
             # M21 (TOOL-8): the same head and tail; the middle is in a file.
             text, spilled = self.outputs.spill(self.call_id, "bash", full, cap=MAX_OUTPUT,
-                                               mark=TRUNCATION_MARK)
+                                               mark=TRUNCATION_MARK, omitted=done.omitted)
         else:
             text = _truncate(full)
         # A shell command can modify anything and the layer cannot know
@@ -706,7 +954,7 @@ class ToolLayer:
                           error_kind=None if proc_returncode == 0 else "nonzero_exit",
                           exit_code=proc_returncode,
                           truncated=TRUNCATION_MARK in text,
-                          changed=True, spilled=spilled)
+                          changed=True, changed_known=False, spilled=spilled)
 
 
 def _split_cwd(output: str) -> tuple[str, str | None]:

@@ -89,35 +89,111 @@ class Completed:
     reason: str = ""
     swept: int = 0          # M20 (A7): processes the end-of-call sweep stopped
     detached: bool = False  # M20: moved to the background (Ctrl+B) before it ended
+    omitted: int = 0        # M22: bytes from the middle the capture did not keep
 
 
 DRAIN_S = 0.2               # M20: after the shell exits, the last bytes in the pipe
 
 
-class MemorySink:
-    """A foreground call's output, in memory."""
+CAPTURE_HEAD = 8 << 20      # a foreground call keeps its first 8 MiB...
+CAPTURE_TAIL = 256 << 10    # ...and its last 256 KiB; the middle is counted
 
-    def __init__(self):
-        self.buf = bytearray()
+
+class MemorySink:
+    """A foreground call's output, in memory -- bounded. A noisy build used
+    to grow this without limit before the spill's cap applied. The head and
+    the tail are what anything downstream uses (the preview is head and tail;
+    the saved file is capped well under the head), and a marker says how much
+    of the middle was not kept."""
+
+    def __init__(self, head: int = CAPTURE_HEAD, tail: int = CAPTURE_TAIL):
+        self.buf = bytearray()          # the head
+        self.tail = bytearray()
+        self.head_cap, self.tail_cap = head, tail
         self.n = 0
 
     def write(self, b: bytes) -> None:
-        self.buf += b
         self.n += len(b)
+        room = self.head_cap - len(self.buf)
+        if room > 0:
+            self.buf += b[:room]
+            b = b[room:]
+        if b:
+            self.tail += b
+            if len(self.tail) > self.tail_cap:
+                del self.tail[:len(self.tail) - self.tail_cap]
+
+    @property
+    def omitted(self) -> int:
+        return self.n - len(self.buf) - len(self.tail)
+
+    def bytes(self) -> bytes:
+        if not self.omitted:
+            return bytes(self.buf) + bytes(self.tail)
+        return (bytes(self.buf) + f"\n[hx: {self.omitted:,} bytes of output here were not "
+                "kept -- over hx's capture limit]\n".encode() + bytes(self.tail))
+
+    def text(self) -> str:
+        return self.bytes().decode("utf-8", errors="replace")
+
+
+HOLD = 512      # a line longer than this is written up to its last space before it
+
+
+def private_dir(d: Path) -> Path:
+    """M22: hx's own files of tool output -- readable by this account only."""
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def scrub_bytes(scrub, b: bytes) -> bytes:
+    """Redact bytes as text without changing any byte that is not redacted."""
+    return scrub(b.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
 
 
 class FileSink:
     """M20: a task's output file. Capped: past the cap one marker line, and
-    the rest is counted, not kept -- a chatty server cannot fill the disk."""
+    the rest is counted, not kept -- a chatty server cannot fill the disk.
 
-    def __init__(self, path: Path, cap: int, head: bytes = b""):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.f = open(path, "ab", buffering=0)
+    M22 (security review, finding 4): with `scrub` (the trace's redaction),
+    what reaches the file is redacted as the model's copy is. Complete lines
+    are written at once; a partial line waits for its end (or, past HOLD
+    bytes, is written up to its last space), so a secret split across two
+    reads is still whole when it is redacted. The file is 0600."""
+
+    def __init__(self, path: Path, cap: int, head: bytes = b"", scrub=None):
+        private_dir(Path(path).parent)
+        self.f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600),
+                           "ab", buffering=0)
         self.cap, self.n, self.dropped = cap, 0, 0
+        self.scrub, self.pend = scrub, bytearray()
         if head:
             self.write(head)
 
     def write(self, b: bytes) -> None:
+        if self.scrub is None:
+            self._put(b)
+            return
+        self.pend += b
+        i = self.pend.rfind(b"\n") + 1
+        if i == 0 and len(self.pend) > HOLD:
+            j = self.pend.rfind(b" ", 0, len(self.pend) - HOLD)
+            i = j + 1 if j >= 0 else len(self.pend) - HOLD
+        if i:
+            self._put(scrub_bytes(self.scrub, bytes(self.pend[:i])))
+            del self.pend[:i]
+
+    def flush(self) -> None:
+        if self.pend:
+            self._put(scrub_bytes(self.scrub, bytes(self.pend)))
+            self.pend.clear()
+
+    def _put(self, b: bytes) -> None:
         room = self.cap - self.n
         if room > 0:
             self.f.write(b[:room])
@@ -128,6 +204,7 @@ class FileSink:
 
     def close(self) -> None:
         try:
+            self.flush()
             self.f.close()
         except OSError:
             pass
@@ -174,9 +251,9 @@ class Running:
     def returncode(self):
         return self.transport.get_returncode()
 
-    def to_file(self, path: Path, cap: int) -> None:
+    def to_file(self, path: Path, cap: int, scrub=None) -> None:
         """Ctrl+B: what was read so far goes first, then output goes on there."""
-        self.proto.sink = FileSink(path, cap, head=bytes(self.proto.sink.buf))
+        self.proto.sink = FileSink(path, cap, head=self.proto.sink.bytes(), scrub=scrub)
         self.detached.set()
 
     def close(self) -> None:
@@ -243,6 +320,24 @@ def group_alive(pgid: int) -> int:
         return 0
     out = os.popen(f"ps -o pid= -g {pgid} 2>/dev/null").read().split()
     return len(out)
+
+
+def credential_refusal(real: Path, deny=DEFAULT_DENY) -> str | None:
+    """Why `real` (already resolved) holds credentials, or None. One test for
+    every reader: the tools (Sandbox.resolve) and, since M22, memory -- an
+    HX.md that imports a symlink is read by hx, not by a tool, and must not
+    reach the model when read_file could not."""
+    for part in real.parts:
+        if part in DENY_DIRS:
+            return (f"{real} is inside {part}/, which holds credentials and is "
+                    "never readable by a tool. Nothing in there is needed for "
+                    "this task.")
+    if any(fnmatch.fnmatch(real.name, pat) for pat in deny):
+        return (f"{real.name} matches a denied pattern, so it is never "
+                "readable by a tool -- secrets stay out of the context "
+                "window. If a value from it is genuinely required, ask for it "
+                "by name instead of reading the file.")
+    return None
 
 
 class Sandbox:
@@ -326,9 +421,21 @@ class Sandbox:
         about the string, not about the file you are going to touch.
         """
         p = Path(path)
+        if p.parts[:1] == ("~",):
+            # hx shows paths under the home directory as ~ (a saved output, a
+            # task's log) and tells the model to read them. Taken as a folder
+            # named "~" in the workspace, the path it was given would fail.
+            p = p.expanduser()
         if not p.is_absolute():
             p = self.workspace / p
         real = p.resolve()                      # follows links, first
+
+        # Credentials first, wherever they are: ~/.ssh/id_rsa is a credential
+        # before it is a path outside the workspace, and the floor
+        # (policy._credential) denies only on this refusal, not on "outside".
+        why = credential_refusal(real, self.deny)
+        if why is not None:
+            return real, why
 
         roots = self.write_roots if write else self.read_roots
         if not any(real == r or r in real.parents for r in roots):
@@ -339,19 +446,6 @@ class Sandbox:
                 "symlink led there, that is the point -- the target is what "
                 'counts, not the name. Use a path inside the workspace, or '
                 'call list_dir(path=".") to see what is available.')
-
-        for part in real.parts:
-            if part in DENY_DIRS:
-                return real, (
-                    f"{real} is inside {part}/, which holds credentials and is "
-                    "never readable by a tool. Nothing in there is needed for "
-                    "this task.")
-        if any(fnmatch.fnmatch(real.name, pat) for pat in self.deny):
-            return real, (
-                f"{real.name} matches a denied pattern, so it is never "
-                "readable by a tool -- secrets stay out of the context "
-                "window. If a value from it is genuinely required, ask for it "
-                "by name instead of reading the file.")
         return real, None
 
     # ---------- execution -------------------------------------------------
@@ -447,7 +541,7 @@ class Sandbox:
             r.close()
             shutil.rmtree(r.tmp, ignore_errors=True)
             return Completed(
-                output=r.sink.buf.decode("utf-8", errors="replace"),
+                output=r.sink.text(), omitted=r.sink.omitted,
                 exit_code=-1, killed=True,
                 reason=(f"exceeded {wall}s wall clock; the whole "
                         f"process group ({r.pgid}) was killed"))
@@ -463,8 +557,8 @@ class Sandbox:
             await asyncio.to_thread(kill_group, r.pgid)
         r.close()
         shutil.rmtree(r.tmp, ignore_errors=True)
-        return Completed(output=r.sink.buf.decode("utf-8", errors="replace"),
-                         exit_code=r.returncode or 0, swept=left)
+        return Completed(output=r.sink.text(), exit_code=r.returncode or 0, swept=left,
+                         omitted=r.sink.omitted)
 
     async def _start_host(self, cmd: str, cwd: Path | None, tmp: Path, limits: "Limits",
                           env_extra: dict, proto: _Proto):
@@ -551,8 +645,17 @@ class Sandbox:
             pgid_docker = os.getpgid(proc.pid)
         except (ProcessLookupError, PermissionError):
             pgid_docker = proc.pid
+        sink = MemorySink()
+
+        async def pump() -> None:
+            # Read as it comes, into the bounded sink: communicate() held the
+            # whole output in memory, and lost all of it on a timeout.
+            while chunk := await proc.stdout.read(65536):
+                sink.write(chunk)
+            await proc.wait()
+
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=wall)
+            await asyncio.wait_for(pump(), timeout=wall)
         except asyncio.CancelledError:
             # M7: see _run_host. The client group AND the container: the
             # client alone was the leak. Off the loop, like kill_group, since
@@ -561,10 +664,10 @@ class Sandbox:
             raise
         except asyncio.TimeoutError:
             await asyncio.to_thread(_kill_container, pgid_docker, name)
-            return Completed(output="", exit_code=-1, killed=True,
-                             reason=f"container exceeded {wall}s")
-        return Completed(output=out.decode("utf-8", errors="replace"),
-                         exit_code=proc.returncode or 0)
+            return Completed(output=sink.text(), exit_code=-1, killed=True,
+                             reason=f"container exceeded {wall}s", omitted=sink.omitted)
+        return Completed(output=sink.text(), exit_code=proc.returncode or 0,
+                         omitted=sink.omitted)
 
 
 SANDBOX_LABEL = "hx.sandbox"

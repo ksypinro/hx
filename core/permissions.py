@@ -400,6 +400,13 @@ class Permissions:
         return Decision(outcome, u.builtin, "" if outcome == ALLOW else _why(u),
                         category=u.category, source="mode", mode=self.mode)
 
+    def read_denied(self, path) -> bool:
+        """M22: a deny rule names this file for reading -- Read(...) or
+        Grep(...). grep asks for each file it opens: a search of a directory
+        must not return what the rule would refuse read_file."""
+        return any(self._first(DENY, Unit(tool, "read", "path.ok", path=Path(path)))
+                   is not None for tool in ("read_file", "grep"))
+
     def names_host(self, host: str | None) -> bool:
         """M21: a domain: rule that allows the host, or the egress allowlist --
         a person's statement that data may go there. Taint's web rule asks

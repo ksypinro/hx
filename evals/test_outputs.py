@@ -25,6 +25,33 @@ from evals.fake_model import call, says, FakeModel               # noqa: E402
 ENV = Env(date="2026-12-10", platform="darwin", sandbox="host")
 
 
+def test_the_path_the_model_is_told_to_read_can_be_read():
+    """The note names the file as ~/... -- and read_file took "~" as a folder
+    in the workspace: the exact recovery instruction returned not_found. The
+    earlier test read an absolute path it built itself, so it passed."""
+    import re
+    old_home = os.environ.get("HOME")
+    home = Path(tempfile.mkdtemp()).resolve()
+    os.environ["HOME"] = str(home)
+    try:
+        ws = home / "ws"
+        ws.mkdir()
+        box_layer = ToolLayer(ws)
+        o = Outputs((home / ".hx" / "outputs" / "s").resolve(), box_layer.sandbox)
+        (home / ".hx" / "outputs" / "s").mkdir(parents=True, exist_ok=True)
+        shown, _ = o.spill("c1", "bash", "HEAD" + "x" * 20_000 + "TAIL", cap=1000)
+        path = re.search(r" is in (\S+): read_file", shown).group(1)
+        assert path.startswith("~/"), path
+        r = asyncio.run(box_layer.run(call("c", "read_file", path=path)))
+        assert r.ok and "HEAD" in r.output, r.output
+        short = Outputs((home / ".hx" / "outputs" / "s").resolve(), limit_bytes=500)
+        shown, _ = short.spill("c2", "bash", "x" * 5000 + "TAIL", cap=1000)
+        assert "The first 500 of 5,004 bytes" in shown and "whole" not in shown
+    finally:
+        os.environ["HOME"] = old_home or ""
+        if old_home is None:
+            del os.environ["HOME"]
+
 def test_caps_by_tool():
     assert cap_for("mcp__gh__get_issue") == MCP_CAP == 16_000
     assert cap_for("web_fetch") == 4_000 and cap_for("bash") == MAX_OUTPUT
@@ -79,6 +106,39 @@ def test_a_layer_on_its_own_still_cuts_as_before():
     r = asyncio.run(layer.bash("seq 1 20000"))
     assert r.truncated and TRUNCATION_MARK in r.output and r.spilled is None
 
+
+
+def test_a_saved_output_is_redacted_and_private():
+    """Security review, finding 4: the preview and the trace were redacted;
+    the file the preview points to held the secret, readable by everyone."""
+    from core.trace import redact
+    secret = "sk-ant-" + "A1b2C3d4E5f6G7h8I9j0"
+    root = Path(tempfile.mkdtemp()) / "outputs" / "s1"
+    o = Outputs(root, None)
+    o.scrub = lambda t: redact(t, [], ())
+    text, sp = o.spill("c1", "bash", secret + "\n" + "x" * 50_000, cap=1_000)
+    f = root / "c1.txt"
+    assert secret not in f.read_text() and "[redacted:shape]" in f.read_text()
+    assert secret not in text and secret not in sp["text"]
+    assert f.stat().st_mode & 0o777 == 0o600 and root.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_task_log_is_redacted_across_reads():
+    """A background task's file is written as output arrives: a secret split
+    across two reads must still be redacted, and a finished line shows at once."""
+    from core.sandbox import FileSink
+    from core.trace import redact
+    secret = "sk-ant-" + "A1b2C3d4E5f6G7h8I9j0"
+    p = Path(tempfile.mkdtemp()) / "tasks" / "b1.out"
+    s = FileSink(p, 1 << 20, scrub=lambda t: redact(t, [], ()))
+    s.write(b"ready on :8000\nkey=" + secret[:10].encode())
+    assert p.read_bytes() == b"ready on :8000\n"
+    s.write(secret[10:].encode() + b" tail\n\xff\xfe raw\n")
+    s.write(b"x" * 600 + b" " + secret.encode())
+    s.close()
+    data = p.read_bytes()
+    assert secret.encode() not in data and data.count(b"[redacted:shape]") == 2, data[-200:]
+    assert b"\xff\xfe raw" in data and p.stat().st_mode & 0o777 == 0o600
 
 if __name__ == "__main__":
     t0 = time.perf_counter()

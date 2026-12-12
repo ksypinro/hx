@@ -67,7 +67,7 @@ class BgTools:
             text = STARTED.format(id=t.id, path=_show(t.path))
             if (call.args or {}).get("timeout"):
                 text += NO_TIMEOUT
-            return ToolResult(output=text, changed=True)
+            return ToolResult(output=text, changed=True, changed_known=False)
         return await self.inner(call, cwd)
 
 
