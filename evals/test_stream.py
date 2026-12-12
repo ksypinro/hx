@@ -187,9 +187,9 @@ def sdk_final(dialect: str, chunks: list[dict]) -> dict:
                              + (u.get("completion_tokens") or 0))
             st.handle_chunk(ChatCompletionChunk.model_validate(c))
         return st.get_final_completion().model_dump()
-    from anthropic.lib.streaming._messages import accumulate_event
     from anthropic.types import RawMessageStreamEvent
     from pydantic import TypeAdapter
+    accumulate_event, extra = sdk_accumulator()
     ta, snap = TypeAdapter(RawMessageStreamEvent), None
     for ev in chunks:
         ev = json.loads(json.dumps(ev))
@@ -205,8 +205,70 @@ def sdk_final(dialect: str, chunks: list[dict]) -> dict:
             ev["content_block"].setdefault("text", "")
         if ev["type"] == "message_delta":
             ev["delta"].setdefault("stop_sequence", None)
-        snap = accumulate_event(event=ta.validate_python(ev), current_snapshot=snap)
+        snap = accumulate_event(event=ta.validate_python(ev), current_snapshot=snap, **extra)
     return snap.model_dump()
+
+
+def sdk_accumulator():
+    """(accumulate_event, the extra arguments this SDK version needs). It is a
+    private helper (anthropic.lib.streaming._messages), and the dependency is
+    open-ended: an outside review's newer SDK made `output_format` required, and
+    the test failed on hx's side, not the SDK's. Arguments added since are
+    passed as "not given" when the SDK says how; any other new requirement
+    is a SkipSdk, named, rather than a failure of hx's fold."""
+    import inspect
+    try:
+        from anthropic.lib.streaming._messages import accumulate_event
+    except ImportError as exc:
+        raise SkipSdk(f"anthropic {_sdk_version()} has no accumulate_event: {exc}")
+    import anthropic
+    extra = {}
+    for name, prm in inspect.signature(accumulate_event).parameters.items():
+        if name in ("event", "current_snapshot") or prm.default is not inspect.Parameter.empty:
+            continue
+        if prm.kind in (prm.VAR_KEYWORD, prm.VAR_POSITIONAL):
+            continue
+        if name == "output_format" and hasattr(anthropic, "NOT_GIVEN"):
+            extra[name] = anthropic.NOT_GIVEN
+        else:
+            raise SkipSdk(f"anthropic {_sdk_version()}: accumulate_event now needs {name!r}")
+    return accumulate_event, extra
+
+
+class SkipSdk(Exception):
+    pass
+
+
+def _sdk_version() -> str:
+    import anthropic
+    return getattr(anthropic, "__version__", "?")
+
+
+def test_the_sdk_helper_adapts_to_a_required_argument():
+    """The review's failure, simulated: an accumulate_event whose output_format
+    has no default still runs, given NOT_GIVEN; a requirement nobody knows is
+    a named skip, never a wrong verdict on hx."""
+    import anthropic.lib.streaming._messages as m
+    real = m.accumulate_event
+
+    def strict(*, event, current_snapshot, output_format):
+        return real(event=event, current_snapshot=current_snapshot)
+
+    def stranger(*, event, current_snapshot, brand_new):
+        raise AssertionError("never called")
+
+    try:
+        m.accumulate_event = strict
+        fn, extra = sdk_accumulator()
+        assert fn is strict and set(extra) == {"output_format"}, extra
+        m.accumulate_event = stranger
+        try:
+            sdk_accumulator()
+            raise AssertionError("an unknown requirement was not reported")
+        except SkipSdk as exc:
+            assert "brand_new" in str(exc)
+    finally:
+        m.accumulate_event = real
 
 
 def test_the_sdks_own_accumulators_agree():
@@ -224,11 +286,15 @@ def test_the_sdks_own_accumulators_agree():
     for t in recorded_turns():
         cases.append(("recorded", "openai", E.openai_chunks(t, rng)))
         cases.append(("recorded", "anthropic", E.anthropic_events(t, rng)))
-    differs = []
+    differs, skipped, n_skipped = [], set(), 0
     for name, dialect, chunks in cases:
         ours, _ = S.fold_all(fold_of(dialect), chunks)
         try:
             final = sdk_final(dialect, chunks)
+        except SkipSdk as exc:                       # the SDK moved, not hx
+            skipped.add(str(exc))
+            n_skipped += 1
+            continue
         except Exception as exc:                     # noqa: BLE001
             differs.append((name, f"the SDK refused it: {type(exc).__name__}"))
             continue
@@ -242,7 +308,10 @@ def test_the_sdks_own_accumulators_agree():
     cut = [d for d in differs if "cut_tool" in d[0]]
     other = [d for d in differs if "cut_tool" not in d[0]]
     assert not other, other[:3]
-    print(f"    {len(cases) - len(differs)} of {len(cases)} streams agree with the SDK's accumulator;"
+    for why in sorted(skipped):
+        print(f"    skipped the Anthropic SDK's half: {why}")
+    print(f"    {len(cases) - len(differs) - n_skipped} of {len(cases) - n_skipped} streams agree "
+          "with the SDK's accumulator;"
           f" cut-off tool calls: {[c[1] if isinstance(c[1], str) else 'differ' for c in cut]}")
     test_the_sdks_own_accumulators_agree.cut = cut
 

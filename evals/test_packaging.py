@@ -31,6 +31,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from core.trace import read  # noqa: E402
 PY = sys.executable
 
 try:
@@ -245,14 +247,103 @@ def test_an_install_replays_a_session_older_than_its_components():
         inst.close()
 
 
+BUG = "def add(a, b):\n    return a - b\n"
+REGRESSION = "from calc import add\nassert add(2, 3) == 5, add(2, 3)\nprint('ok')\n"
+
+
+def _task(inst: Installed, turns: list) -> tuple[dict, Path]:
+    """One `hx -p` run of the ordinary task through the INSTALLED hx: a fresh
+    workspace holding the bug, a scripted model, the person's usual flags."""
+    ws = inst.tmp / f"ws-{len(list(inst.tmp.glob('ws-*')))}"
+    ws.mkdir()
+    (ws / "calc.py").write_text(BUG)
+    script = inst.tmp / f"{ws.name}.json"
+    script.write_text(json.dumps({"turns": turns}))
+    r = inst.run("-p", "add() is wrong: fix it, add a regression test, and run it",
+                 "--workspace", str(ws), "--provider", "script", "--model", str(script),
+                 "--permission-mode", "acceptEdits", "--output-format", "json", timeout=120)
+    assert r.stdout.strip(), (r.returncode, r.stderr[-800:])
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    res["exit"] = r.returncode
+    return res, ws
+
+
+def _fixed(ws: Path) -> bool:
+    """Judged outside hx: does the bug's own check pass in the workspace?"""
+    (ws / "_judge.py").write_text(REGRESSION)
+    try:
+        return subprocess.run([PY, "-E", "-s", "_judge.py"], cwd=ws, capture_output=True).returncode == 0
+    finally:
+        (ws / "_judge.py").unlink()
+
+
+def test_an_install_fixes_a_bug_and_adds_its_regression_test():
+    """An outside review's first priority: "fix the bug, add a regression test,
+    and run it", as a release test through the installed executable. The
+    prompt must not forbid the test (prompt 2), acceptEdits must let both
+    writes through, and the run it reports must be the one that happened."""
+    inst = Installed()
+    try:
+        res, ws = _task(inst, [
+            {"calls": [{"name": "read_file", "args": {"path": "calc.py"}}]},
+            {"calls": [{"name": "edit_file", "args": {"path": "calc.py", "old_text": "a - b",
+                                                      "new_text": "a + b"}}]},
+            {"calls": [{"name": "write_file", "args": {"path": "test_calc.py",
+                                                       "content": REGRESSION}}]},
+            {"calls": [{"name": "bash", "args": {"cmd": "python3 test_calc.py"}}]},
+            {"text": "Fixed add() and added test_calc.py, which passes."}])
+        assert (res["exit"], res["is_error"], res["stop_reason"]) == (0, False, "end_turn"), res
+        assert res["permission_denials"] == [], res["permission_denials"]
+        assert _fixed(ws) and (ws / "test_calc.py").read_text() == REGRESSION
+        rec = read(Path(res["trace"].replace("~", str(inst.home), 1)))
+        assert rec.of("session_start")[0].get("prompt") == 2       # the CLI's own prompt
+        (ran,) = [e for e in rec.of("tool_call_end") if e["id"] == "call_4_0"]
+        assert ran["exit_code"] == 0 and "ok" in ran["output"], ran
+    finally:
+        inst.close()
+
+
+def test_an_install_says_the_exchange_ended_not_that_the_work_is_done():
+    """The other half: a model that announces success and touched nothing.
+    Today's contract, pinned so a change to it is deliberate: `end_turn` and
+    is_error false mean the exchange finished; whether the work is done is
+    judged outside hx (here, by running the bug's check), and the result
+    carries what that judgment needs -- one round, no tool calls."""
+    inst = Installed()
+    try:
+        res, ws = _task(inst, [{"text": "Fixed and verified: add() now returns a + b."}])
+        assert (res["exit"], res["is_error"], res["stop_reason"]) == (0, False, "end_turn"), res
+        assert res["num_turns"] == 1 and not _fixed(ws), res
+        assert (ws / "calc.py").read_text() == BUG and not (ws / "test_calc.py").exists()
+        rec = read(Path(res["trace"].replace("~", str(inst.home), 1)))
+        assert not rec.of("tool_call_start"), "the claim came with no tool call"
+    finally:
+        inst.close()
+
+
 def test_the_real_wheel_matches_the_simulation():
     if importlib.util.find_spec("setuptools") is None:
         print("    (setuptools not installed: real wheel skipped, simulation only)")
         return
+    # From a clean copy of the declared sources, never the checkout itself: an
+    # outside review's release build left build/ and *.egg-info behind, and
+    # setuptools reuses build/lib -- the next comparison saw stale files and
+    # failed until a clean rerun.
     out = Path(tempfile.mkdtemp(prefix="hx-wheel-"))
+    src = out / "src"
     try:
-        r = subprocess.run([PY, "-m", "pip", "wheel", ".", "--no-deps", "--no-build-isolation",
-                            "-w", str(out)], cwd=ROOT, capture_output=True, text=True, timeout=300)
+        tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True,
+                                 check=True).stdout.decode().split("\0")
+        # ... and every declared file git does not track (a release writes
+        # core/_build.json), so the copy holds what the simulation counts
+        declared = [p.relative_to(ROOT).as_posix() for p in declared_files().values()]
+        for rel in sorted(set(filter(None, tracked)) | set(declared)):
+            f = ROOT / rel
+            if f.is_file():
+                (src / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, src / rel)
+        r = subprocess.run([PY, "-m", "pip", "wheel", str(src), "--no-deps", "--no-build-isolation",
+                            "-w", str(out)], cwd=out, capture_output=True, text=True, timeout=300)
         assert r.returncode == 0, r.stderr[-1500:]
         whl = next(out.glob("*.whl"))
         real = {n for n in zipfile.ZipFile(whl).namelist()
@@ -261,7 +352,6 @@ def test_the_real_wheel_matches_the_simulation():
         assert real == sim, f"only in the wheel: {sorted(real - sim)[:10]}; only simulated: {sorted(sim - real)[:10]}"
     finally:
         shutil.rmtree(out, ignore_errors=True)
-        shutil.rmtree(ROOT / "build", ignore_errors=True)
 
 
 def test_the_fresh_machine_script_dry_run():

@@ -215,6 +215,48 @@ def test_grep_stops_at_the_page_and_skips_what_it_should():
     go(body)
 
 
+def test_grep_streams_files_and_keeps_star_star_inside_git():
+    """`**` globs took root.rglob(): the whole tree, build output and
+    .gitignore'd files included, listed before the first file was read. And
+    each file was read whole. Now every glob goes through git's list with one
+    matcher (PurePath.match's reading, plus `**` as rglob gave it), and files
+    are read a chunk at a time -- the same lines and line numbers."""
+    import subprocess
+    from core.tools import layer as L
+
+    async def body(ws):
+        subprocess.run(["git", "init", "-q", str(ws)], check=True)
+        (ws / ".gitignore").write_text("build/\n")
+        for rel in ("build/gen.py", "src/a.py", "src/deep/er/b.py", "tests/test_c.py", "top.py"):
+            (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ws / rel).write_text("needle\n")
+        layer = ToolLayer(ws)
+
+        async def files(glob):
+            r = await layer.run(call("c", "grep", pattern="needle", glob=glob))
+            return sorted(x.split(":")[0] for x in r.output.splitlines() if ":" in x)
+        assert await files("**/*.py") == ["src/a.py", "src/deep/er/b.py", "tests/test_c.py",
+                                          "top.py"], await files("**/*.py")
+        assert await files("src/**/*.py") == ["src/a.py", "src/deep/er/b.py"]
+        assert await files("**/tests/*.py") == ["tests/test_c.py"]
+        assert await files("*.py") == await files("**/*.py")       # as before: from the right
+
+        # line numbers across every break kind and chunk boundary, as splitlines numbered them
+        raw = "a\r\nb\rneedle 1\x0cc\u2028needle 2\n" + "x\n" * 50 + "y needle 3"
+        (ws / "n.txt").write_bytes(raw.encode())
+        want = [f"n.txt:{i}: {x.strip()}" for i, x in
+                enumerate(raw.encode().decode().splitlines(), 1) if "needle" in x]
+        saved = L.READ_CHUNK
+        try:
+            for chunk in (1, 3, 1 << 20):
+                L.READ_CHUNK = chunk
+                r = await layer.run(call("c", "grep", pattern="needle", path="n.txt"))
+                assert r.output.splitlines()[:3] == want, (chunk, r.output, want)
+        finally:
+            L.READ_CHUNK = saved
+    go(body)
+
+
 def test_grep_holds_each_file_to_the_read_deny_rules():
     from core.permissions import Permissions
     from core.settings import Effective
