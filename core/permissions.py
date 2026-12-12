@@ -73,8 +73,11 @@ class Unit:
     host: str | None = None        # M21: web_fetch's host
 
 
-def units_of(call, box, *, mcp: dict | None = None) -> list[Unit]:
-    """mcp: qualified name -> what the session knows about the tool (ext/mcp.py)."""
+def units_of(call, box, *, mcp: dict | None = None, created=frozenset(),
+             cwd: Path | None = None) -> list[Unit]:
+    """mcp: qualified name -> what the session knows about the tool (ext/mcp.py).
+    created: the resolved paths this session's write_file made (PolicyGate),
+    and cwd the shell's directory, which a relative name to remove is read in."""
     args = call.args or {}
     if call.name.startswith("mcp__"):
         # M21 (X5). The order is the policy: a server may make a tool stricter;
@@ -97,11 +100,13 @@ def units_of(call, box, *, mcp: dict | None = None) -> list[Unit]:
         if len(cmd) > MAX_JUDGED:
             return [Unit("bash", "outward", "shell.too_long")]
         out = []
-        for node in shell.nodes(cmd):
-            words = rules.strip_wrappers(node.words)
+        nodes = [(n, rules.strip_wrappers(n.words)) for n in shell.nodes(cmd)]
+        if any(w and Path(w[0]).name in MOVES_DIR for _, w in nodes):
+            created = frozenset()        # where a relative name points is no longer known
+        for node, words in nodes:
             if not words:
                 continue
-            out.append(categorize(words, box))
+            out.append(categorize(words, box, created, cwd))
             for target in node.writes:            # > and >>: an edit, judged like edit_file
                 real = inside(target, box, write=True)
                 if real is not None:
@@ -136,7 +141,40 @@ def units_of(call, box, *, mcp: dict | None = None) -> list[Unit]:
     return [Unit(call.name, "unlisted", f"tool.unlisted.{call.name}")]
 
 
-def categorize(words: list[str], box) -> Unit:
+RM_FLAGS = {"-f", "-v", "-fv", "-vf"}       # never -r: a directory holds more than was made
+MOVES_DIR = {"cd", "pushd", "popd"}
+
+
+def made_here(b: str, rest: list[str], box, created, cwd: Path | None = None) -> bool:
+    """M22. `rm` (or `unlink`) of files this session made with write_file, and
+    nothing else. The live CLI run: the gate refused `python3 -c` and said to
+    write the program to a file and run that; the agent did, then could not
+    remove the file -- rm asks, and `hx -p` has nobody to ask -- so the
+    gate's own advice left a stray file in the person's tree. Removing what
+    the session made is judged like making it: an edit. Each name must be
+    literal and resolve to one of them; one other file and it is rm again.
+    A relative name is read in the shell's directory (cwd), not the
+    workspace root: `rm x.py` in src/ is src/x.py, whatever made ./x.py."""
+    if not created or b not in ("rm", "unlink"):
+        return False
+    files, opts = [], True
+    for w in rest:
+        if opts and w == "--":
+            opts = False
+        elif opts and w.startswith("-"):
+            if b == "unlink" or w not in RM_FLAGS:
+                return False
+        else:
+            files.append(w)
+    if not files or (b == "unlink" and len(files) != 1):
+        return False
+    def at(w: str) -> str:
+        return w if Path(w).is_absolute() or cwd is None or not literal(w) else str(cwd / w)
+    return all((real := inside(at(w), box, write=True)) is not None and real in created
+               for w in files)
+
+
+def categorize(words: list[str], box, created=frozenset(), cwd: Path | None = None) -> Unit:
     b, rest = Path(words[0]).name, words[1:]
     files = [w for w in rest if not w.startswith("-")]
 
@@ -147,6 +185,8 @@ def categorize(words: list[str], box) -> Unit:
         return u("outward", f"shell.outward.{b}.{rest[0]}")
     if b in policy.NETWORK:
         return u("network", f"shell.network.{b}")
+    if made_here(b, rest, box, created, cwd):
+        return u("edit", "shell.rm.created")
     if b in DESTRUCTIVE:
         return u("destructive", f"shell.destructive.{b}")
     if b in FILE_MGMT:
@@ -361,11 +401,12 @@ class Permissions:
 
     # -- deciding --
 
-    def decide(self, call, box, *, secrets=None, taint=None) -> Decision:
+    def decide(self, call, box, *, secrets=None, taint=None, created=frozenset(),
+               cwd: Path | None = None) -> Decision:
         d = policy.floor(call, box, secrets)                       # 1
         if d is not None:
             return replace(d, source="floor", mode=self.mode)
-        units = units_of(call, box, mcp=self.mcp)
+        units = units_of(call, box, mcp=self.mcp, created=created, cwd=cwd)
         pairs = [(u, self._one(u)) for u in units]
         d = max((x for _, x in pairs), key=lambda x: SEVERITY[x.outcome])   # first among the worst
         if d.outcome == ALLOW and taint is not None:               # 6, M9 unchanged

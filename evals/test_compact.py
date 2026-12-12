@@ -363,9 +363,39 @@ def test_harness_facts_record_coverage_changes_and_commands():
               ToolResult(output="ok", changed=True))
     F.observe(4, call("d", "bash", cmd="python t.py"), ToolResult(output="x", exit_code=1))
     r = F.render()
-    assert "read: h.py lines 1-400" in r
+    assert "read before its edit in turn 3 (out of date; read again before relying on it): " \
+           "h.py lines 1-400" in r
     assert "changed: h.py (turns 3)" in r
     assert "ran (turn 4): python t.py  exit=1" in r
+
+
+def test_harness_facts_say_a_read_went_out_of_date_when_the_file_changed():
+    """Version 2 printed "read: h.py lines 1-400" beside "changed: h.py": the
+    block could not say the read came first. Version 3 moves lines read before
+    an edit to their own line; a read after it is current again. Version 2 is
+    kept for traces recorded with it."""
+    def lines(a, b):
+        return ToolResult(output="\n".join(f"{i:>6}| x" for i in range(a, b + 1)))
+    edit = ToolResult(output="ok", changed=True)
+    for v in (2, 3):
+        F = Facts(version=v)
+        F.observe(1, call("a", "read_file", path="./src/h.py"), lines(1, 100))
+        F.observe(2, call("b", "read_file", path="other.py"), lines(1, 5))
+        F.observe(3, call("c", "edit_file", path="src/h.py", old_text="a", new_text="b"), edit)
+        F.observe(4, call("d", "read_file", path="src/h.py", offset=50), lines(50, 60))
+        F.observe(5, call("e", "write_file", path="src//h.py", content="x"), edit)
+        F.observe(6, call("f", "read_file", path="src/h.py"), lines(1, 10))
+        r = F.render()
+        if v == 2:
+            # Spelled three ways, three files; every read looks current.
+            assert "read: ./src/h.py lines 1-100" in r and "read before" not in r, r
+            continue
+        assert "read: src/h.py lines 1-10" in r, r
+        assert "read before its edit in turn 5 (out of date; read again before relying on it): " \
+               "src/h.py lines 1-100" in r, r
+        assert "read: other.py lines 1-5" in r, r
+        assert "changed: src/h.py (turns 3, 5)" in r, r
+        assert "1-100" not in r.split("read before")[0], "an old read is still shown as current"
 
 
 def test_a_summary_with_empty_sections_is_not_installed():
@@ -706,6 +736,43 @@ def test_replay_catches_a_blanked_ledger():
     kinds = {d.kind for d in res.divergences}
     assert kinds == {"compaction"}, res.report()
     assert "block_sha" in res.divergences[0].recorded
+
+
+def test_a_saved_output_is_still_named_after_the_compaction_drops_it():
+    from dataclasses import replace
+    """The note naming where a long output was saved sits inside the tool
+    result. The compaction that drops the result dropped the only pointer to
+    the whole output; the harness facts keep it now, and replay serves the
+    record back so the block rebuilds byte for byte."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        trace = Trace(root=root, provider="fake", model="fake/sized")
+        where = "~/.hx/outputs/s1/r1.txt"
+
+        async def tools(c, ws):
+            r = await sized_tools()(c, ws)
+            if c.id == "r1":
+                return replace(r, truncated=True, spilled={
+                    "path": where, "bytes": 123_456, "sha": "0" * 16, "text": r.output})
+            return r
+        rec = Recording(SizedFake(reads(16)))
+        asyncio.run(run_session("audit big.py", root, rec, trace,
+                                tool_runner=tools, max_turns=40, budget=SMALL))
+        assert read(trace.path).of("compaction"), "nothing compacted -- the test proves nothing"
+        blocks = {x.text for _, h in rec.sent for x in h if isinstance(x, CompactedStep)}
+        assert blocks, "no compacted block was sent"
+        dropped = [h for _, h in rec.sent if any(isinstance(x, CompactedStep) for x in h)
+                   and not any(isinstance(x, ToolStep) and x.call_id == "r1" for x in h)]
+        assert dropped, "r1's result was never dropped -- the test proves nothing"
+        line = f"saved output (turn 2, read_file): 123,456 bytes in {where}"
+        assert all(line in b for b in blocks), sorted(blocks)[-1][:2000]
+        F = Facts()
+        F.observe(2, call("r1", "read_file", path="big.py"),
+                  ToolResult(output="x", spilled={"path": where, "bytes": 123_456}))
+        assert line in F.render()
+        assert "saved output" not in Facts(version=2).render()
+        res = asyncio.run(replay(trace.path))
+        assert res.ok, res.report()
 
 
 def test_ledger_repeats_counts_a_retried_failure_after_compaction():

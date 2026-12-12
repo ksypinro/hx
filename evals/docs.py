@@ -126,7 +126,7 @@ def tools_md() -> str:
            "capped at 60 matches; in a git repository it asks git, so `.gitignore` (nested "
            "files, negation, `info/exclude`, your global excludes) is respected exactly as "
            "`git status` respects it. An explicit path is not a search: `list_dir(\"build\")` "
-           "lists an ignored directory.\n"]
+           "lists an ignored directory, and `list_dir(\"build\", glob=\"*.o\")` searches it.\n"]
     for s in specs:
         out += [f"## `{s.name}`\n", s.description.strip() + "\n"]
     return "\n".join(out)

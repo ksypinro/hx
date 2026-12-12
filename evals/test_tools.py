@@ -11,6 +11,7 @@ tools do not move (D1), so the default layer, and so the Gym, keep M2's write.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import tempfile
 import time
@@ -112,6 +113,37 @@ def test_a_cli_session_turns_the_rule_on_and_the_gym_does_not():
         return out
     assert go(body) == [False, True]
 
+
+
+def test_a_hard_linked_file_is_refused_not_split():
+    """The atomic write renames a new file over the path, which splits a hard
+    link: this name changed, the other kept the old bytes, and the edit
+    reported success. The other name can be outside the workspace, so
+    writing in place is no answer either. Refused, before the checkpoint,
+    with both names untouched."""
+    async def body(ws):
+        saved = []
+        layer = ToolLayer(ws)
+        layer.before_write = saved.append
+        with tempfile.TemporaryDirectory() as out:
+            outside = Path(out) / "profile"
+            outside.write_text("keep = 1\n")
+            os.link(outside, ws / "linked.txt")
+            await layer.run(call("c", "read_file", path="linked.txt"))
+            for c in (call("c", "edit_file", path="linked.txt", old_text="keep", new_text="lost"),
+                      call("c", "write_file", path="linked.txt", content="lost = 1\n")):
+                r = await layer.run(c)
+                assert not r.ok and r.error_kind == "hard_link", r.output
+                assert "2 hard links" in r.output and not r.changed
+                assert outside.read_text() == "keep = 1\n"
+                assert (ws / "linked.txt").read_text() == "keep = 1\n"
+                assert os.stat(ws / "linked.txt").st_ino == os.stat(outside).st_ino
+            assert saved == [], "checkpointed a file it then refused to write"
+            assert not list(ws.glob(".*.tmp")), "left a temporary file"
+        # Once the other name is gone the file is an ordinary file again.
+        r = await layer.run(call("c", "edit_file", path="linked.txt", old_text="keep", new_text="kept"))
+        assert r.ok and (ws / "linked.txt").read_text() == "kept = 1\n", r.output
+    go(body)
 
 
 def test_an_edit_changes_only_the_bytes_it_replaces():

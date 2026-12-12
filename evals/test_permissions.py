@@ -289,6 +289,80 @@ def test_a_refusal_carries_the_feedback_and_headless_says_nobody_was_there():
     assert (pd["answered"], pd["approved"], pd["mode"]) == ("none", False, "default")
 
 
+def test_the_agent_may_remove_only_what_it_made():
+    """The CLI's first live run: the gate refused `python3 -c` and said to
+    write the program to a file and run that. The agent did, then could not
+    remove the file -- rm asks, `hx -p` has nobody to ask -- and left it in
+    the person's tree. Removing a file this session's write_file made is now
+    an edit; anything else is rm as before."""
+    from core.tools import ToolLayer
+    ws = Path(tempfile.mkdtemp()) / "ws"
+    (ws / "src").mkdir(parents=True)
+    (ws / "keep.py").write_text("mine\n")
+    (ws / "src" / "x.py").write_text("theirs\n")
+    box = Sandbox(ws, backend="host")
+    layer = ToolLayer(ws, sandbox=box)
+
+    def gate(mode, approve=None):
+        p = Permissions(Effective(mode=mode, mode_from="user",
+                                  rules={"deny": [], "ask": [], "allow": []}))
+        p.workspace = ws
+        return PolicyGate(layer.run, box, MemoryTrace("t"), permissions=p, approve=approve,
+                          where=lambda: layer.root / layer.cwd)
+
+    def run(g, call):
+        r = asyncio.run(g(call, ws))
+        d = [e for e in g.trace.events if e["type"] == "policy_decision"][-1]
+        return r, (d["outcome"], d["rule"])
+
+    g = gate("acceptEdits")
+    r, _ = run(g, tool("write_file", path="scratch/check.py", content="print(1)\n"))
+    assert r.ok and r.created
+    r, d = run(g, bash("rm scratch/check.py"))
+    assert r.ok and d == ("allow", "shell.rm.created") and not (ws / "scratch/check.py").exists()
+    run(g, tool("write_file", path="t.py", content="x\n"))
+    run(g, tool("write_file", path="x.py", content="x\n"))
+    for cmd in ("rm keep.py",                 # not made here
+                "rm t.py keep.py",            # one name that was not
+                "rm -r t.py",                 # never -r
+                "rm ./*.py",                  # not a literal name
+                "cd src && rm ../t.py",       # the directory moved
+                "unlink -f t.py"):
+        r, d = run(g, bash(cmd))
+        assert not r.ok and d[1].startswith("shell.destructive."), (cmd, d)
+        assert (ws / "t.py").exists() and (ws / "keep.py").exists()
+    # Overwriting a file is not making it.
+    asyncio.run(layer.run(ToolCall("r", "read_file", {"path": "keep.py"}, "{}"), ws))
+    r, _ = run(g, tool("write_file", path="keep.py", content="changed\n"))
+    assert r.ok and not r.created
+    r, d = run(g, bash("rm keep.py"))
+    assert not r.ok and (ws / "keep.py").exists()
+    # A relative name is read where the shell is: in src/, x.py is src/x.py.
+    r, _ = run(g, bash("cd src"))
+    assert r.ok and layer.cwd == Path("src"), r.output
+    r, d = run(g, bash("rm x.py"))
+    assert not r.ok and (ws / "src" / "x.py").exists() and (ws / "x.py").exists(), d
+    r, d = run(g, bash("rm ../x.py"))
+    assert r.ok and d == ("allow", "shell.rm.created") and not (ws / "x.py").exists()
+    # In the default mode it is asked about, as the edit that made it was.
+    asked = []
+
+    async def yes(call, d):
+        asked.append(d.rule)
+        return Answer(True)
+    layer.cwd = Path(".")                      # back at the top, as a new session starts
+    g = gate("default", approve=yes)
+    run(g, tool("write_file", path="d.py", content="x\n"))
+    r, d = run(g, bash("rm -f d.py"))
+    assert r.ok and asked == ["path.edit", "shell.rm.created"], asked
+    assert not (ws / "d.py").exists()
+    # plan mode: still no, as for any edit.
+    g = gate("plan")
+    g.created = {ws.resolve() / "t.py"}
+    r, d = run(g, bash("rm t.py"))
+    assert not r.ok and d == ("deny", "mode.plan") and (ws / "t.py").exists(), d
+
+
 def test_lists_agree_with_the_floor():
     assert P.READERS == __import__("core.policy", fromlist=["x"]).FILE_READERS
 

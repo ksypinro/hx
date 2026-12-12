@@ -530,8 +530,11 @@ class RecordedHooks:
         self.blocks = {(b, e["turn"]): e
                        for b, e in branched(session, "stop_rejection", "stop_rejected")}
         self.fired: dict[tuple[str, int, int], list[dict]] = {}
+        self.by_call: dict[tuple[str, int, str], list[dict]] = {}
         for b, e in branched(session, "hook_fired"):
             self.fired.setdefault((e["event"], b, e.get("turn")), []).append(e)
+            if e.get("call_id"):
+                self.by_call.setdefault((e["event"], b, e["call_id"]), []).append(e)
         self.oracle = oracle or RecordedInterrupts(session)
 
     def has(self, event: str) -> bool:
@@ -558,10 +561,15 @@ class RecordedHooks:
         pass
 
     async def run(self, event, payload, *, tool=None, call_id=None, turn=None, exchange=None):
+        """A tool hook is found by its call: M22 gave tool hooks their turn,
+        which a trace recorded before then has as null."""
         text = self.session.text
+        b = self.oracle.branch
+        got = (self.by_call.get((event, b, call_id)) if call_id is not None else None) \
+            or self.fired.get((event, b, turn), [])
         return [HookResult(e["hook"], e["decision"], text(e.get("reason")),
                            text(e.get("context")))
-                for e in self.fired.get((event, self.oracle.branch, turn), [])]
+                for e in got]
 
 
 def compare_stops(recorded: list[dict], replayed: list[dict]) -> list[Divergence]:
@@ -641,12 +649,18 @@ class StubTools:
         """
         key = (self.oracle.branch, cid)
         e = self.ends.get(key, {})
+        # M22: where a long output was saved -- the harness facts keep it
+        # through compaction, so replay must hand it back to rebuild them.
+        text = e.get("spilled_text")
+        spilled = ({**e["spilled"], "text": text if isinstance(text, str) else ""}
+                   if isinstance(e.get("spilled"), dict) else None)
         return ToolResult(
             output=self.output.get(key, "") if output is None else output,
             ok=e.get("ok", True), error_kind=e.get("error_kind"),
             exit_code=e.get("exit_code"), truncated=e.get("truncated", False),
             changed=e.get("changed", False), cost_usd=e.get("cost_usd"),
-            changed_known=e.get("changed_known", True))
+            changed_known=e.get("changed_known", True), spilled=spilled,
+            created=e.get("created", False))
 
     async def __call__(self, call: ToolCall, cwd: Path) -> ToolResult:
         got = canonical(call.name, call.args, self.ws)
