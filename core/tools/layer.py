@@ -23,7 +23,7 @@ import stat
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from .. import components
 from ..protocol import ToolCall
@@ -102,6 +102,47 @@ def _git_ignored_here(root: Path) -> int:
 TRUNCATION_MARK = "chars truncated"
 
 
+def _glob_rx(glob: str) -> "re.Pattern":
+    """A glob over a path relative to the search root, as grep has always
+    read one: matched from the right, like PurePath.match ("*.py" anywhere,
+    "tests/*.py" in any tests/), with `**` for any number of directories, as
+    rglob gave it. `*`, `?` and `[...]` stay inside one path segment."""
+    def seg(x: str) -> str:
+        out, i = [], 0
+        while i < len(x):
+            c = x[i]
+            if c == "*":
+                out.append("[^/]*")
+            elif c == "?":
+                out.append("[^/]")
+            elif c == "[":
+                j = i + 1
+                if j < len(x) and x[j] == "!":
+                    j += 1
+                if j < len(x) and x[j] == "]":
+                    j += 1                      # a leading ] is a member
+                j = x.find("]", j)
+                if j < 0:                       # no close: a literal [
+                    out.append(re.escape(c))
+                else:
+                    body = x[i + 1:j].replace("\\", "\\\\")
+                    out.append("[" + ("^" + body[1:] if body.startswith("!") else body) + "]")
+                    i = j
+            else:
+                out.append(re.escape(c))
+            i += 1
+        return "".join(out)
+    parts = [p for p in glob.strip("/").split("/") if p] or ["*"]
+    rx = "(?:[^/]+/)*"                       # matched from the right
+    for i, p in enumerate(parts):
+        last = i == len(parts) - 1
+        if p == "**":
+            rx += ".*" if last else "(?:[^/]+/)*"
+        else:
+            rx += seg(p) + ("" if last else "/")
+    return re.compile(rx + r"\Z", re.S)
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -112,6 +153,31 @@ READ_CHUNK = 1 << 20     # characters per step of a windowed read
 _BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
+def _line_batches(f, *, h=None, cap: int | None = None):
+    """The lines of text file `f`, a batch per chunk read -- exactly what
+    f.read().splitlines() gives, without holding the file: the last,
+    unfinished line of a chunk is carried into the next. `h`: a hash fed
+    each chunk's UTF-8. `cap`: an unfinished line is kept to this many
+    characters (it holds no break, so counting is unchanged)."""
+    carry = ""
+    while True:
+        chunk = f.read(READ_CHUNK)
+        if not chunk:
+            break
+        if h is not None:
+            h.update(chunk.encode("utf-8"))
+        buf = carry + chunk
+        lines = buf.splitlines()
+        # the last line goes on unless the buffer ends in a break
+        carry = "" if buf[-1] in _BREAKS else lines.pop()
+        if lines:
+            yield lines
+        if cap is not None and len(carry) > cap:
+            carry = carry[:cap]
+    if carry:
+        yield [carry]
+
+
 def _window(p: Path, offset: int, limit: int) -> tuple[list[str], int, str]:
     """(the lines offset..offset+limit, the file's line count, _sha of its
     text) -- what read_file needs, in one streaming pass. An outside review:
@@ -120,39 +186,19 @@ def _window(p: Path, offset: int, limit: int) -> tuple[list[str], int, str]:
     kept, and a line outside it never more than MAX_LINE + 1 characters.
 
     Byte for byte what `p.read_text(errors="replace").splitlines()` gave: the
-    same decoder (universal newlines, so no \r is left to split on) and the
-    same splitlines, applied to a buffer whose last, unfinished line is
-    carried into the next step. The hash is over the same text, so the
+    same decoder (universal newlines, so no \\r is left to split on) and the
+    same splitlines (_line_batches). The hash is over the same text, so the
     read-before-edit check (edit_file compares against _sha(read_text())) is
     unchanged."""
     h = hashlib.sha256()
     kept: list[str] = []
     n = 0
-    carry = ""
-    cap = MAX_LINE + 1                # enough to know a line is long
     end = offset + limit
-
-    def take(lines: list[str]) -> None:
-        nonlocal n
-        if n < end and n + len(lines) > offset:
-            kept.extend(lines[max(offset - n, 0):end - n])
-        n += len(lines)
-
     with open(p, encoding="utf-8", errors="replace") as f:
-        while True:
-            chunk = f.read(READ_CHUNK)
-            if not chunk:
-                break
-            h.update(chunk.encode("utf-8"))
-            buf = carry + chunk
-            lines = buf.splitlines()
-            # the last line goes on unless the buffer ends in a break
-            carry = "" if buf[-1] in _BREAKS else lines.pop()
-            take(lines)
-            if len(carry) > cap:          # an unfinished line: no break in it yet
-                carry = carry[:cap]
-    if carry:
-        take([carry])
+        for lines in _line_batches(f, h=h, cap=MAX_LINE + 1):
+            if n < end and n + len(lines) > offset:
+                kept.extend(lines[max(offset - n, 0):end - n])
+            n += len(lines)
     return kept, n, h.hexdigest()
 
 
@@ -776,13 +822,15 @@ class ToolLayer:
             if glob == "*" or fnmatch.fnmatch(root.name, glob):
                 yield root
             return
-        if "**" in glob:                      # PurePath.match has no **: rglob's meaning
-            yield from (f for f in sorted(root.rglob(glob)) if not self._ignored(f))
-            return
+        # One matcher for every glob, `**` included: `**` used to take root.
+        # rglob(), which listed the whole tree before the first file was
+        # read -- build output and .gitignore'd trees too, with no time
+        # limit until the scan began. Now it goes where every glob goes.
+        match = _glob_rx(glob).match
         allowed, _ = _git_candidates(root)
         if allowed:                           # empty: an ignored path asked for by name -- walk it
             for rel in sorted(allowed):
-                if PurePosixPath(rel).match(glob):
+                if match(rel):
                     f = root / rel
                     if not self._ignored(f):
                         yield f
@@ -791,7 +839,7 @@ class ToolLayer:
             dirs[:] = sorted(x for x in dirs if x not in IGNORED_DIRS)
             for name in sorted(files):
                 f = Path(d) / name
-                if PurePosixPath(f.relative_to(root).as_posix()).match(glob):
+                if match(f.relative_to(root).as_posix()):
                     yield f
 
     def _scan(self, root: Path, rx, glob: str, stop: threading.Event) -> "_Scan":
@@ -814,19 +862,26 @@ class ToolLayer:
                 if f.stat().st_size > GREP_MAX_FILE:
                     sc.large += 1
                     continue
-                data = f.read_bytes()
+                with open(f, "rb") as fb:
+                    head = fb.read(8192)
+                if b"\0" in head:
+                    sc.binary += 1
+                    continue
+                sc.scanned += 1
+                # A chunk at a time, never the whole file (an outside review),
+                # and a file is left at the first match past the page.
+                i = 0
+                with open(f, encoding="utf-8", errors="replace") as ft:
+                    for lines in _line_batches(ft):
+                        for line in lines:
+                            i += 1
+                            if rx.search(line):
+                                if len(sc.hits) == MAX_HITS:
+                                    sc.more = True
+                                    return sc
+                                sc.hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
             except OSError:
                 continue
-            if b"\0" in data[:8192]:
-                sc.binary += 1
-                continue
-            sc.scanned += 1
-            for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
-                if rx.search(line):
-                    if len(sc.hits) == MAX_HITS:
-                        sc.more = True
-                        return sc
-                    sc.hits.append(f"{self._rel(f)}:{i}: {line.strip()[:200]}")
         return sc
 
     async def list_dir(self, path: str = ".", glob: str | None = None) -> ToolResult:
