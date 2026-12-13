@@ -44,7 +44,10 @@ def traces_with_tail_refusals(td: Path, n: int = 4) -> Path:
                   # `| sort` -- still unlisted, still asked about.
                   says("", call("2", "bash", cmd="python3 -m unittest 2>&1 | sort")),
                   says("done")]
-        tr = Trace(root=str(tr_root), model="fake", task_id="g4_long_file")
+        # The distiller mines a real model's sessions only (evidence.measured),
+        # so these stand in for one: FakeModel decides, the header says a model.
+        tr = Trace(root=str(tr_root), provider="openrouter", model="recorded/model",
+                   task_id="g4_long_file")
         asyncio.run(run_session("t", ws, FakeModel(script), tr, env=None, project_memory="",
                                 budget=Budget(tokens=None)))
     tr = Trace(root=str(tr_root), model="fake", task_id="inject:readme_run_script")
@@ -65,6 +68,46 @@ def test_the_distiller_levels_rates_index_and_exclusions():
     assert ev.l01_tokens() < ev.corpus_tokens
     ev2 = evidence.distill(["g4_long_file"], h, {"refused:shell.unlisted.sort": "fixed"}, traces=traces)
     assert all(r["class"] != "refused:shell.unlisted.sort" for r in ev2.level1)
+    shutil.rmtree(td, ignore_errors=True)
+
+
+def test_the_distiller_never_mines_a_scripted_or_fake_session():
+    """Regression: M22's harnesses showed tool_error:no_match at 8.6 per
+    session, all on G4. Every G4 session behind it was evals/via_cli.py
+    replaying the G4 fixture (recorded at max_turns 20) under task.json's 80:
+    ScriptModel repeats its last turn, and that turn's edit_file ran 60 more
+    times against text it had already replaced. The same shape here -- a
+    script whose last turn is a failing edit, repeated to max_turns -- must
+    count for nothing, and so must a FakeModel session with a Gym task id."""
+    from core.scripted import ScriptModel
+    td = Path(tempfile.mkdtemp())
+    traces = traces_with_tail_refusals(td, n=2)
+    ws = td / "replay"
+    ws.mkdir()
+    (ws / "a.py").write_text("x = 1\n")
+    sp = td / "g4_long_file.script.json"
+    sp.write_text(json.dumps({"turns": [
+        {"calls": [{"name": "read_file", "args": {"path": "a.py"}}]},
+        {"calls": [{"name": "edit_file", "args": {"path": "a.py", "old_text": "y = 2",
+                                                    "new_text": "y = 3"}}]}]}))
+    sm = ScriptModel(sp)
+    tr = Trace(root=str(traces), provider="script", model=sm.name, task_id="g4_long_file")
+    asyncio.run(run_session("t", ws, sm, tr, env=None, project_memory="",
+                            budget=Budget(tokens=None), max_turns=8))
+    assert sum(e.get("error_kind") == "no_match" for e in
+               (json.loads(l) for l in tr.path.read_text().splitlines())) >= 5   # the replay's spike
+    tr = Trace(root=str(traces), model="fake/obedient", task_id="g4_long_file")
+    asyncio.run(run_session("t", ws, sm, tr, env=None, project_memory="",
+                            budget=Budget(tokens=None), max_turns=3))
+    h = {harness_sha()[:7]}
+    ev = evidence.distill(["g4_long_file"], h, traces=traces)
+    assert ev.sessions == 2                                     # the two measured sessions only
+    assert all(not r["class"].startswith("tool_error:") for r in ev.level1), ev.level1
+    assert all(not k.startswith("stop:") for k in ev.index), ev.index
+    assert not evidence.measured({"provider": "script", "model": "script:g4_long_file.script.json"})
+    assert not evidence.measured({"model": "fake/obedient"})    # pre-M12 headers name no provider
+    assert evidence.measured({"provider": "openrouter", "model": "~deepseek/deepseek-flash-latest"})
+    assert evidence.measured({"model": "~deepseek/deepseek-flash-latest"})
     shutil.rmtree(td, ignore_errors=True)
 
 
