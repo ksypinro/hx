@@ -53,7 +53,12 @@ def latest() -> Path:
 
 
 def cmd_replay(args) -> int:
-    res = asyncio.run(replay(resolve(args.session)))
+    from core.replay import NoSession
+    try:
+        res = asyncio.run(replay(resolve(args.session)))
+    except NoSession as exc:
+        print(f"hx replay: {exc}", file=sys.stderr)
+        return 1
     print(res.report())
     return 0 if res.ok else 1
 

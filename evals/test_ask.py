@@ -123,6 +123,34 @@ def test_an_interrupt_while_the_question_waits():
     assert res.ok, res.report()
 
 
+
+def test_an_answer_that_crosses_an_interrupt_is_dropped_not_fatal():
+    """The live run (L12) found it: a client answered a permission request just
+    after its interrupt had cancelled the ask -- the two crossed on the wire --
+    and hx ended the whole session as bad_input. An id hx sent and settled is
+    dropped; an id it never sent is still bad input."""
+    bed = Bed(script=[{"calls": [{"name": "bash", "args": {"cmd": "touch made.txt"}}]},
+                      {"text": "after"}, {"calls": [ASK]}, {"text": "asked"}, {"text": "last"}])
+    p = bed.start(*STDIO)
+    p.send({"type": "user", "text": "one"})
+    req = p.wait_for(lambda o: o.get("type") == "permission_request")
+    p.send({"type": "interrupt"})
+    p.wait_for(lambda o: o.get("type") == "exchange_end")
+    p.send({"type": "permission_response", "id": req["id"], "allow": True})    # too late
+    p.send({"type": "user", "text": "two"})
+    p.wait_for(lambda o: o.get("type") == "exchange_end")
+    p.send({"type": "user", "text": "three"})
+    q = p.wait_for(lambda o: o.get("type") == "question_request")
+    p.send({"type": "interrupt"})
+    p.wait_for(lambda o: o.get("type") == "exchange_end")
+    p.send({"type": "question_response", "id": q["id"], "choice": 1})           # too late
+    p.send({"type": "user", "text": "four"})
+    p.wait_for(lambda o: o.get("type") == "exchange_end")
+    p.close_stdin()
+    run = p.finish()
+    assert run.code == 0 and run.result["exchanges"] == 4, (run.code, run.result, run.stderr[-300:])
+    assert not (bed.ws / "made.txt").exists()
+
 def test_a_response_to_no_question_is_bad_input():
     bed = Bed(script=[{"text": "ok"}])
     p = bed.start(*STDIO)

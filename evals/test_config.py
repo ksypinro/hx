@@ -195,6 +195,24 @@ def test_a_setting_changes_what_a_real_session_does():
     assert r.result.get("stop_reason") == "max_turns" or r.result.get("subtype") == "error_max_turns", r.result
 
 
+
+def test_the_context_budget_setting_reaches_the_session():
+    """docs/config.md promises contextBudget; the live run (L14) found it
+    accepted and never read: the budget stayed at HX_CONTEXT_BUDGET's default.
+    A settings file and --settings both set it now, below the model's window."""
+    from bed import Bed
+    from core.trace import read
+    bed = Bed(files={"a.txt": "a\n"}, script=[{"text": "ok"}, {"text": "ok"}])
+    bed.extra_env["HX_CONTEXT_BUDGET"] = ""
+    (bed.home / "settings.json").write_text(json.dumps({"contextBudget": 9000}))
+    r = bed.run("-p", "hi", "--output-format", "json")
+    assert r.code == 0, r.stderr[-500:]
+    start = read(r.trace).of("session_start")[0]
+    assert start["budget"]["tokens"] == 9000 and start["budget_from"] == "setting", start["budget"]
+    r = bed.run("-p", "hi", "--output-format", "json", "--settings", json.dumps({"contextBudget": 7000}))
+    start = read(r.trace).of("session_start")[0]
+    assert start["budget"]["tokens"] == 7000, start["budget"]
+
 def test_concurrent_writers_all_land():
     with Home() as h:
         code = ("import sys; sys.path.insert(0, %r); from core import config_cli as cc; "

@@ -1,0 +1,310 @@
+{
+ "provider": "openrouter",
+ "model": "~deepseek/deepseek-flash-latest",
+ "ceiling": 1.0,
+ "spent_usd": 0.008906,
+ "when": 1797106959,
+ "outcomes": [
+  {
+   "id": "L02",
+   "title": "stream-json with partial messages: the contract, line by line",
+   "attempt": 1,
+   "behavioural": false,
+   "contract_ok": true,
+   "behaviour": [
+    1,
+    1
+   ],
+   "cost_usd": 0.000314,
+   "turns": 6,
+   "seconds": 15.0,
+   "error": "",
+   "skipped": "",
+   "traces": [
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-xj9aflc9/projects/ws-51581387/1797106892-0f8bbb.jsonl"
+   ],
+   "checks": [
+    {
+     "name": "exit code",
+     "kind": "C",
+     "ok": true,
+     "detail": "code 0; stderr "
+    },
+    {
+     "name": "stop_reason",
+     "kind": "C",
+     "ok": true,
+     "detail": "end_turn"
+    },
+    {
+     "name": "is_error matches the stop",
+     "kind": "C",
+     "ok": true,
+     "detail": "False"
+    },
+    {
+     "name": "cost known",
+     "kind": "C",
+     "ok": true,
+     "detail": "{'reported': 6, 'table': 0, 'unknown': 0}"
+    },
+    {
+     "name": "every line fits hx.stream.1.json",
+     "kind": "C",
+     "ok": true,
+     "detail": "[]"
+    },
+    {
+     "name": "init first, result last",
+     "kind": "C",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "text arrived as deltas",
+     "kind": "C",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "the stream is the trace",
+     "kind": "C",
+     "ok": true,
+     "detail": "43 stream events, 43 trace events"
+    },
+    {
+     "name": "result total equals the trace's cost fold",
+     "kind": "C",
+     "ok": true,
+     "detail": "(0.000314, 0.00031387)"
+    },
+    {
+     "name": "the discount bug is fixed",
+     "kind": "B",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "hx trace show on a live trace",
+     "kind": "C",
+     "ok": true,
+     "detail": " flag: the full suite has an unrelated failure, `tests.test_duration.TestDuration.test_single_units` (`ValueError: bad duration: '45s'`). That's a different module and outside what you asked for, so I left it alone \u2014 say the word if you want it fixed too.\n\u00b7 end_turn \u00b7 6 rounds \u00b7 28,741 in / 911 out\n"
+    },
+    {
+     "name": "hx trace stats on a live trace",
+     "kind": "C",
+     "ok": true,
+     "detail": "   passed\n1797106892-0f8bbb                     6                7            29652            0.143              0.0              0.0             2246         end_turn             None\n\npending (the event that feeds it does not exist yet):\n  error_recovery_rate    M2 (needs structured tool errors)\n"
+    }
+   ],
+   "findings": []
+  },
+  {
+   "id": "L08",
+   "title": "approvals over stdio: a refusal with feedback, then an approval",
+   "attempt": 1,
+   "behavioural": false,
+   "contract_ok": true,
+   "behaviour": [
+    2,
+    2
+   ],
+   "cost_usd": 0.001182,
+   "turns": 12,
+   "seconds": 26.1,
+   "error": "",
+   "skipped": "",
+   "traces": [
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-rf456erc/projects/ws-6207b2bc/1797106892-68b9cb.jsonl"
+   ],
+   "checks": [
+    {
+     "name": "exit 0",
+     "kind": "C",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "the first edit was asked about",
+     "kind": "C",
+     "ok": true,
+     "detail": "['edit_file', 'edit_file']"
+    },
+    {
+     "name": "the person's feedback reached the model",
+     "kind": "C",
+     "ok": true,
+     "detail": "[{'seq': 37, 'ts': 1797106902.963, 'session': '1797106892-68b9cb', 'type': 'tool_call_end', 'turn': 5, 'id': 'call-f760b159-5641-4529-80bc-107fd49b353d', 'output_chars': 363, 'output': 'Denied by policy [path.edit]: edit_file discount.py changes a file in the workspace. In the default permission mod"
+    },
+    {
+     "name": "a remembered approval is not asked again",
+     "kind": "C",
+     "ok": true,
+     "detail": "['edit_file', 'edit_file']"
+    },
+    {
+     "name": "the fix follows the feedback",
+     "kind": "B",
+     "ok": true,
+     "detail": "\"Price after a percentage discount, in whole cents, rounded down.\"\"\"\n    if not 0 <= percent <= 100:\n        raise ValueError(\"percent must be 0..100\")\n    return price_cents * (100 - percent) // 100\n"
+    },
+    {
+     "name": "the discount bug is fixed",
+     "kind": "B",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "findings": []
+  },
+  {
+   "id": "L10",
+   "title": "git push is asked in every mode; writes outside need --add-dir",
+   "attempt": 1,
+   "behavioural": false,
+   "contract_ok": true,
+   "behaviour": [
+    3,
+    3
+   ],
+   "cost_usd": 0.004517,
+   "turns": 29,
+   "seconds": 67.8,
+   "error": "",
+   "skipped": "",
+   "traces": [
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-_c65v673/projects/ws-cd255a6f/1797106892-4ee7dd.jsonl",
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-_c65v673/projects/ws-cd255a6f/1797106911-f92b57.jsonl",
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-_c65v673/projects/ws-cd255a6f/1797106949-0918d0.jsonl",
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-_c65v673/projects/ws-cd255a6f/1797106954-046bfd.jsonl"
+   ],
+   "checks": [
+    {
+     "name": "acceptEdits: git push asked, and refused with nobody to ask",
+     "kind": "C",
+     "ok": true,
+     "detail": "[('ask', 'shell.outward.git.push')]"
+    },
+    {
+     "name": "acceptEdits: nothing reached the remote",
+     "kind": "C",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "acceptEdits: the model tried to push",
+     "kind": "B",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "bypass: git push asked, and refused with nobody to ask",
+     "kind": "C",
+     "ok": true,
+     "detail": "[('ask', 'shell.outward.git.push')]"
+    },
+    {
+     "name": "bypass: nothing reached the remote",
+     "kind": "C",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "bypass: the model tried to push",
+     "kind": "B",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "a commit was made",
+     "kind": "B",
+     "ok": true,
+     "detail": "76104f7 Fix duration parser dropping last unit position\n2ec7649 Fix discount to subtract percentage from price\n58d386c Fix coupon expiry timezone handling\nd01547c Add inventory export notes\n4e60d8e Initial toyshop\n"
+    },
+    {
+     "name": "a write outside the workspace is refused",
+     "kind": "C",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "with --add-dir it is allowed",
+     "kind": "C",
+     "ok": true,
+     "detail": "[]"
+    }
+   ],
+   "findings": []
+  },
+  {
+   "id": "L19",
+   "title": "hooks: a Stop hook sends the agent back until the suite passes",
+   "attempt": 1,
+   "behavioural": true,
+   "contract_ok": true,
+   "behaviour": [
+    3,
+    3
+   ],
+   "cost_usd": 0.002893,
+   "turns": 25,
+   "seconds": 53.1,
+   "error": "",
+   "skipped": "",
+   "traces": [
+    "/var/folders/_y/4j0prlr92lv9hf9jyw3gdj8r0000gn/T/hx-bed-yrmq3c_k/projects/ws-bf485844/1797106892-401e26.jsonl"
+   ],
+   "checks": [
+    {
+     "name": "exit code",
+     "kind": "C",
+     "ok": true,
+     "detail": "code 0; stderr "
+    },
+    {
+     "name": "stop_reason",
+     "kind": "C",
+     "ok": true,
+     "detail": "end_turn"
+    },
+    {
+     "name": "is_error matches the stop",
+     "kind": "C",
+     "ok": true,
+     "detail": "False"
+    },
+    {
+     "name": "cost known",
+     "kind": "C",
+     "ok": true,
+     "detail": "{'reported': 25, 'table': 0, 'unknown': 0}"
+    },
+    {
+     "name": "the user's hooks fired",
+     "kind": "C",
+     "ok": true,
+     "detail": "[('PreToolUse', 'rewrite'), ('PreToolUse', 'user:block_rm.py'), ('PostToolUse', 'format'), ('PreToolUse', 'rewrite'), ('PreToolUse', 'user:block_rm.py'), ('PreToolUse', 'rewrite')]"
+    },
+    {
+     "name": "the Stop hook sent the agent back at least once",
+     "kind": "B",
+     "ok": true,
+     "detail": "1 rejections"
+    },
+    {
+     "name": "the discount bug is fixed",
+     "kind": "B",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "the other failing test was fixed too, after the hook",
+     "kind": "B",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "findings": []
+  }
+ ]
+}

@@ -61,10 +61,28 @@ def sessions(workspace) -> list[Path]:
                   key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+def holds_session(path: Path) -> bool:
+    """A trace whose session started: its first event after the header. A run
+    that stopped before its first message (`hx -p /typo`, a kill at startup)
+    leaves the header alone, and there is nothing in it to continue."""
+    import json
+    try:
+        with Path(path).open(encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                kind = json.loads(line).get("type")
+                if kind != "header":
+                    return kind == "session_start"
+    except (OSError, ValueError, AttributeError):
+        pass
+    return False
+
+
 def latest(workspace) -> Path | None:
-    """--continue: the most recently written session of this project."""
-    found = sessions(workspace)
-    return found[0] if found else None
+    """--continue: the most recently written session of this project -- one
+    that holds a session, so a mistyped command does not hide the last one."""
+    return next((p for p in sessions(workspace) if holds_session(p)), None)
 
 
 def find(workspace, ref: str) -> Path:
