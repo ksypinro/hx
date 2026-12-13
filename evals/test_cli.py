@@ -870,6 +870,25 @@ def test_print_mode_stops_a_task_after_task_wait_and_says_so():
     assert not survivors("tail -f a.txt")
     replays(r.trace)
 
+
+def test_a_mistyped_command_does_not_hide_the_last_session():
+    """The live run (L20) found it: `hx -p /typo` leaves a trace with a header
+    and nothing else, the newest in the project, so the next -c refused with
+    "holds no session" and `hx replay` crashed on an IndexError."""
+    bed = Bed(script=[says("first"), says("second")])
+    r = bed.run("-p", "hello", "--output-format", "json")
+    assert r.code == 0, r.stderr
+    first = r.result["session_id"]
+    time.sleep(0.05)
+    r = bed.run("-p", "/nosuch", "--output-format", "json")
+    assert r.code == 1 and "unknown command /nosuch" in r.stderr, r.stderr
+    empty = r.trace or max((bed.home / "projects").rglob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    r = bed.run("-p", "again", "-c", "--output-format", "json")
+    assert r.code == 0 and r.result["session_id"] == first, (r.code, r.stderr[-300:])
+    p = subprocess.run([sys.executable, "-I", str(HX), "replay", str(empty)], capture_output=True,
+                       text=True, env=bed.env())
+    assert p.returncode == 1 and "holds no session" in p.stderr and "Traceback" not in p.stderr, p.stderr
+
 if __name__ == "__main__":
     t_all = time.monotonic()
     for name, fn in [(k, v) for k, v in globals().items() if k.startswith("test_")]:

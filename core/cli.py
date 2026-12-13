@@ -400,14 +400,14 @@ async def read_stream(s, inbox: asyncio.Queue, approver=None, out=None) -> None:
                 # M13: straight to the waiting ask, never the inbox -- the session
                 # is blocked INSIDE a turn, and the inbox is read between
                 # exchanges: routing it there would deadlock (section 16).
-                if not approver.answer(msg):
+                if not approver.answer(msg) and not approver.stale(msg):
                     await inbox.put({"type": "bad_input",
                                      "line": f"no permission request {msg.get('id')!r} is waiting"})
                     return
             elif kind == "question_response" and approver is not None:
                 # M18: the same rule as a permission_response -- the session is
                 # waiting INSIDE a tool call; the inbox would deadlock.
-                if not approver.answer_question(msg):
+                if not approver.answer_question(msg) and not approver.stale(msg):
                     await inbox.put({"type": "bad_input",
                                      "line": f"no question {msg.get('id')!r} is waiting"})
                     return
@@ -530,6 +530,14 @@ class StdioApprover:
     def __init__(self, out):
         self.out, self.pending, self.n = out, {}, 0
         self.questions, self.q = {}, 0                 # M18
+        # Ids already asked and settled -- answered, or cancelled by an
+        # interrupt. An answer to one crossed the interrupt on the wire (the
+        # person clicked Allow as Esc landed): the client cannot know, so it
+        # is dropped. Only an id hx never sent is the client's bug.
+        self.settled: set[str] = set()
+
+    def stale(self, msg: dict) -> bool:
+        return msg.get("id") in self.settled
 
     async def __call__(self, call, d):
         from .policy import Answer
@@ -545,6 +553,7 @@ class StdioApprover:
             return await fut
         finally:
             self.pending.pop(rid, None)
+            self.settled.add(rid)
 
     def answer(self, msg: dict) -> bool:
         from .policy import Answer
@@ -569,6 +578,7 @@ class StdioApprover:
             return await fut
         finally:
             self.questions.pop(qid, None)
+            self.settled.add(qid)
 
     def answer_question(self, msg: dict) -> bool:
         from .policy import Reply

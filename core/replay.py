@@ -915,8 +915,15 @@ def compare(rec: Recording, r: Replayed, *, crashed: bool = False) -> list[Diver
     return div
 
 
+class NoSession(ValueError):
+    """The trace holds a header and nothing else: nothing to replay."""
+
+
 async def replay(path: str | Path) -> ReplayResult:
     session = read(path)
+    if not session.of("session_start"):
+        raise NoSession(f"{Path(path).name} holds no session: the process stopped "
+                        "before its first message was recorded")
     s, r = await rebuild(session)
     new_x = [e for e in r.sink.events if e["type"] == "exchange_end"]
     if r.overran is None:

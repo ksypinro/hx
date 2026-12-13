@@ -66,7 +66,11 @@ def permissions_for(p: Profile, ws: Path):
                             "why": "moved: hx reads local settings from "
                                    "~/.hx/projects/<key>/settings.local.json"})
     if state in ("untrusted", "changed"):
-        eff.ignored.append({"path": ".hx/settings.json", "key": "", "why": state})
+        # Name what was skipped: a folder with only .hx/commands/ was told
+        # ".hx/settings.json not loaded" -- a file it did not have (live run, L20).
+        files = trust.config_files(ws)
+        what = files[0] if len(files) == 1 else f"{files[0]} and {len(files) - 1} more .hx file{'s' if len(files) > 2 else ''}"
+        eff.ignored.append({"path": what, "key": "", "why": state})
     return Permissions(eff, learn=None if p.bare else LocalFile(ws)), state
 
 

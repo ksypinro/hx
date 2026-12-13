@@ -716,12 +716,15 @@ class Session:
         # M5. The budget is configuration, like max_turns: recorded, and
         # replay passes the recorded one back. The summariser is the second
         # model call path, injected so replay can serve it from the recording.
-        s.configured_budget = config.CONTEXT_BUDGET
+        # The contextBudget setting (docs/config.md), else HX_CONTEXT_BUDGET's
+        # value: the env layer is one of the settings' layers, so a file above
+        # it wins, as it does for maxToolRounds.
+        s.configured_budget = int(settings.value(s, "contextBudget", config.CONTEXT_BUDGET))
         if budget is None:
             # M16 (CTX-5, MOD-6): never more than the model's real window minus
             # its output reserve, when the table knows the window.
             tokens, s.budget_from = models.budget_tokens(
-                config.CONTEXT_BUDGET, models.lookup(model.name), getattr(model, "max_tokens", None))
+                s.configured_budget, models.lookup(model.name), getattr(model, "max_tokens", None))
             # M22 (CFG-3): autoCompact false is the ablation arm's switch,
             # set by a person -- the session stops at the budget instead.
             budget = Budget(tokens=tokens, enabled=settings.value(s, "autoCompact", True))
