@@ -109,11 +109,17 @@ class Page:
 
 
 class Chrome:
+    """Headless Chrome on one page: scenes.html, or any page with the same
+    window.READY / window.frame() contract (the milestone episodes reuse it)."""
+
+    def __init__(self, html=None):
+        self.html = Path(html).resolve() if html else HERE / "scenes.html"
+
     def __enter__(self):
         if not Path(CHROME).exists():
             raise SystemExit(f"film: no Chrome at {CHROME} (set CHROME=...)")
         self.profile = tempfile.mkdtemp(prefix="hx-film-chrome-")
-        url = (HERE / "scenes.html").as_uri()
+        url = self.html.as_uri()
         self.proc = subprocess.Popen(
             [CHROME, "--headless=new", f"--user-data-dir={self.profile}", "--remote-debugging-port=0",
              "--window-size=1600,1000", "--force-device-scale-factor=1", "--hide-scrollbars",
@@ -127,7 +133,7 @@ class Chrome:
         port = port_file.read_text().split()[0]
         for _ in range(100):
             pages = [t for t in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json"))
-                     if t.get("type") == "page" and t.get("url", "").endswith("scenes.html")]
+                     if t.get("type") == "page" and t.get("url", "").endswith(self.html.name)]
             if pages:
                 break
             time.sleep(.05)
