@@ -30,6 +30,7 @@ const STARS = [...Array(150)].map(() => ({x: R() * W, y: R() * H, r: R() * 1.7 +
 
 // ---------- drawing helpers ----------
 function background(t, k = 1) {
+  if (window.STILL) t = 0;          // the README teaser: a still sky keeps the GIF small
   x.globalAlpha = 1; x.fillStyle = C.base; x.fillRect(0, 0, W, H);
   const glows = [[C.mauve, .20, 320 + 140 * Math.sin(t * .21), 260 + 90 * Math.cos(t * .17), 560],
                  [C.blue, .16, 1260 + 150 * Math.cos(t * .19), 720 + 90 * Math.sin(t * .23), 600],
