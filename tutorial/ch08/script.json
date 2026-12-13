@@ -1,0 +1,102 @@
+{
+ "turns": [
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3200,
+    "output_tokens": 30
+   },
+   "cost_usd": 0.001,
+   "text": "Clearing old build output first.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "bash",
+     "args": {
+      "cmd": "rm -rf build"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3500,
+    "output_tokens": 30
+   },
+   "cost_usd": 0.001,
+   "text": "A hook blocks `rm -rf` here, so build/ stays. Nothing else to do.",
+   "stream": {
+    "every_ms": 20
+   }
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3900,
+    "output_tokens": 30
+   },
+   "cost_usd": 0.001,
+   "text": "The Stop hook says the tests still fail. Fixing them before I stop.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "read_file",
+     "args": {
+      "path": "pricing.py"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4200,
+    "output_tokens": 90
+   },
+   "cost_usd": 0.0012,
+   "calls": [
+    {
+     "name": "edit_file",
+     "args": {
+      "path": "pricing.py",
+      "old_text": "    return round(subtotal * (1 + TAX_RATE) - coupon, 2)",
+      "new_text": "    return round((subtotal - coupon) * (1 + TAX_RATE), 2)"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4400,
+    "output_tokens": 20
+   },
+   "cost_usd": 0.001,
+   "calls": [
+    {
+     "name": "bash",
+     "args": {
+      "cmd": "python3 -m unittest"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4600,
+    "output_tokens": 30
+   },
+   "cost_usd": 0.001,
+   "text": "Fixed the coupon bug; the tests pass, so the Stop hook lets me finish.",
+   "stream": {
+    "every_ms": 20
+   }
+  }
+ ]
+}

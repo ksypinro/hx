@@ -1,0 +1,18 @@
+{"turns": [
+ {"sleep": 0.8, "text": "Finding every use.", "stream": {"every_ms": 25},
+  "calls": [{"name": "grep", "args": {"pattern": "line_total"}}],
+  "usage": {"input_tokens": 3100, "output_tokens": 24}, "cost_usd": 0.0009},
+ {"sleep": 0.6, "calls": [{"name": "read_file", "args": {"path": "pricing.py"}},
+                          {"name": "read_file", "args": {"path": "cart.py"}},
+                          {"name": "read_file", "args": {"path": "tests/test_pricing.py"}}],
+  "usage": {"input_tokens": 3400, "output_tokens": 60}, "cost_usd": 0.0010},
+ {"sleep": 0.8, "text": "Three files. Renaming.", "stream": {"every_ms": 25},
+  "calls": [{"name": "edit_file", "args": {"path": "pricing.py", "old_text": "def line_total(", "new_text": "def price_line("}},
+            {"name": "edit_file", "args": {"path": "cart.py", "old_text": "line_total", "new_text": "price_line", "replace_all": true}},
+            {"name": "edit_file", "args": {"path": "tests/test_pricing.py", "old_text": "line_total", "new_text": "price_line", "replace_all": true}}],
+  "usage": {"input_tokens": 4200, "output_tokens": 140}, "cost_usd": 0.0013},
+ {"sleep": 0.7, "calls": [{"name": "bash", "args": {"cmd": "python3 -m unittest"}}],
+  "usage": {"input_tokens": 4500, "output_tokens": 20}, "cost_usd": 0.0011},
+ {"sleep": 0.9, "text": "Renamed `line_total` to `price_line` in pricing.py, cart.py and the tests. The two coupon failures were there before the rename.", "stream": {"every_ms": 20},
+  "usage": {"input_tokens": 4800, "output_tokens": 44}, "cost_usd": 0.0011}
+]}

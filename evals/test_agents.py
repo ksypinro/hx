@@ -167,6 +167,27 @@ def test_explore_returns_only_its_report_and_both_traces_replay():
         (r.divergences, [c.divergences for c in r.children])
 
 
+def test_a_script_file_routes_children_by_system_prompt():
+    """The CLI's scripted provider (`--provider script`): one file, the
+    parent's turns plus a route for explore's children, as demos use it."""
+    from core.scripted import ScriptModel
+    ws, td = ws_with(), tempfile.mkdtemp()
+    sp = Path(td) / "script.json"
+    sp.write_text(json.dumps({
+        "turns": [{"calls": [{"name": "agent", "args": {"type": "explore",
+                                                        "prompt": "Where is the line total computed?"}}]},
+                  {"text": "Found it."}],
+        "routes": [{"system_contains": "read-only search agent",
+                    "turns": [{"calls": [{"name": "grep", "args": {"pattern": "line_total"}}]},
+                              {"text": REPORT}]}]}))
+    tr, res = run(ScriptModel(sp), ws, td)
+    rec = read(tr.path)
+    end = rec.of("tool_call_end")[0]
+    assert end["ok"] and "store/pricing.py" in end["output"], end
+    kid = children(td, tr)[0]
+    assert [e["tool"] for e in kid.of("tool_call_start")] == ["grep"], kid.of("tool_call_start")
+
+
 def test_unknown_agents_and_empty_briefs_are_refused():
     ws, td = ws_with(), tempfile.mkdtemp()
     m = Routed(parent=[says("", call("c1", "agent", type="nope", prompt="x"),

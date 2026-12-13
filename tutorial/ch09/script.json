@@ -1,0 +1,202 @@
+{
+ "turns": [
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3300,
+    "output_tokens": 50
+   },
+   "cost_usd": 0.001,
+   "text": "Sending an explore agent: it reads, and only its report comes back.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "agent",
+     "args": {
+      "type": "explore",
+      "prompt": "Where is the coupon applied, and does the cart pass it correctly?"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4100,
+    "output_tokens": 40
+   },
+   "cost_usd": 0.001,
+   "text": "The explore agent found it: pricing.py takes the coupon off after tax. Fixing.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "read_file",
+     "args": {
+      "path": "pricing.py"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4400,
+    "output_tokens": 90
+   },
+   "cost_usd": 0.0012,
+   "calls": [
+    {
+     "name": "edit_file",
+     "args": {
+      "path": "pricing.py",
+      "old_text": "    return round(subtotal * (1 + TAX_RATE) - coupon, 2)",
+      "new_text": "    return round((subtotal - coupon) * (1 + TAX_RATE), 2)"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4700,
+    "output_tokens": 40
+   },
+   "cost_usd": 0.001,
+   "text": "Asking the reviewer agent to check the change.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "agent",
+     "args": {
+      "type": "reviewer",
+      "prompt": "Review the uncommitted diff against the tests."
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 5200,
+    "output_tokens": 40
+   },
+   "cost_usd": 0.001,
+   "text": "Fixed and reviewed. The coupon now comes off before tax; the reviewer ran the tests (3 pass) and found no problems.",
+   "stream": {
+    "every_ms": 20
+   }
+  }
+ ],
+ "routes": [
+  {
+   "system_contains": "read-only search agent",
+   "turns": [
+    {
+     "sleep": 0.7,
+     "usage": {
+      "input_tokens": 1800,
+      "output_tokens": 20
+     },
+     "cost_usd": 0.0004,
+     "calls": [
+      {
+       "name": "grep",
+       "args": {
+        "pattern": "coupon"
+       }
+      }
+     ]
+    },
+    {
+     "sleep": 0.7,
+     "usage": {
+      "input_tokens": 2300,
+      "output_tokens": 30
+     },
+     "cost_usd": 0.0005,
+     "calls": [
+      {
+       "name": "read_file",
+       "args": {
+        "path": "pricing.py"
+       }
+      },
+      {
+       "name": "read_file",
+       "args": {
+        "path": "cart.py"
+       }
+      }
+     ]
+    },
+    {
+     "sleep": 0.8,
+     "usage": {
+      "input_tokens": 2900,
+      "output_tokens": 150
+     },
+     "cost_usd": 0.0007,
+     "text": "{\"answer\": \"The coupon is applied in pricing.line_total, after tax: subtotal * (1 + TAX_RATE) - coupon. cart_total passes it to the first line only, which matches its docstring.\", \"findings\": [{\"path\": \"pricing.py\", \"lines\": \"4-10\", \"note\": \"coupon subtracted after tax; the docstring says before\"}, {\"path\": \"cart.py\", \"lines\": \"4-9\", \"note\": \"one coupon per cart, first line only: correct\"}], \"confidence\": \"high\"}",
+     "stream": {
+      "every_ms": 20
+     }
+    }
+   ]
+  },
+  {
+   "system_contains": "You review diffs",
+   "turns": [
+    {
+     "sleep": 0.7,
+     "usage": {
+      "input_tokens": 1700,
+      "output_tokens": 20
+     },
+     "cost_usd": 0.0004,
+     "calls": [
+      {
+       "name": "bash",
+       "args": {
+        "cmd": "git diff"
+       }
+      }
+     ]
+    },
+    {
+     "sleep": 0.7,
+     "usage": {
+      "input_tokens": 2100,
+      "output_tokens": 20
+     },
+     "cost_usd": 0.0004,
+     "calls": [
+      {
+       "name": "bash",
+       "args": {
+        "cmd": "python3 -m unittest"
+       }
+      }
+     ]
+    },
+    {
+     "sleep": 0.8,
+     "usage": {
+      "input_tokens": 2500,
+      "output_tokens": 40
+     },
+     "cost_usd": 0.0005,
+     "text": "No problems. The one-line change moves the coupon before tax, which matches the docstring; all 3 tests pass.",
+     "stream": {
+      "every_ms": 20
+     }
+    }
+   ]
+  }
+ ]
+}

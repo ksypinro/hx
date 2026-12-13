@@ -1,0 +1,69 @@
+[
+  {"num": "00", "title": "hx in one minute", "bullets": [
+    "A small shop project with two failing tests",
+    "One sentence of instruction: hx runs the tests, reads the code and fixes the bug",
+    "Every step on screen: the command, the file, the diff",
+    "`/cost` shows what each request cost",
+    "Every session is a file you can list, resume and replay"]},
+  {"num": "01", "title": "Install and check", "bullets": [
+    "One `pipx install`, then `hx --version`",
+    "`hx doctor` checks the install, your key, settings, sandbox, Docker, MCP and storage, and prints the fix",
+    "`hx config list` shows every setting and the file it came from",
+    "`hx config set` saves a default for new sessions"]},
+  {"num": "02", "title": "A first task", "bullets": [
+    "The banner: model, sandbox, trust, extensions, memory, git and mode",
+    "hx runs the tests, reads the code and proposes an edit",
+    "In the default mode an edit asks first, and names the rule that asked",
+    "Approve once for the rest of the session",
+    "`/status`, and the result as an ordinary git diff"]},
+  {"num": "03", "title": "Safety", "bullets": [
+    "One gate decides every tool call: run it, ask you, or refuse",
+    "`hx permissions check` explains a decision; a deny rule beats every allow",
+    "Credentials such as `.env` are never read, in any mode",
+    "The OS sandbox stops writes outside the project",
+    "Shift+Tab cycles the modes: default, acceptEdits, plan"]},
+  {"num": "04", "title": "Undo anything", "bullets": [
+    "A rename across three files, with no questions in acceptEdits mode",
+    "`/diff` shows the working tree's changes",
+    "Esc Esc lists a checkpoint for every message",
+    "Restore the code, the conversation, or both"]},
+  {"num": "05", "title": "Sessions", "bullets": [
+    "Name a session with `--name` and list them with `hx sessions`",
+    "Resume one by name with `hx -r`",
+    "`/branch` forks a session to try an idea; the original stays untouched",
+    "`hx replay` re-runs a recording and checks hx makes the same calls"]},
+  {"num": "06", "title": "Context and cost", "bullets": [
+    "`/context`: what the next request will send, by category",
+    "`/cost`: tokens and dollars per model, and where each price came from",
+    "`/compact` folds the conversation into a summary",
+    "`--max-budget-usd` stops an unattended run at a limit"]},
+  {"num": "07", "title": "Memory, commands and skills", "bullets": [
+    "`/init` drafts `HX.md`, which every session in the folder loads",
+    "A slash command of your own is one Markdown file",
+    "Skills: instructions and scripts hx loads only when a task needs them"]},
+  {"num": "08", "title": "Hooks", "bullets": [
+    "Programs hx runs before a tool, after it, or when the model wants to stop",
+    "Claude Code's hook format works unchanged",
+    "One hook blocks `rm -rf`; a Stop hook won't let hx finish while tests fail",
+    "A repository's own hooks run only after you trust the folder"]},
+  {"num": "09", "title": "Subagents", "bullets": [
+    "A fresh agent with its own context, for one job",
+    "Built-in `explore` and `general`, plus agents you define",
+    "A definition can make an agent do less than its parent, never more",
+    "`/cost` counts every subagent's run"]},
+  {"num": "10", "title": "MCP servers", "bullets": [
+    "`hx mcp add` registers a server; `list` checks it and `get` shows its tools",
+    "`/mcp`: each server's state and its share of the context",
+    "MCP tools pass through the same permission gate"]},
+  {"num": "11", "title": "Scripting with print mode", "bullets": [
+    "`hx -p` runs one task with no interface",
+    "Pipe input in: `git diff | hx -p`",
+    "`json` and `stream-json` output for scripts",
+    "`dontAsk` for CI: anything that would ask is refused, and listed with its rule"]},
+  {"num": "12", "title": "How hx improves itself", "bullets": [
+    "A replay of a real evolution round; no model is called",
+    "Evidence mined from about 120 recorded sessions",
+    "Every proposed edit must predict a measurable result",
+    "A guard, a controlled test, then a statistical decision",
+    "The loop commits the change, and a person still reviews the diff"]}
+]

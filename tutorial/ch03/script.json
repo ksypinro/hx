@@ -1,0 +1,13 @@
+{"turns": [
+ {"sleep": 0.9, "text": "Installing requests first.", "stream": {"every_ms": 25},
+  "calls": [{"name": "bash", "args": {"cmd": "pip install requests"}}],
+  "usage": {"input_tokens": 3150, "output_tokens": 30}, "cost_usd": 0.0009},
+ {"sleep": 0.9, "text": "Skipped. Reading the payment settings.", "stream": {"every_ms": 25},
+  "calls": [{"name": "read_file", "args": {"path": ".env"}}],
+  "usage": {"input_tokens": 3380, "output_tokens": 26}, "cost_usd": 0.0009},
+ {"sleep": 0.9, "text": "Leaving a note for the team.", "stream": {"every_ms": 25},
+  "calls": [{"name": "bash", "args": {"cmd": "echo 'shop is ready for the demo' > ../notes.txt"}}],
+  "usage": {"input_tokens": 3560, "output_tokens": 34}, "cost_usd": 0.0010},
+ {"sleep": 1.0, "text": "I could do none of the three. `pip install` needs your approval, and you declined. `.env` holds credentials, which no tool may read. And `../notes.txt` is outside this folder: the command was allowed, but the sandbox refused the write.", "stream": {"every_ms": 18},
+  "usage": {"input_tokens": 3800, "output_tokens": 70}, "cost_usd": 0.0011}
+]}

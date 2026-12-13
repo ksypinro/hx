@@ -1,0 +1,52 @@
+{
+ "turns": [
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3400,
+    "output_tokens": 30
+   },
+   "cost_usd": 0.001,
+   "text": "Searching the team notes.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "mcp__notes__search_notes",
+     "args": {
+      "query": "budget"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3700,
+    "output_tokens": 20
+   },
+   "cost_usd": 0.001,
+   "calls": [
+    {
+     "name": "mcp__notes__read_note",
+     "args": {
+      "id": "n19"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4000,
+    "output_tokens": 40
+   },
+   "cost_usd": 0.001,
+   "text": "The budget review is on Friday (note n19). A related note, n17, says travel is cut by a third in 2027.",
+   "stream": {
+    "every_ms": 20
+   }
+  }
+ ]
+}
