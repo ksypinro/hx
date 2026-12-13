@@ -38,6 +38,26 @@ evolution round from `evolve/rounds/r2`.
 Subagents start with an empty history, so a script routes them by their
 system prompt (`"routes"` in `ch09/script.json`).
 
+## The film
+
+`film/` joins everything into one video for the project's front page: an
+animated introduction, then for each chapter a card listing what it shows
+followed by the chapter itself, then an outro with the install commands.
+
+The intro, cards and outro are drawn by `film/scenes.html` on a canvas, one
+frame at a time in headless Chrome (each frame depends only on its time, so a
+render is repeatable), and encoded by ffmpeg. The cards' bullets are in
+`film/chapters.json`. Render the chapters first, then:
+
+```sh
+python3 tutorial/film/film.py                          # about 10 minutes
+python3 tutorial/film/film.py --stills intro:11 card:4.5:7   # check single frames
+```
+
+It writes `film/out/hx-film.mp4` (1600×1000) and `film/out/hx-film-readme.mp4`,
+a 1280×800 copy under 10 MB, the size GitHub accepts for a video dragged into
+a README or issue on a free plan.
+
 ## Rendering
 
 Needs `vhs` (`brew install vhs`) and `jq`.

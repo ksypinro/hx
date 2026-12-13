@@ -1,0 +1,458 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>hx film</title>
+<style>html,body{margin:0;background:#1e1e2e;overflow:hidden}canvas{display:block}</style>
+</head><body><canvas id="c" width="1600" height="1000"></canvas>
+<script>
+// Scenes for the hx film. Every frame is a pure function of (scene, t, data):
+// film.py calls draw() once per frame, so a render is exactly repeatable.
+// Colours are Catppuccin Mocha, the chapter videos' terminal theme.
+const W = 1600, H = 1000;
+const cv = document.getElementById('c'), x = cv.getContext('2d');
+const C = {crust:'#11111b', mantle:'#181825', base:'#1e1e2e', s0:'#313244', s1:'#45475a',
+  ov:'#6c7086', sub:'#a6adc8', text:'#cdd6f4', mauve:'#cba6f7', blue:'#89b4fa', teal:'#94e2d5',
+  green:'#a6e3a1', peach:'#fab387', pink:'#f5c2e7', red:'#f38ba8', yellow:'#f9e2af', lav:'#b4befe'};
+const SANS = '"Avenir Next", "Helvetica Neue", Helvetica, Arial, sans-serif';
+const MONO = 'Menlo, "SF Mono", monospace';
+const LEN = {intro: 35, card: 8, outro: 12};
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const P = (t, s, d) => clamp((t - s) / d);
+const eo = p => 1 - Math.pow(1 - p, 3);
+const eio = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+const eback = p => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2); };
+const lerp = (a, b, p) => a + (b - a) * p;
+function hexA(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16},${n >> 8 & 255},${n & 255},${a})`; }
+function rng(seed) { return () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const R = rng(7);
+const STARS = [...Array(150)].map(() => ({x: R() * W, y: R() * H, r: R() * 1.7 + .3, s: R() * 9 + 3,
+  ph: R() * 6.28, c: [C.text, C.mauve, C.blue, C.teal][Math.floor(R() * 4)]}));
+
+// ---------- drawing helpers ----------
+function background(t, k = 1) {
+  x.globalAlpha = 1; x.fillStyle = C.base; x.fillRect(0, 0, W, H);
+  const glows = [[C.mauve, .20, 320 + 140 * Math.sin(t * .21), 260 + 90 * Math.cos(t * .17), 560],
+                 [C.blue, .16, 1260 + 150 * Math.cos(t * .19), 720 + 90 * Math.sin(t * .23), 600],
+                 [C.teal, .09, 880 + 220 * Math.sin(t * .11 + 1), 140 + 70 * Math.cos(t * .13), 440]];
+  for (const [c, a, gx, gy, r] of glows) {
+    const g = x.createRadialGradient(gx, gy, 0, gx, gy, r);
+    g.addColorStop(0, hexA(c, a * k)); g.addColorStop(1, hexA(c, 0));
+    x.fillStyle = g; x.fillRect(0, 0, W, H);
+  }
+  x.fillStyle = hexA(C.text, .045 * k);
+  const off = (t * 6) % 40;
+  for (let gy = -40 + off; gy < H; gy += 40) for (let gx = 20; gx < W; gx += 40) x.fillRect(gx, gy, 2, 2);
+  for (const s of STARS) {
+    const y = ((s.y - t * s.s) % H + H) % H;
+    x.fillStyle = hexA(s.c, (.22 + .22 * Math.sin(t * 1.5 + s.ph)) * k);
+    x.beginPath(); x.arc(s.x, y, s.r, 0, 6.283); x.fill();
+  }
+  const v = x.createRadialGradient(W / 2, H / 2, H * .35, W / 2, H / 2, H * .95);
+  v.addColorStop(0, 'rgba(17,17,27,0)'); v.addColorStop(1, 'rgba(17,17,27,0.55)');
+  x.fillStyle = v; x.fillRect(0, 0, W, H);
+}
+function veil(a, color = C.base) { if (a <= 0) return; x.save(); x.globalAlpha = clamp(a); x.fillStyle = color; x.fillRect(0, 0, W, H); x.restore(); }
+function text(s, X, Y, o = {}) {
+  x.save(); x.globalAlpha *= (o.alpha ?? 1); x.font = o.font || `600 40px ${SANS}`;
+  x.fillStyle = o.color || C.text; x.textAlign = o.align || 'left'; x.textBaseline = o.base || 'alphabetic';
+  x.letterSpacing = (o.ls || 0) + 'px'; x.fillText(s, X, Y); const w = x.measureText(s).width; x.restore(); return w;
+}
+function grad(x0, y0, x1, y1, stops = [C.mauve, C.blue, C.teal]) {
+  const g = x.createLinearGradient(x0, y0, x1, y1); stops.forEach((c, i) => g.addColorStop(i / (stops.length - 1), c)); return g;
+}
+function logo(cx, cy, size, t, alpha = 1, glow = 1, cursor = true) {
+  x.save(); x.globalAlpha *= alpha; x.font = `700 ${size}px ${SANS}`; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.letterSpacing = `${-size * .02}px`;
+  const w = x.measureText('hx').width;
+  const g = grad(cx - w / 2, cy - size / 2, cx + w / 2, cy + size / 2);
+  x.shadowColor = hexA(C.mauve, .5 * glow); x.shadowBlur = size * .3 * glow;
+  x.fillStyle = g; x.fillText('hx', cx, cy); x.shadowBlur = 0; x.fillText('hx', cx, cy);
+  if (cursor && Math.floor(t * 1.6) % 2 === 0) {
+    x.fillStyle = C.teal; x.fillRect(cx + w / 2 + size * .05, cy + size * .2, size * .3, size * .08);
+  }
+  x.restore();
+}
+function rrect(X, Y, w, h, r) { x.beginPath(); x.roundRect(X, Y, w, h, r); }
+
+// Inline `code` spans: mono, teal, on a dark pill.
+function tokens(s) {
+  const out = [];
+  s.split('`').forEach((part, i) => {
+    if (!part) return;
+    if (i % 2) out.push({t: part, code: true});
+    else part.split(/(\s+)/).forEach(w => { if (w) out.push({t: w, code: false, sp: /^\s+$/.test(w)}); });
+  });
+  return out;
+}
+function tfont(tk, size) { return tk.code ? `500 ${Math.round(size * .84)}px ${MONO}` : `500 ${size}px ${SANS}`; }
+function tw(tk, size) { x.font = tfont(tk, size); x.letterSpacing = '0px'; return x.measureText(tk.t).width + (tk.code ? 16 : 0); }
+function wrap(s, maxW, size) {
+  const lines = [[]]; let w = 0;
+  for (const tk of tokens(s)) {
+    const k = tw(tk, size);
+    if (tk.sp) { if (w > 0) { lines.at(-1).push(tk); w += k; } continue; }
+    if (w + k > maxW && w > 0) { while (lines.at(-1).length && lines.at(-1).at(-1).sp) lines.at(-1).pop(); lines.push([]); w = 0; }
+    lines.at(-1).push(tk); w += k;
+  }
+  return lines;
+}
+function drawLine(line, X, Y, size, alpha = 1, color = C.text) {
+  let cx = X;
+  for (const tk of line) {
+    const k = tw(tk, size);
+    x.save(); x.globalAlpha *= alpha;
+    if (tk.code) {
+      x.fillStyle = hexA(C.s0, .95); rrect(cx + 2, Y - size * .8, k - 4, size * 1.06, 8); x.fill();
+      x.font = tfont(tk, size); x.fillStyle = C.teal; x.fillText(tk.t, cx + 8, Y - size * .02);
+    } else { x.font = tfont(tk, size); x.fillStyle = color; x.fillText(tk.t, cx, Y); }
+    x.restore(); cx += k;
+  }
+  return cx - X;
+}
+function typed(s, t, start, cps) { return s.slice(0, Math.max(0, Math.floor((t - start) * cps))); }
+function cursorAt(X, Y, size, t, color = C.teal) {
+  if (Math.floor(t * 1.8) % 2) return;
+  x.fillStyle = color; x.fillRect(X + 4, Y - size * .78, size * .52, size * .95);
+}
+
+// ---------- icons for the "in control" cards ----------
+function iconGate(cx, cy, c) {
+  x.save(); x.strokeStyle = c; x.lineWidth = 5; x.lineCap = 'round';
+  x.beginPath(); x.moveTo(cx - 26, cy + 26); x.lineTo(cx - 26, cy - 26); x.moveTo(cx + 26, cy + 26); x.lineTo(cx + 26, cy - 26);
+  x.moveTo(cx - 26, cy - 8); x.lineTo(cx + 26, cy - 8); x.moveTo(cx - 26, cy + 10); x.lineTo(cx + 26, cy + 10); x.stroke(); x.restore();
+}
+function iconBox(cx, cy, c) {
+  x.save(); x.strokeStyle = c; x.lineWidth = 5; rrect(cx - 28, cy - 28, 56, 56, 10); x.stroke();
+  x.fillStyle = c; rrect(cx - 11, cy - 11, 22, 22, 4); x.fill(); x.restore();
+}
+function iconRewind(cx, cy, c) {
+  x.save(); x.strokeStyle = c; x.fillStyle = c; x.lineWidth = 5; x.lineCap = 'round';
+  x.beginPath(); x.arc(cx, cy, 24, -Math.PI * .85, Math.PI * .7); x.stroke();
+  const a = -Math.PI * .85, px = cx + 24 * Math.cos(a), py = cy + 24 * Math.sin(a);
+  x.beginPath(); x.moveTo(px - 12, py - 2); x.lineTo(px + 6, py - 12); x.lineTo(px + 4, py + 10); x.closePath(); x.fill(); x.restore();
+}
+
+// ---------- the intro ----------
+function intro(t, D) {
+  background(t, P(t, 0, 1.6));
+  veil(1 - P(t, 0, .9), C.crust);
+
+  // A: a prompt types "hx", which becomes the logo; the tagline types in.
+  if (t < 6.8) {
+    const out = P(t, 5.9, .8), oy = -70 * eio(out), oa = 1 - out;
+    x.save(); x.translate(0, oy); x.globalAlpha = oa;
+    const mono = `500 64px ${MONO}`;
+    const ma = 1 - P(t, 2.25, .25);
+    if (ma > 0) {
+      x.save(); x.globalAlpha *= ma * P(t, .5, .3);
+      x.font = mono; const pw = x.measureText('❯ ').width, s = typed('hx', t, 1.2, 4), sw = x.measureText(s).width;
+      const X0 = 800 - (pw + x.measureText('hx').width) / 2;
+      text('❯ ', X0, 520, {font: mono, color: C.teal});
+      text(s, X0 + pw, 520, {font: mono});
+      cursorAt(X0 + pw + sw, 520, 64, t);
+      x.restore();
+    }
+    for (let i = 0; i < 3; i++) {
+      const st = 2.2 + i * .18, p = P(t, st, 1.7);
+      if (p <= 0 || p >= 1) continue;
+      x.save(); x.strokeStyle = [C.mauve, C.blue, C.teal][i]; x.globalAlpha *= (1 - p) * .55; x.lineWidth = 3 * (1 - p) + 1;
+      x.beginPath(); x.arc(800, 470, 60 + eo(p) * 900, 0, 6.283); x.stroke(); x.restore();
+    }
+    const lp = P(t, 2.2, .9);
+    if (lp > 0) logo(800, 450, lerp(80, 250, eback(lp)), t, P(t, 2.2, .3), 1 + .6 * (1 - P(t, 2.4, 1.2)));
+    const tag = 'A coding agent for your terminal.';
+    const ts = typed(tag, t, 3.3, 30);
+    if (ts) { const w = text(ts, 800 - 380, 660, {font: `500 50px ${SANS}`}); if (ts.length < tag.length || t < 5.2) cursorAt(800 - 380 + w, 660, 50, t); }
+    text('open source  ·  MIT licensed  ·  works with the model you choose', 800, 730,
+      {font: `500 26px ${SANS}`, color: C.sub, align: 'center', ls: 1, alpha: eo(P(t, 4.6, .6))});
+    x.restore();
+  }
+
+  // B: "You describe a change." and what hx does with it.
+  if (t >= 6.6 && t < 13) {
+    const oa = 1 - P(t, 12.2, .7);
+    x.save(); x.globalAlpha = oa;
+    const words = ['You', 'describe', 'a', 'change.'];
+    x.font = `700 70px ${SANS}`; x.letterSpacing = '0px';
+    const sp = x.measureText(' ').width, tot = words.reduce((a, w) => a + x.measureText(w).width, 0) + sp * 3;
+    let cx = 800 - tot / 2;
+    words.forEach((w, i) => {
+      const p = eo(P(t, 6.8 + i * .14, .5));
+      text(w, cx, 270 + 30 * (1 - p), {font: `700 70px ${SANS}`, alpha: p, color: i === 3 ? C.mauve : C.text});
+      x.font = `700 70px ${SANS}`; cx += x.measureText(w).width + sp;
+    });
+    const rows = [['hx reads your code', 'read_file   pricing.py', C.blue],
+                  ['edits your files', 'edit_file   +1 −1', C.green],
+                  ['runs commands in a sandbox', 'bash   python3 -m unittest', C.peach],
+                  ['and shows you every step', '✓  3 tests pass', C.teal]];
+    const y0 = 420, dy = 92, lx = 230;
+    const line = eo(P(t, 8.0, 2.6));
+    x.save(); x.strokeStyle = grad(0, y0, 0, y0 + dy * 3, [C.blue, C.green, C.peach, C.teal]); x.lineWidth = 3;
+    x.beginPath(); x.moveTo(lx, y0 - 12); x.lineTo(lx, y0 - 12 + (dy * 3) * line); x.stroke(); x.restore();
+    rows.forEach(([label, chip, c], i) => {
+      const st = 8.0 + i * .75, p = eo(P(t, st, .55)), y = y0 + dy * i;
+      if (p <= 0) return;
+      const pulse = 1 - P(t, st, .8);
+      x.save(); x.globalAlpha *= p;
+      x.fillStyle = c; x.beginPath(); x.arc(lx, y - 12, 10, 0, 6.283); x.fill();
+      if (pulse > 0) { x.strokeStyle = c; x.globalAlpha *= pulse; x.lineWidth = 2; x.beginPath(); x.arc(lx, y - 12, 10 + 26 * (1 - pulse), 0, 6.283); x.stroke(); }
+      x.restore();
+      text(label, lx + 44 + 40 * (1 - p), y, {font: `600 42px ${SANS}`, alpha: p});
+      x.save(); x.globalAlpha *= p;
+      x.font = `500 24px ${MONO}`; x.letterSpacing = '0px'; const cw = x.measureText(chip).width + 36;
+      const cxp = 1370 - cw + 40 * (1 - p);
+      x.fillStyle = hexA(C.mantle, .9); rrect(cxp, y - 44, cw, 48, 12); x.fill();
+      x.strokeStyle = hexA(c, .7); x.lineWidth = 1.5; x.stroke();
+      x.fillStyle = c; x.fillText(chip, cxp + 18, y - 12);
+      x.restore();
+    });
+    x.restore();
+  }
+
+  // C: three ways you stay in control.
+  if (t >= 12.8 && t < 18.4) {
+    const oa = 1 - P(t, 17.7, .7);
+    x.save(); x.globalAlpha = oa;
+    text('You stay in control.', 800, 220, {font: `700 66px ${SANS}`, align: 'center', alpha: eo(P(t, 12.9, .5))});
+    const cards = [['Permission gate', 'Every command is approved by you, or by a rule you wrote. Credentials are never read.', C.peach, iconGate],
+                   ['Sandbox', 'Commands run in the OS sandbox or a Docker container. No network unless you allow a host.', C.teal, iconBox],
+                   ['Checkpoints', 'Every message is a checkpoint. Rewind the code, the conversation, or both.', C.mauve, iconRewind]];
+    cards.forEach(([title, body, c, icon], i) => {
+      const p = P(t, 13.4 + i * .35, .8); if (p <= 0) return;
+      const X = 110 + i * 470, Y = 300 + 90 * (1 - eback(p)), w = 440, h = 430;
+      x.save(); x.globalAlpha *= clamp(p * 2);
+      x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = 40; x.shadowOffsetY = 16;
+      x.fillStyle = hexA(C.mantle, .92); rrect(X, Y, w, h, 22); x.fill(); x.shadowBlur = 0; x.shadowOffsetY = 0;
+      x.strokeStyle = hexA(c, .35); x.lineWidth = 1.5; x.stroke();
+      x.fillStyle = c; rrect(X, Y, w, 6, [22, 22, 0, 0]); x.fill();
+      x.fillStyle = hexA(c, .14); x.beginPath(); x.arc(X + 70, Y + 90, 44, 0, 6.283); x.fill();
+      icon(X + 70, Y + 90, c);
+      text(title, X + 36, Y + 190, {font: `700 38px ${SANS}`});
+      wrap(body, w - 72, 27).forEach((ln, j) => drawLine(ln, X + 36, Y + 245 + j * 40, 27, 1, C.sub));
+      x.restore();
+    });
+    x.restore();
+  }
+
+  // D: any model; every session on record.
+  if (t >= 18.2 && t < 23.6) {
+    const oa = 1 - P(t, 22.9, .7);
+    x.save(); x.globalAlpha = oa;
+    text('Any model.', 150, 250, {font: `700 64px ${SANS}`, alpha: eo(P(t, 18.3, .5))});
+    text('through OpenRouter, OpenAI or Anthropic', 150, 305, {font: `500 26px ${SANS}`, color: C.sub, alpha: eo(P(t, 18.6, .5))});
+    ['OpenRouter', 'OpenAI', 'Anthropic'].forEach((name, i) => {
+      const p = eback(P(t, 18.9 + i * .25, .6)); if (p <= 0) return;
+      const Y = 370 + i * 100;
+      x.save(); x.globalAlpha *= clamp(p);
+      x.fillStyle = hexA(C.mantle, .92); rrect(150 - 60 * (1 - p), Y, 420, 76, 38); x.fill();
+      x.strokeStyle = hexA([C.mauve, C.blue, C.teal][i], .6); x.lineWidth = 2; x.stroke();
+      x.fillStyle = [C.mauve, C.blue, C.teal][i]; x.beginPath(); x.arc(150 - 60 * (1 - p) + 40, Y + 38, 9, 0, 6.283); x.fill();
+      x.restore();
+      text(name, 210 - 60 * (1 - p), Y + 49, {font: `600 34px ${SANS}`, alpha: clamp(p)});
+    });
+    const rx = 790;
+    text('Every session on record.', rx, 250, {font: `700 60px ${SANS}`, alpha: eo(P(t, 19.2, .5))});
+    text('one file per session, written as it happens', rx, 305, {font: `500 26px ${SANS}`, color: C.sub, alpha: eo(P(t, 19.5, .5))});
+    const pa = eo(P(t, 19.6, .5));
+    x.save(); x.globalAlpha *= pa;
+    x.fillStyle = hexA(C.crust, .9); rrect(rx, 360, 640, 270, 18); x.fill(); x.strokeStyle = hexA(C.s1, .8); x.lineWidth = 1.5; x.stroke();
+    ['#f38ba8', '#f9e2af', '#a6e3a1'].forEach((c, i) => { x.fillStyle = c; x.beginPath(); x.arc(rx + 28 + i * 24, 386, 7, 0, 6.283); x.fill(); });
+    text('session.jsonl', rx + 120, 393, {font: `500 20px ${MONO}`, color: C.ov});
+    const ev = [['session_start', C.mauve], ['model_response', C.blue], ['tool_call_end', C.peach], ['tool_call_end', C.green], ['exchange_end', C.teal]];
+    ev.forEach(([e, c], i) => {
+      const p = P(t, 19.9 + i * .3, .3); if (p <= 0) return;
+      const y = 440 + i * 38;
+      text('{"type": ', rx + 30, y, {font: `500 22px ${MONO}`, color: C.ov, alpha: p});
+      text(`"${e}"`, rx + 30 + 120, y, {font: `500 22px ${MONO}`, color: c, alpha: p});
+      text(', …}', rx + 30 + 120 + (e.length + 2) * 13.3, y, {font: `500 22px ${MONO}`, color: C.ov, alpha: p});
+    });
+    x.restore();
+    ['replay', 'resume', 'fork'].forEach((w, i) => {
+      const p = eback(P(t, 21.5 + i * .22, .5)); if (p <= 0) return;
+      const X = rx + i * 170, Y = 670;
+      x.save(); x.globalAlpha *= clamp(p); x.translate(X + 75, Y + 30); x.scale(p, p);
+      x.fillStyle = grad(-75, 0, 75, 0); rrect(-75, -30, 150, 60, 30); x.fill(); x.restore();
+      text(w, X + 75, Y + 41, {font: `700 28px ${SANS}`, color: C.crust, align: 'center', alpha: clamp(p)});
+    });
+    x.restore();
+  }
+
+  // E: the evolution loop.
+  if (t >= 23.4 && t < 28.8) {
+    const oa = 1 - P(t, 28.1, .7);
+    x.save(); x.globalAlpha = oa;
+    text('And it improves itself.', 800, 190, {font: `700 66px ${SANS}`, align: 'center', alpha: eo(P(t, 23.5, .5))});
+    text('from its own recorded sessions, with a person reviewing every change', 800, 245,
+      {font: `500 27px ${SANS}`, color: C.sub, align: 'center', alpha: eo(P(t, 23.9, .5))});
+    const cx = 800, cy = 615, r = 205;
+    const arc = eio(P(t, 24.0, 1.1));
+    x.save(); x.strokeStyle = grad(cx - r, cy - r, cx + r, cy + r); x.lineWidth = 4; x.globalAlpha *= .85;
+    x.beginPath(); x.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + arc * 6.283); x.stroke(); x.restore();
+    const nodes = [['evidence', 'mined from sessions', C.mauve], ['propose', 'an edit and a prediction', C.blue],
+                   ['test', 'on fresh tasks', C.teal], ['review', 'a person reads the diff', C.peach]];
+    const comet = t < 25.1 ? -1 : ((t - 25.1) / 2.6) % 1;
+    nodes.forEach(([n, d, c], i) => {
+      const a = -Math.PI / 2 + i * Math.PI / 2, nx = cx + r * Math.cos(a), ny = cy + r * Math.sin(a);
+      const p = eback(P(t, 24.2 + i * .28, .5)); if (p <= 0) return;
+      const ca = comet < 0 ? 0 : Math.max(0, 1 - Math.abs(((comet - i / 4 + 1.5) % 1) - .5) * 8);
+      x.save(); x.globalAlpha *= clamp(p);
+      x.shadowColor = c; x.shadowBlur = 30 * ca;
+      x.fillStyle = hexA(C.mantle, 1); x.beginPath(); x.arc(nx, ny, 46 * p, 0, 6.283); x.fill();
+      x.strokeStyle = c; x.lineWidth = 3 + 3 * ca; x.stroke(); x.shadowBlur = 0;
+      x.fillStyle = hexA(c, .25 + .6 * ca); x.beginPath(); x.arc(nx, ny, 18 * p, 0, 6.283); x.fill();
+      x.restore();
+      const lx = nx + [0, 80, 0, -80][i], ly = ny + [-104, 8, 92, 8][i], al = ['center', 'left', 'center', 'right'][i];
+      text(n, lx, ly, {font: `700 32px ${SANS}`, align: al, alpha: clamp(p), color: c});
+      text(d, lx, ly + 34, {font: `500 22px ${SANS}`, align: al, alpha: clamp(p), color: C.sub});
+    });
+    if (comet >= 0) {
+      for (let k = 0; k < 14; k++) {
+        const a = -Math.PI / 2 + (comet - k * .008) * 6.283;
+        x.save(); x.globalAlpha *= (1 - k / 14) * .9; x.fillStyle = C.text;
+        x.beginPath(); x.arc(cx + r * Math.cos(a), cy + r * Math.sin(a), 7 * (1 - k / 16), 0, 6.283); x.fill(); x.restore();
+      }
+    }
+    x.restore();
+  }
+
+  // F: the tour.
+  if (t >= 28.6) {
+    const fade = 1 - P(t, 34.2, .8);
+    x.save(); x.globalAlpha = fade;
+    text('The tour', 800, 145, {font: `700 66px ${SANS}`, align: 'center', alpha: eo(P(t, 28.7, .5))});
+    text('13 short chapters, each one feature area', 800, 195, {font: `500 27px ${SANS}`, color: C.sub, align: 'center', alpha: eo(P(t, 29, .5))});
+    const tw0 = 262, th = 150, gap = 22;
+    (D || []).forEach((ch, i) => {
+      const row = Math.floor(i / 5), col = i % 5, n = row < 2 ? 5 : D.length - 10;
+      const X = 800 - (n * tw0 + (n - 1) * gap) / 2 + col * (tw0 + gap), Y = 250 + row * (th + gap);
+      const p = eback(P(t, 29.1 + i * .09, .55)); if (p <= 0) return;
+      const hi = i === 0 ? eo(P(t, 33.2, .6)) : 0, dim = i === 0 ? 1 : 1 - .65 * eo(P(t, 33.2, .6));
+      x.save(); x.globalAlpha *= clamp(p) * dim; x.translate(X + tw0 / 2, Y + th / 2); x.scale(.85 + .15 * p, .85 + .15 * p);
+      x.fillStyle = hexA(C.mantle, .92); rrect(-tw0 / 2, -th / 2, tw0, th, 16); x.fill();
+      x.strokeStyle = hi > 0 ? grad(-tw0 / 2, 0, tw0 / 2, 0) : hexA(C.s1, .8); x.lineWidth = 1.5 + 2.5 * hi; x.stroke();
+      x.restore();
+      x.save(); x.globalAlpha *= clamp(p) * dim;
+      text(ch.num, X + 22, Y + 42, {font: `600 26px ${MONO}`, color: C.teal});
+      wrap(ch.title, tw0 - 40, 24).slice(0, 3).forEach((ln, j) => drawLine(ln, X + 22, Y + 82 + j * 29, 24));
+      x.restore();
+    });
+    text('In the demos the model’s replies are scripted, so every take is the same and costs nothing.', 800, 820,
+      {font: `500 24px ${SANS}`, color: C.sub, align: 'center', alpha: eo(P(t, 30.6, .6))});
+    text('Everything else on screen is hx itself: the tools, the gate, the sandbox, the records.', 800, 856,
+      {font: `500 24px ${SANS}`, color: C.sub, align: 'center', alpha: eo(P(t, 30.9, .6))});
+    x.restore();
+  }
+  veil(P(t, 34.4, .6));
+}
+
+// ---------- a chapter's card ----------
+function card(t, ch, all) {
+  background(t + Number(ch.num) * 7.3);
+  const cur = all.findIndex(c => c.num === ch.num);
+  const n0 = eo(P(t, .05, .8));
+  text('CHAPTER', 120, 300, {font: `600 22px ${SANS}`, color: C.sub, ls: 8, alpha: P(t, .2, .4)});
+  x.save(); x.globalAlpha = n0; x.font = `800 220px ${SANS}`; x.letterSpacing = '-6px'; x.textBaseline = 'alphabetic';
+  const nx = 110 - 70 * (1 - n0);
+  x.fillStyle = hexA(C.mauve, .1); x.fillText(ch.num, nx, 500);
+  x.lineWidth = 3; x.strokeStyle = grad(nx, 320, nx + 260, 500); x.strokeText(ch.num, nx, 500);
+  x.restore();
+  const bar = eo(P(t, .3, .9));
+  x.save(); x.strokeStyle = grad(0, 230, 0, 770, [C.mauve, C.blue, C.teal]); x.lineWidth = 3; x.lineCap = 'round';
+  x.beginPath(); x.moveTo(640, 230); x.lineTo(640, 230 + 540 * bar); x.stroke(); x.restore();
+  const tp = eo(P(t, .4, .6));
+  wrap(ch.title, 440, 60).forEach((ln, j) => {
+    x.save(); x.font = `700 60px ${SANS}`; x.restore();
+    lnBold(ln, 120, 600 + j * 72 + 30 * (1 - tp), 60, tp);
+  });
+
+  const size = 34, lh = 46, gapB = 28, bx = 720, bw = 750;
+  const blocks = ch.bullets.map(b => wrap(b, bw - 44, size));
+  const total = blocks.reduce((a, b) => a + b.length * lh, 0) + gapB * (blocks.length - 1);
+  let y = 500 - total / 2 + size * .8;
+  blocks.forEach((lines, i) => {
+    const p = eo(P(t, 1.0 + i * .45, .6));
+    if (p > 0) {
+      x.save(); x.globalAlpha = p; x.translate(bx + 30 * (1 - p), 0);
+      x.save(); x.translate(10, y - size * .32); x.rotate(Math.PI / 4); x.fillStyle = [C.mauve, C.blue, C.teal, C.peach, C.green][i % 5];
+      x.fillRect(-7, -7, 14, 14); x.restore();
+      lines.forEach((ln, j) => drawLine(ln, 44, y + j * lh, size));
+      x.restore();
+    }
+    y += lines.length * lh + gapB;
+  });
+
+  const ra = eo(P(t, .3, .6)), rx0 = 120, rx1 = 1480, gap = 10, segs = all.length;
+  const sw = (rx1 - rx0 - gap * (segs - 1)) / segs;
+  x.save(); x.globalAlpha = ra;
+  for (let i = 0; i < segs; i++) {
+    const X = rx0 + i * (sw + gap), Y = 890;
+    x.fillStyle = i < cur ? hexA(C.ov, .7) : hexA(C.s0, .9); rrect(X, Y, sw, 6, 3); x.fill();
+    if (i === cur) {
+      const g = eo(P(t, .5, 1.2));
+      x.shadowColor = C.mauve; x.shadowBlur = 16; x.fillStyle = grad(X, 0, X + sw, 0); rrect(X, Y, sw * g, 6, 3); x.fill(); x.shadowBlur = 0;
+    }
+  }
+  text('the hx tour', rx0, 935, {font: `500 20px ${SANS}`, color: C.ov, ls: 2});
+  text(`${ch.num} / ${all.at(-1).num}`, rx1, 935, {font: `500 20px ${MONO}`, color: C.ov, align: 'right'});
+  x.restore();
+  logo(1470, 95, 44, t, .9 * P(t, .2, .5), .5, false);
+  veil(1 - P(t, 0, .45));
+  veil(P(t, LEN.card - .7, .7));
+}
+function lnBold(line, X, Y, size, alpha) {
+  let cx = X;
+  for (const tk of line) {
+    x.save(); x.globalAlpha *= alpha; x.letterSpacing = '0px';
+    x.font = tk.code ? `600 ${Math.round(size * .84)}px ${MONO}` : `700 ${size}px ${SANS}`;
+    x.fillStyle = C.text; x.fillText(tk.t, cx, Y); cx += x.measureText(tk.t).width; x.restore();
+  }
+}
+
+// ---------- the outro ----------
+function outro(t) {
+  background(t + 40);
+  const lp = P(t, .2, .9);
+  if (lp > 0) logo(800, 200, lerp(90, 170, eback(lp)), t, P(t, .2, .3), .9);
+  text('TRY IT', 800, 345, {font: `600 22px ${SANS}`, color: C.sub, align: 'center', ls: 8, alpha: P(t, .9, .4)});
+  const pa = eo(P(t, 1.0, .6));
+  x.save(); x.globalAlpha = pa;
+  const X = 300, Y = 380 + 30 * (1 - pa), w = 1000, h = 250;
+  x.shadowColor = 'rgba(0,0,0,.5)'; x.shadowBlur = 40; x.shadowOffsetY = 16;
+  x.fillStyle = hexA(C.crust, .95); rrect(X, Y, w, h, 18); x.fill(); x.shadowBlur = 0; x.shadowOffsetY = 0;
+  x.strokeStyle = hexA(C.s1, .8); x.lineWidth = 1.5; x.stroke();
+  ['#f38ba8', '#f9e2af', '#a6e3a1'].forEach((c, i) => { x.fillStyle = c; x.beginPath(); x.arc(X + 28 + i * 24, Y + 28, 7, 0, 6.283); x.fill(); });
+  const lines = [['pipx install git+https://github.com/ksypinro/hx', 1.5], ['hx doctor', 3.3], ['hx "fix the failing tests"', 4.0]];
+  lines.forEach(([cmd, st], i) => {
+    if (t < st - .3) return;
+    const ly = Y + 95 + i * 52, s = typed(cmd, t, st, 42);
+    text('❯', X + 40, ly, {font: `600 28px ${MONO}`, color: C.teal});
+    const cw = text(s, X + 80, ly, {font: `500 28px ${MONO}`});
+    const next = lines[i + 1];
+    if (!next || t < next[1] - .3) cursorAt(X + 80 + cw, ly, 28, t);
+  });
+  x.restore();
+  const up = eo(P(t, 5.3, .6));
+  x.save(); x.globalAlpha = up;
+  x.font = `700 50px ${SANS}`; x.letterSpacing = '0px'; x.textAlign = 'center';
+  const url = 'github.com/ksypinro/hx', uw = x.measureText(url).width;
+  x.fillStyle = grad(800 - uw / 2, 0, 800 + uw / 2, 0); x.fillText(url, 800, 725 + 20 * (1 - up));
+  x.fillRect(800 - uw / 2, 742 + 20 * (1 - up), uw * eo(P(t, 5.7, .8)), 3);
+  x.restore();
+  text('MIT licensed  ·  built in public, one milestone at a time', 800, 805,
+    {font: `500 27px ${SANS}`, color: C.sub, align: 'center', alpha: eo(P(t, 6.1, .6))});
+  text('the course: ksypinro.github.io/agent-harness-engineering', 800, 850,
+    {font: `500 23px ${SANS}`, color: C.ov, align: 'center', alpha: eo(P(t, 6.5, .6))});
+  veil(1 - P(t, 0, .5));
+  veil(P(t, LEN.outro - 1.2, 1.2), C.crust);
+}
+
+window.LEN = LEN;
+window.draw = (scene, t, data) => {
+  x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.shadowBlur = 0;
+  if (scene === 'intro') intro(t, data.chapters);
+  else if (scene === 'card') card(t, data.chapters[data.index], data.chapters);
+  else if (scene === 'outro') outro(t);
+};
+window.frame = (scene, t, data, type = 'image/png', q) => { window.draw(scene, t, data); return cv.toDataURL(type, q); };
+window.READY = document.fonts.load(`700 40px ${SANS}`).then(() => document.fonts.load(`500 40px ${MONO}`)).then(() => true);
+</script></body></html>
