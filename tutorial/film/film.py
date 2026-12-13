@@ -4,6 +4,8 @@
     python3 tutorial/film/film.py                 # the whole film
     python3 tutorial/film/film.py --stills intro:3,9 card:4:2 outro:6
                                                   # single frames, to check a layout
+    python3 tutorial/film/film.py --teaser docs/media/hx-intro.gif
+                                                  # the intro as a GIF for the README
 
 The film is an animated intro, then for each chapter a card listing what the
 chapter shows followed by the chapter's own video, then an outro. The intro,
@@ -163,6 +165,27 @@ def render_segment(page, scene, data, seconds, dest):
         raise SystemExit(f"film: ffmpeg failed on {dest}")
 
 
+def render_teaser(page, chapters, seconds, dest, fps=12):
+    """The intro as a GIF. GIF stores only what changes between frames, so the
+    sky is held still; the intro's last fade is cut, so it ends on the tour."""
+    page.eval("window.STILL = true")
+    page.eval(f"window.DATA = {json.dumps({'chapters': chapters})}")
+    vf = (f"scale=800:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];"
+          "[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    ff = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "image2pipe", "-c:v", "png",
+                           "-framerate", str(fps), "-i", "-", "-vf", vf, "-loop", "0", str(dest)],
+                          stdin=subprocess.PIPE)
+    for k in range(round((seconds - 1.2) * fps)):
+        png = page.eval(f"window.frame('intro', {k / fps:.5f}, window.DATA)")
+        ff.stdin.write(base64.b64decode(png.split(",", 1)[1]))
+    ff.stdin.close()
+    if ff.wait():
+        raise SystemExit(f"film: ffmpeg failed on {dest}")
+    page.eval("window.STILL = false")
+    print(f"teaser   {dest}  {dest.stat().st_size / 1e6:.1f} MB")
+
+
 def duration(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                           str(path)], capture_output=True, text=True, check=True).stdout
@@ -182,6 +205,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--stills", nargs="*", metavar="SCENE:T[:CHAPTER]",
                     help="write single frames to tutorial/film/out/stills instead of the film")
+    ap.add_argument("--teaser", metavar="GIF",
+                    help="write the intro as a small GIF (a still sky, 800 px, 12 fps) instead of the film")
     ap.add_argument("--readme-mb", type=float, default=9.5,
                     help="size limit for the README copy (GitHub: 10 MB per video on free plans)")
     args = ap.parse_args()
@@ -198,6 +223,9 @@ def main():
                 name = f"{scene}-{rest[0] + '-' if rest else ''}{float(t):05.1f}.png"
                 (OUT / "stills" / name).write_bytes(frame_png(page, scene, float(t), data))
                 print(OUT / "stills" / name)
+            return
+        if args.teaser:
+            render_teaser(page, chapters, lens["intro"], Path(args.teaser).resolve())
             return
 
         missing = [c["num"] for c in chapters if not (TUT / f"ch{c['num']}" / "out" / f"ch{c['num']}.mp4").exists()]

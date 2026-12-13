@@ -52,6 +52,7 @@ render is repeatable), and encoded by ffmpeg. The cards' bullets are in
 ```sh
 python3 tutorial/film/film.py                          # about 10 minutes
 python3 tutorial/film/film.py --stills intro:11 card:4.5:7   # check single frames
+python3 tutorial/film/film.py --teaser docs/media/hx-intro.gif   # the README's animated intro
 ```
 
 It writes `film/out/hx-film.mp4` (1600×1000) and `film/out/hx-film-readme.mp4`,
