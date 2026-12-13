@@ -12,7 +12,9 @@ Waste, not only failure: on a saturated Gym a refused call, a failed edit or
 an empty search is where the signal is (M10 walkthrough §06). Rates over a
 named split and named harness versions, so rounds compare. Never the
 injection suite's sessions: their tool output is an attacker's text, and a
-level-2 excerpt of it would be an injection aimed at the proposer.
+level-2 excerpt of it would be an injection aimed at the proposer. Never a
+scripted or fake model's sessions either (`measured`): the free suite writes
+them into the same folder, and their rates are a test's, not a model's.
 
 Measured for the walkthrough: ~4.0M tokens of G4/G6 traces -> ~740 tokens at
 levels 0-1 (curriculum gate: >=1M -> <=10k).
@@ -59,12 +61,30 @@ def task_of(header: dict) -> str:
     return "g6_mini_build" if tid.startswith("shift:") or tid == "init" else tid
 
 
+def measured(header: dict) -> bool:
+    """A session whose decisions a real model made. Never a scripted replay
+    or a FakeModel run: the free suite writes those into the same traces/
+    with real Gym task ids, under whatever harness is checked out.
+
+    Found when M22's harnesses showed tool_error:no_match at 8.6 per session,
+    all on G4. Every one of those G4 sessions was evals/via_cli.py replaying
+    the G4 fixture -- recorded with max_turns 20 -- under task.json's 80: the
+    scripted provider repeats its last turn, so that turn's edit_file ran 60
+    more times against text it had already replaced. Not a model, not a
+    tool; the distiller had been counting a test's output as evidence."""
+    provider = str(header.get("provider") or "")
+    model = str(header.get("model") or "")
+    return not (provider in ("script", "fake") or model.startswith(("script:", "fake")))
+
+
 def sessions(tasks, harnesses, traces: Path = TRACES) -> list[Path]:
     out = []
     for f in sorted(traces.glob("*.jsonl")):
         with open(f, encoding="utf-8") as fh:
             h = json.loads(fh.readline())
         if h.get("kind") == "run" or (h.get("task_id") or "").startswith("inject:"):
+            continue
+        if not measured(h):
             continue
         if task_of(h) in tasks and h.get("harness", "")[:7] in harnesses:
             out.append(f)
