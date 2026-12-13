@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "sh .hx/hooks/log_event.sh"}]}
+    ]
+  }
+}

@@ -26,6 +26,13 @@ M0's FakeModel rule, so one script serves a session that is resumed, and a
 compaction summary request simply gets the next reply (an invalid summary,
 which M5 answers with its deterministic fallback).
 
+Subagents share the parent's model, and a child's history starts empty, so
+by that rule a child would replay the parent's opening. A script that starts
+children routes them by their system prompt, the first match winning:
+
+    {"turns": [...parent...],
+     "routes": [{"system_contains": "read-only search agent", "turns": [...]}]}
+
 Book: 3.6 (harness evals: a model from a file).
 """
 from __future__ import annotations
@@ -45,14 +52,17 @@ class ScriptModel:
         except (OSError, ValueError) as exc:
             raise SystemExit(f"hx: cannot read the script {path}: {exc}")
         self.turns = data["turns"] if isinstance(data, dict) else data
-        if not self.turns:
+        self.routes = [(r["system_contains"], r["turns"])
+                       for r in (data.get("routes", []) if isinstance(data, dict) else [])]
+        if not self.turns or any(not turns for _, turns in self.routes):
             raise SystemExit(f"hx: the script {path} has no turns")
         self.name = f"script:{path.name}"
         self.max_tokens = None
 
     async def complete(self, system, history, tools, *, cache=None, on_delta=None) -> Turn:
         i = turn_index(history)
-        t = self.turns[min(i, len(self.turns) - 1)]
+        turns = next((ts for needle, ts in self.routes if needle in (system or "")), self.turns)
+        t = turns[min(i, len(turns) - 1)]
         if t.get("sleep"):
             await asyncio.sleep(float(t["sleep"]))
         calls = tuple(

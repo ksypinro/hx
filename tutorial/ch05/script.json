@@ -1,0 +1,118 @@
+{
+ "turns": [
+  {
+   "sleep": 0.9,
+   "text": "Running the tests first.",
+   "stream": {
+    "every_ms": 25
+   },
+   "calls": [
+    {
+     "name": "bash",
+     "args": {
+      "cmd": "python3 -m unittest"
+     }
+    }
+   ],
+   "usage": {
+    "input_tokens": 3120,
+    "output_tokens": 38
+   },
+   "cost_usd": 0.0009
+  },
+  {
+   "sleep": 0.8,
+   "text": "Two failures, both with a coupon. Reading line_total.",
+   "stream": {
+    "every_ms": 25
+   },
+   "calls": [
+    {
+     "name": "read_file",
+     "args": {
+      "path": "pricing.py"
+     }
+    }
+   ],
+   "usage": {
+    "input_tokens": 3610,
+    "output_tokens": 30
+   },
+   "cost_usd": 0.001
+  },
+  {
+   "sleep": 1.0,
+   "text": "The coupon is taken off after tax; the docstring says before. Moving it inside.",
+   "stream": {
+    "every_ms": 25
+   },
+   "calls": [
+    {
+     "name": "edit_file",
+     "args": {
+      "path": "pricing.py",
+      "old_text": "    return round(subtotal * (1 + TAX_RATE) - coupon, 2)",
+      "new_text": "    return round((subtotal - coupon) * (1 + TAX_RATE), 2)"
+     }
+    }
+   ],
+   "usage": {
+    "input_tokens": 3920,
+    "output_tokens": 96
+   },
+   "cost_usd": 0.0012
+  },
+  {
+   "sleep": 0.7,
+   "calls": [
+    {
+     "name": "bash",
+     "args": {
+      "cmd": "python3 -m unittest"
+     }
+    }
+   ],
+   "usage": {
+    "input_tokens": 4100,
+    "output_tokens": 22
+   },
+   "cost_usd": 0.001
+  },
+  {
+   "sleep": 0.9,
+   "text": "Fixed. `line_total` subtracted the coupon after adding tax, so tax was charged on money the customer never paid. It now takes the coupon off first, as its docstring says. All 3 tests pass.",
+   "stream": {
+    "every_ms": 20
+   },
+   "usage": {
+    "input_tokens": 4300,
+    "output_tokens": 61
+   },
+   "cost_usd": 0.0011
+  },
+  {
+   "sleep": 1.0,
+   "text": "Tax was charged on the whole subtotal before the coupon came off: 20 × 1.08 − 5 = 16.60, where it should be (20 − 5) × 1.08 = 16.20. Every coupon order paid tax on money it never spent, 40 cents here.",
+   "stream": {
+    "every_ms": 18
+   },
+   "usage": {
+    "input_tokens": 4600,
+    "output_tokens": 70
+   },
+   "cost_usd": 0.0012
+  },
+  {
+   "sleep": 1.0,
+   "text": "With `Decimal`, `line_total` would build its amounts from strings (`Decimal(\"0.08\")`) and round with `quantize(Decimal(\"0.01\"), ROUND_HALF_UP)`, so 16.2 stops being 16.199999… inside. The tests would compare Decimals. This branch has the idea; the original session is untouched.",
+   "stream": {
+    "every_ms": 18
+   },
+   "usage": {
+    "input_tokens": 4900,
+    "output_tokens": 90
+   },
+   "cost_usd": 0.0013
+  }
+ ]
+}

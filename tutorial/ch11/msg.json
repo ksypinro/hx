@@ -1,0 +1,16 @@
+{
+ "turns": [
+  {
+   "sleep": 0.8,
+   "usage": {
+    "input_tokens": 900,
+    "output_tokens": 14
+   },
+   "cost_usd": 0.0003,
+   "text": "Take the coupon off before tax in line_total",
+   "stream": {
+    "every_ms": 20
+   }
+  }
+ ]
+}

@@ -1,0 +1,77 @@
+{
+ "turns": [
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3000,
+    "output_tokens": 20
+   },
+   "cost_usd": 0.0008,
+   "text": "Looking around first.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "list_dir",
+     "args": {}
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3300,
+    "output_tokens": 40
+   },
+   "cost_usd": 0.001,
+   "calls": [
+    {
+     "name": "read_file",
+     "args": {
+      "path": "README.md"
+     }
+    },
+    {
+     "name": "read_file",
+     "args": {
+      "path": "pricing.py"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 3900,
+    "output_tokens": 120
+   },
+   "cost_usd": 0.0012,
+   "text": "Writing HX.md: how to run the tests, the money rule, and the house style.",
+   "stream": {
+    "every_ms": 20
+   },
+   "calls": [
+    {
+     "name": "write_file",
+     "args": {
+      "path": "HX.md",
+      "content": "# shop\n\n- Run the tests with `python3 -m unittest` from the repository root.\n- Money rule: `line_total` takes a coupon off BEFORE tax. Keep it that way.\n- Prices are floats rounded to cents with `round(x, 2)`. No new dependencies.\n"
+     }
+    }
+   ]
+  },
+  {
+   "sleep": 0.9,
+   "usage": {
+    "input_tokens": 4200,
+    "output_tokens": 40
+   },
+   "cost_usd": 0.001,
+   "text": "Drafted HX.md. hx loads it at the start of every session in this folder, so the next session already knows the money rule.",
+   "stream": {
+    "every_ms": 20
+   }
+  }
+ ]
+}
