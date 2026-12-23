@@ -77,7 +77,7 @@ def ends(r) -> list[dict]:
 
 
 def fired(r, event=None) -> list[dict]:
-    """Settings hooks only: hx's own operator hooks (rewrite, format) fire too."""
+    """Settings hooks only: hx's own operator hook (format) fires too."""
     return [e for e in read(r.trace).of("hook_fired")
             if e.get("source") and (event is None or e["event"] == event)]
 

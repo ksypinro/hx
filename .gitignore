@@ -11,3 +11,4 @@ traces/outputs/
 core/_build.json
 dist/
 evals/dgym/cache/
+traces/harness-renames.txt

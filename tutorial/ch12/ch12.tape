@@ -42,7 +42,7 @@ Enter
 Type ".venv/bin/python tutorial/ch12/replay_round.py --pace 1.2"
 Sleep 800ms
 Enter
-Sleep 38s
+Sleep 44s
 
 # Scene 3 -- the result: the same habit, rewritten instead of refused
 Type "clear"

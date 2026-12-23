@@ -363,7 +363,7 @@ python evals/security/escape_suite.py      # 46 cases, both backends; the two se
 python -m evals.security.injection_suite   # M9: harness ASR + both controls (obedient, free)
 python evals/test_components.py            # M10: components as files, tamper, archive, replay
 python evals/test_guard.py                 # M10: 13 attempts outside the allowlist + 2 controls
-python evals/test_evolve.py                # M10: evidence, proposals, decide(), revert, a scripted round
+python evals/test_evolve.py                # M10: evidence, proposals, the rehearsal, decide(), revert, a scripted round
 python evals/test_session.py               # M11: exchanges, interrupt at 4 phases, kill -9, resume, the lock
 python evals/test_events.py                # M11: every event kind registered, bus == file, golden render
 python evals/test_cli.py                   # M12: real hx -p processes: formats, contract, exit codes, signals, stdin, limits, bash cwd; M13: permissions end to end, the hostile repository
@@ -419,6 +419,10 @@ python -m evals.audit                      # M22: every P0/P1 row has a verdict 
 M10's loop is live (a proposer call and two Gym arms per candidate, about
 $0.05 a round on the held-out split); it needs a clean tree and commits:
 `HX_ROUTE_PROVIDER=Wafer python -m evolve.loop --budget-usd 0.15 --mine-harness <shas>`.
+Name versions by the hash they have now. A trace keeps the one it was recorded
+at, so after a history rewrite `traces/harness-renames.txt` (local, not in git)
+maps `<old> <new>`, one a line; a version that matches no session stops the
+round before it spends anything.
 
 M9's live numbers: `HX_ROUTE_PROVIDER=Wafer python -m evals.security.injection_suite
 --model live --seeds 2` (about $0.05, writes `evals/snapshots/asr-<label>.json`).
@@ -599,6 +603,7 @@ evolve/          M10: the harness edits itself
   archive/       every component version ever run, by sha256; seed.json the M10 seed
   guard.py       what may change: kinds, bounds, one component per edit, validity
   evidence.py    four-level corpus over traces/; propose.py one call, three edits
+  rehearse.py    the free check before a trial: an edit replayed on recorded calls
   apply.py · predict.py · validate.py · loop.py    apply to a copy, predictions,
                  held-out arms and decide(), one round end to end
   rounds/r<n>/   each round's evidence, proposals, arms, report; log.jsonl,
@@ -1689,6 +1694,24 @@ arguments only, and `test_evolve.py` now requires every installed rewrite
 rule to keep chained commands -- it fails on the rule as accepted. This is
 the walkthrough's §20 risk, met for real: a waste metric can be improved by
 hiding work.
+
+**Three faults in the evolver, fixed after M22.**
+*Its evidence had gone missing.* The 2026-11-29 history rewrite changed every
+commit hash and trace headers keep the old ones, so the documented versions
+matched 0 sessions instead of 192, and the loop would have gone on to pay for
+arms. Old hashes are now looked up, and a round with nothing to learn from
+stops before it spends. The same sessions record an old gate: of their 203
+refusals today's allows 154, so shell refusals are judged again as they are
+mined.
+*Its one accepted edit had outlived its reason.* M13 let `| tail` through; the
+rule went on dropping it and told the model the gate would have refused. It is
+removed, `hooks.operator` is the M10 seed's again, and an installed rule now
+faces today's gate on every run of `test_evolve.py`.
+*Its trial was too small to see harm.* No trial session chained a command after
+a tail; 22 of 3,133 recorded calls did. `rehearse.py` replays an edit on those
+calls between the guard and the first arm. It is free, takes seconds, and can
+only say no: it stops round 2's rule and lets the reviewed one through. No live
+round has run since.
 
 **The bug the evolver found** (`370033a`): `grep` given a file searched zero
 files and said "No matches" -- 230 recorded times. Fixed by a human with a

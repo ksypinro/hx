@@ -198,6 +198,19 @@ async def diff_audit(payload: dict, ctx) -> dict:
             if flags else {})
 
 
+def rewrite(cmd: str, rules) -> tuple[str, list[str]]:
+    """What the rules make of one command, and the reasons of those that
+    changed it. All rewrite_command does, as a function of the command alone:
+    evolve/rehearse.py replays it over recorded calls."""
+    new, why = cmd, []
+    for r in rules:
+        out = re.sub(r["pattern"], r.get("replace", ""), new)
+        if out != new:
+            new = out
+            why.append(r["reason"])
+    return (new, why) if new != cmd and new.strip() else (cmd, [])
+
+
 async def rewrite_command(payload: dict, ctx, rules=()) -> dict:
     """PreToolUse on bash, configured by DATA: each rule is a regex, a
     replacement and a reason. M10 makes hook behaviour evolvable without
@@ -209,13 +222,8 @@ async def rewrite_command(payload: dict, ctx, rules=()) -> dict:
     cmd = (payload.get("args") or {}).get("cmd")
     if not isinstance(cmd, str) or not rules:
         return {}
-    new, why = cmd, []
-    for r in rules:
-        out = re.sub(r["pattern"], r.get("replace", ""), new)
-        if out != new:
-            new = out
-            why.append(r["reason"])
-    if new == cmd or not new.strip():
+    new, why = rewrite(cmd, rules)
+    if not why:
         return {}
     return {"decision": "modify", "args": {**payload["args"], "cmd": new}, "reason": "; ".join(why)}
 

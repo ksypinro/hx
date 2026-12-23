@@ -14,6 +14,12 @@ edit to a copy, the guard, the decision rule and its Fisher test, and the
 install. One proposal is added for the demo, and labelled as such, to show the
 guard refusing an edit.
 
+hx has changed since round 2, and the replay allows for it in two places. The
+evidence is judged by the gate as it was, which still refused `tail`: today's
+allows it, and would leave nothing for the round to fix. And the rehearsal is
+new. It runs live, says what it would have done with round 2's edit, and lets
+the round go on as it went.
+
 Free and offline. It writes only to a scratch folder: the repository, its
 components, its rounds and its logs are untouched (checked at the end).
 """
@@ -33,13 +39,16 @@ import tarfile
 import tempfile
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from core import components                                         # noqa: E402
-from evolve import apply, evidence, guard, loop, predict, propose, validate   # noqa: E402
+from evals import m12_gate                                          # noqa: E402
+from evals.redecide import fixture_calls                            # noqa: E402
+from evolve import apply, evidence, guard, loop, predict, propose, rehearse, validate   # noqa: E402
 
 R2 = ROOT / "evolve" / "rounds" / "r2"
 SEED_AT = "aeb1dff"          # the commit round 2 ran at: its components are the seed
@@ -74,7 +83,7 @@ def say(text: str = "", pause: float = 0.0) -> None:
 def stage(n: int, title: str, source: str) -> None:
     tag = f"{G}live{X}" if source == "live" else f"{Y}from round 2's record{X}"
     say()
-    say(f"{B}[{n}/6] {title}{X}  {D}·{X} {tag}", 0.6)
+    say(f"{B}[{n}/7] {title}{X}  {D}·{X} {tag}", 0.6)
 
 
 def short(s: str, n: int = 92) -> str:
@@ -97,6 +106,20 @@ def recorded_arm(summary: dict) -> validate.Arm:
     a.cost = summary["cost_usd"]
     a.turns = [summary["turns"]] * a.sessions
     return a
+
+
+def recorded_evidence() -> evidence.Evidence:
+    """The evidence round 2 wrote down, for a machine without its sessions."""
+    e = json.loads((R2 / "evidence.json").read_text())
+    return evidence.Evidence(e["split"], e["harness_versions"], e["excluded_classes"], e["sessions"],
+                             e["corpus_tokens"], e["level0"], e["level1"], e["level2"])
+
+
+class GateThen(evidence.Gate):
+    """The gate before M13 let `tail` and `head` through."""
+
+    def judge(self, call, created):
+        return m12_gate.decide(call, self.box)
 
 
 def seed_components(dst: Path) -> Path:
@@ -137,7 +160,8 @@ def main() -> int:
 
     saved = dict(rounds=loop.ROUNDS, log=loop.LOG, record=predict.RECORD, glog=guard.LOG,
                  root=components.DEFAULT_ROOT, run_arm=loop.run_arm, call=propose.call,
-                 distill=evidence.distill, check=guard.check, decide=loop.decide,
+                 distill=evidence.distill, gate=evidence.Gate, recorded=rehearse.recorded,
+                 rehearse=rehearse.check, check=guard.check, decide=loop.decide,
                  install=apply.install, git=loop.git, env=os.environ.get("HX_ARCHIVE"))
     loop.ROUNDS, loop.LOG = td / "rounds", td / "log.jsonl"
     predict.RECORD, guard.LOG = td / "predictions.jsonl", td / "guard.log"
@@ -152,10 +176,14 @@ def main() -> int:
     real_distill = evidence.distill
 
     def distill(tasks, harnesses, exclude):
-        stage(1, "Evidence: what went wrong, from past sessions", "live")
-        say(f"  {D}evolve/evidence.py over {', '.join(tasks)} sessions from M8's harness,"
-            f" one of the versions round 2 mined{X}")
-        ev = real_distill(tasks, MINED, exclude)
+        here = bool(evidence.sessions(tasks, MINED))
+        stage(1, "Evidence: what went wrong, from past sessions", "live" if here else "record")
+        if here:
+            say(f"  {D}evolve/evidence.py over {', '.join(tasks)} sessions from M8's harness,"
+                f" one of the versions round 2 mined{X}")
+        else:
+            say(f"  {D}traces/ has no session from M8's harness here: evolve/rounds/r2/evidence.json{X}")
+        ev = real_distill(tasks, MINED, exclude) if here else recorded_evidence()
         say(f"  {ev.sessions} sessions · {ev.corpus_tokens:,} tokens of trajectories"
             f" -> {C}{ev.l01_tokens()} tokens{X} for the proposer", 1)
         say(f"  {'weakness':38} per session")
@@ -167,9 +195,9 @@ def main() -> int:
     def run_arm(label, tree, split, out):
         rec = seed_rec if label.endswith("-seed") else cand_rec
         if label.endswith("-seed"):
-            stage(2, "Seed arm: the harness as it was, on held-out tasks", "record")
+            stage(5, "Seed arm: the harness as it was, on held-out tasks", "record")
         else:
-            stage(5, "Candidate arm: the edited harness on the same tasks", "record")
+            stage(6, "Candidate arm: the edited harness on the same tasks", "record")
         a = recorded_arm(rec)
         passed = sum(p for p, _ in a.passed.values())
         say(f"  {a.sessions} sessions on {', '.join(split.held_out)}")
@@ -178,7 +206,7 @@ def main() -> int:
         return a
 
     async def call(ev, model, n):
-        stage(3, "Proposals: edits a model suggested, each with a prediction", "record")
+        stage(2, "Proposals: edits a model suggested, each with a prediction", "record")
         say(f"  {D}the proposer's reply, verbatim: evolve/rounds/r2/proposals.txt"
             f" (+1 added for this demo){X}")
         raw = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])
@@ -205,14 +233,31 @@ def main() -> int:
     def check(seed, cand):
         v = real_check(seed, cand)
         pid = queue.pop(0) if queue else "this edit"
-        stage(4, f"Guard: may {'the demo edit' if pid == 'demo' else pid} exist at all?", "live")
+        stage(3, f"Guard: may {'the demo edit' if pid == 'demo' else pid} exist at all?", "live")
         if v:
             for x in v:
                 say(f"  {R}✗ {x.rule}{X}: {x.detail}" if hasattr(x, "detail") else f"  {R}✗ {x}{X}", 1)
             say(f"  {D}rejected before it costs a single Gym session{X}", 1)
         else:
-            say(f"  {G}✓{X} inside the allowlist and the bounds; sealed, then validated", 1)
+            say(f"  {G}✓{X} inside the allowlist and the bounds", 1)
         return v
+
+    real_rehearse = rehearse.check
+    stopped: list = []                  # what the rehearsal has against round 2's edit
+
+    def rehearsal(seed, cand, metric, calls):
+        stage(4, "Rehearsal: the edit replayed on recorded calls", "live")
+        say(f"  {D}new since round 2: evolve/rehearse.py on the {sum(calls.values())} shell calls in"
+            f" evals/fixtures, with the gate as it was then{X}")
+        r = real_rehearse(seed, cand, metric, calls, GateThen())
+        stopped.append(r.why)
+        say(f"  {r.rescued} refused calls would run now; {r.loses} calls would lose a command, silently", 0.5)
+        for ran, dropped in r.examples:
+            say(f"    {short(ran)}")
+            say(f"      {R}loses{X} {short(dropped)}", 0.25)
+        say(f"  {D}today the edit stops here, before any Gym session. Round 2 had no such check,"
+            f" so the replay goes on as it went{X}", 1.5)
+        return replace(r, why=None)
 
     real_decide = loop.decide
 
@@ -230,7 +275,7 @@ def main() -> int:
     real_install = apply.install
 
     def install(candidate, dst=None):
-        stage(6, "Install: the edit becomes part of hx", "live")
+        stage(7, "Install: the edit becomes part of hx", "live")
         hooks = live_tree / "hooks" / "operator.json"
         old = json.dumps(json.loads(hooks.read_text()), indent=2).splitlines()
         real_install(candidate, dst)
@@ -243,7 +288,10 @@ def main() -> int:
             say(f"  {col}{line if len(line) <= 100 else line[:99] + '…'}{X}", 0.08)
         say("", 1)
 
-    evidence.distill, loop.run_arm, propose.call = distill, run_arm, call
+    evidence.distill, evidence.Gate, loop.run_arm, propose.call = distill, GateThen, run_arm, call
+    rehearse.check = rehearsal
+    rehearse.recorded = lambda: Counter(evidence.ShellCall(a["cmd"]) for _, tool, a in fixture_calls()
+                                        if tool == "bash")
     guard.check, loop.decide, apply.install = check, decide, install
     loop.git = lambda *a: SEED_AT + "\n"                     # report the round's own head
     try:
@@ -254,6 +302,7 @@ def main() -> int:
         predict.RECORD, guard.LOG = saved["record"], saved["glog"]
         components.DEFAULT_ROOT = saved["root"]
         evidence.distill, loop.run_arm, propose.call = saved["distill"], saved["run_arm"], saved["call"]
+        evidence.Gate, rehearse.recorded, rehearse.check = saved["gate"], saved["recorded"], saved["rehearse"]
         guard.check, loop.decide, apply.install = saved["check"], saved["decide"], saved["install"]
         loop.git = saved["git"]
         if saved["env"] is None:
@@ -264,20 +313,18 @@ def main() -> int:
 
     accepted = rep.get("accepted")
     ok = accepted == "r2-p1" and any(p["decision"].get("p") == 0.0218 for p in rep["proposals"])
+    ok = ok and len(stopped) == 1 and stopped[0] is not None           # as stage 4 says on screen
     say(f"{B}What round 2 committed for real{X}  {D}git show {COMMIT}{X}")
     msg = subprocess.run(["git", "log", "-1", "--format=%h %s%n%n%b", COMMIT], cwd=ROOT,
                          capture_output=True, text=True).stdout.strip().splitlines()
     for line in msg[:3] + [line for line in msg if line.startswith(("Prediction:", "Round 2:"))]:
         say(f"  {short(line, 100)}", 0.2)
-    today = json.loads((ROOT / "evolve/components/hooks/operator.json").read_text())
-    rule = today["hooks"]["PreToolUse"][0]["with"]["rules"][0]["pattern"]
+    rules = [r["pattern"] for r in rehearse.rules(ROOT / "evolve" / "components")]
     say()
     say(f"{B}And today{X}  {D}evolve/components/hooks/operator.json{X}")
-    say(f"  the rule is still part of hx, tightened by a human review ({REVIEW}):")
-    say(f"  {C}{rule}{X}")
-    say(f"  {D}the evolved pattern turned `python3 -m unittest | tail -20 && git status` into")
-    say(f"  `python3 -m unittest`: the chained command silently dropped. Validation could not see it;"
-        f" review did.{X}", 1)
+    say(f"  a person read the diff, found the dropped commands and tightened the rule ({REVIEW})")
+    say("  M13's gate let `| tail` through, so the rule had nothing left to fix; after M22 it was removed")
+    say(f"  rewrite rules in hx now: {C}{', '.join(rules) or 'none'}{X}", 1)
     shutil.rmtree(td, ignore_errors=True)
     untouched = fingerprint() == before
     say()

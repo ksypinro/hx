@@ -156,7 +156,7 @@ def test_hooks_and_skills_instruments():
     (cr,) = r.of("command_result")
     rows = {(h["event"], h["name"], h["source"], h["dialect"]) for h in cr["data"]["hooks"]}
     assert ("Stop", "user:check.sh", "user", "claude") in rows
-    assert ("PreToolUse", "rewrite", "operator", "hx") in rows
+    assert ("PostToolUse", "format", "operator", "hx") in rows
     assert "differs from Claude Code" in cr["text"]
     r = bed.run("-p", "/skills", "--output-format", "stream-json")
     (cr,) = r.of("command_result")
