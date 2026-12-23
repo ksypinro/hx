@@ -5,9 +5,15 @@
         --exclude "tool_error:no_match=grep on a file, fixed by a human in 370033a"
 
 rollouts -> distill -> propose (with predictions) -> apply to a copy -> guard
--> validate on held-out tasks against a contemporaneous seed arm -> accept
-(one git commit) or reject (logged) -> record the prediction -> stop at the
-first accepted edit, the budget, or three guard violations.
+-> rehearse on recorded calls (free) -> validate on held-out tasks against a
+contemporaneous seed arm -> accept (one git commit) or reject (logged) ->
+record the prediction -> stop at the first accepted edit, the budget, or three
+guard violations.
+
+What is free comes before what is paid for. Without evidence the round does
+not start: no model call, no files, no commit. The seed arm runs when the
+first edit has passed every free check, so a round whose edits all fail one
+costs the proposer's call alone.
 
 The evolver never commits: the proposer is a model call that returns JSON;
 this process applies, checks, validates and commits. Requires a clean tree.
@@ -29,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core import components                            # noqa: E402
-from evolve import apply, evidence, guard, predict, propose   # noqa: E402
+from evolve import apply, evidence, guard, predict, propose, rehearse   # noqa: E402
 from evolve.validate import Split, decide, run_arm     # noqa: E402
 
 ROUNDS = ROOT / "evolve" / "rounds"
@@ -66,21 +72,20 @@ def flush(buf: Path, n: int) -> None:
 
 
 async def round_(n: int, split: Split, harnesses, exclude: dict, budget: float, model) -> dict:
+    ev = evidence.distill(split.mine, harnesses, exclude)
+    evidence.require(ev)                                # before anything is written or paid for
     out = Path(tempfile.mkdtemp(prefix=f"hx-round{n}-")) / f"r{n}"    # flushed at the end
     out.mkdir(parents=True)
     report = {"round": n, "head": git("rev-parse", "--short", "HEAD").strip(), "split": asdict(split),
-              "mine_harness": sorted(harnesses), "excluded": exclude, "proposals": [], "spend_usd": 0.0}
-
-    ev = evidence.distill(split.mine, harnesses, exclude)
+              "mine_harness": sorted(harnesses), "excluded": exclude, "seed": None, "proposals": [],
+              "spend_usd": 0.0}
     (out / "evidence.json").write_text(json.dumps({**ev.for_proposer(), "corpus_tokens": ev.corpus_tokens,
-                                                   "l01_tokens": ev.l01_tokens()}, indent=1))
-    report["evidence"] = {"sessions": ev.sessions, "corpus_tokens": ev.corpus_tokens, "l01_tokens": ev.l01_tokens()}
+                                                   "l01_tokens": ev.l01_tokens(),
+                                                   "allowed_today": ev.allowed_today}, indent=1))
+    report["evidence"] = {"sessions": ev.sessions, "corpus_tokens": ev.corpus_tokens,
+                          "l01_tokens": ev.l01_tokens(), "allowed_today": sum(ev.allowed_today.values())}
 
-    seed_tree = components.DEFAULT_ROOT
-    seed = run_arm(f"evolve-r{n}-seed", seed_tree, split, out)
-    report["seed"] = seed.summary()
-    report["spend_usd"] += seed.cost
-
+    seed_tree, seed, recorded = components.DEFAULT_ROOT, None, None
     proposals, call = await propose.call(ev, model, n)
     (out / "proposals.txt").write_text(call["text"])
     report["proposer"] = {k: call[k] for k in ("input_tokens", "output_tokens", "cost_usd")}
@@ -93,9 +98,6 @@ async def round_(n: int, split: Split, harnesses, exclude: dict, budget: float, 
         report["proposals"].append(row)
         if p.rejected:
             row["decision"] = {"outcome": "reject", "reason": p.rejected}
-            log({"round": n, **row}, out / "log.jsonl"); continue
-        if report["spend_usd"] > budget:
-            row["decision"] = {"outcome": "skipped", "reason": "round budget spent"}
             log({"round": n, **row}, out / "log.jsonl"); continue
         td = Path(tempfile.mkdtemp(prefix="hx-cand-"))
         cand_tree = apply.copy(seed_tree, td / "components")
@@ -114,6 +116,20 @@ async def round_(n: int, split: Split, harnesses, exclude: dict, budget: float, 
                 report["stopped"] = "three guard violations"
                 break
             continue
+        if recorded is None:
+            recorded = rehearse.recorded()
+        r = rehearse.check(seed_tree, cand_tree, p.prediction.metric, recorded)
+        row["rehearsal"] = r.to_json()
+        if r.why:
+            row["decision"] = {"outcome": "reject", "reason": f"rehearsal: {r.why}"}
+            log({"round": n, **row}, out / "log.jsonl"); continue
+        if seed is None and report["spend_usd"] <= budget:
+            seed = run_arm(f"evolve-r{n}-seed", seed_tree, split, out)
+            report["seed"] = seed.summary()
+            report["spend_usd"] += seed.cost
+        if report["spend_usd"] > budget:
+            row["decision"] = {"outcome": "skipped", "reason": "round budget spent"}
+            log({"round": n, **row}, out / "log.jsonl"); continue
         guard.seal(cand_tree)
         shutil.copytree(cand_tree, out / f"{p.pid}-components")   # archived at flush: every
                                                                     # version that RUNS is kept
@@ -156,7 +172,7 @@ def commit(report: dict) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--budget-usd", type=float, default=0.15)
-    ap.add_argument("--mine-harness", required=True, help="comma-separated harness shas (7 chars)")
+    ap.add_argument("--mine-harness", required=True, help="comma-separated harness shas")
     ap.add_argument("--exclude", action="append", default=[], help='"class=reason", repeatable')
     ap.add_argument("--seeds", type=int, default=5)
     a = ap.parse_args()
@@ -165,8 +181,11 @@ def main() -> None:
     from core.model import build
     exclude = dict(x.split("=", 1) for x in a.exclude)
     n = next_round()
-    report = asyncio.run(round_(n, Split(seeds=a.seeds), set(a.mine_harness.split(",")), exclude,
-                                a.budget_usd, build()))
+    try:
+        report = asyncio.run(round_(n, Split(seeds=a.seeds), {h.strip()[:7] for h in a.mine_harness.split(",")},
+                                    exclude, a.budget_usd, build()))
+    except evidence.NoEvidence as exc:
+        raise SystemExit(f"round {n} not started, nothing spent: {exc}") from None
     sha = commit(report)
     print(json.dumps({k: report[k] for k in ("round", "evidence", "seed", "spend_usd", "calibration")}, indent=1))
     for p in report["proposals"]:

@@ -447,6 +447,16 @@ def test_bash_cwd():
     assert r3.output == "exit=3\n(no output)" and cwd == Path("pkg"), (cwd, r3.output)
 
 
+def test_a_trailing_tail_runs_as_written():
+    """Regression: a rule evolved at M10 dropped `| tail -N` because the gate
+    refused it. M13's gate allows it, so the model got all 300 lines and a
+    note saying the command would have been refused."""
+    bed = Bed(files={"t.py": "for i in range(300): print(i)\n"},
+              script=[calls(bash("python3 t.py | tail -3")), says("done")])
+    r = bed.run("-p", "run it", "--output-format", "stream-json")
+    assert outputs(r) == ["exit=0\n297\n298\n299"], outputs(r)
+
+
 def test_bash_timeout():
     bed = Bed(files={"nap_m12.py": "import time\ntime.sleep(5)\n"},
               script=[calls(bash("python3 nap_m12.py", timeout=1)),

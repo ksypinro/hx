@@ -47,8 +47,9 @@ DROP |= {"tool_shapes", "profile", "max_cost_usd", "system_append"}
 # words on shape version 1, rebuilt exactly as replay rebuilds any old
 # recording -- and prefix_sha must still match byte for byte. session_start's
 # `components` names the LIVE manifest, so the ids changed since M10 are left
-# out of that one map (test_session compares the rest).
-CHANGED_SINCE_M10 = {"tool.bash"}
+# out of that one map (test_session compares the rest). After M22 the operator
+# hooks changed too: the evolved `| tail` rule, outdated since M13, was removed.
+CHANGED_SINCE_M10 = {"tool.bash", "hooks.operator"}
 
 # M13: what the permission system adds to every session's events, and nothing
 # else. The goldens were recorded before it; m13_normalize() removes exactly
